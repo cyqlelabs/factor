@@ -295,7 +295,18 @@ func TestCancelEndsTheTurn(t *testing.T) {
 	}, Options{})
 	cl := r.client("desk")
 	task := send(t, cl, text("go"))
-	got, err := cl.CancelTask(context.Background(), &a2a.CancelTaskRequest{ID: task.ID})
+	// A cancel that lands while the execution is still settling into
+	// input-required is answered "not cancelable" by the SDK — its own TODO
+	// in taskexec/local_manager.go — so a caller retries, and so does this.
+	var got *a2a.Task
+	var err error
+	for range 50 {
+		got, err = cl.CancelTask(context.Background(), &a2a.CancelTaskRequest{ID: task.ID})
+		if !errors.Is(err, a2a.ErrTaskNotCancelable) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
