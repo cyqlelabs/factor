@@ -145,6 +145,7 @@ func TestBreachPromptCarriesEvidenceAndRepairGuidance(t *testing.T) {
 		"journal holds no tool outcomes",
 		"config_set",
 		"Never kill or restart processes with exec",
+		"Never edit how Factor itself is started",
 		"Do not write HEARTBEAT_OK in a reply that reports a change",
 	} {
 		if !strings.Contains(s.prompts[0], want) {
