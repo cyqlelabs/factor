@@ -24,8 +24,12 @@ func (t *Tool) Description() string {
 	return "Play music and audio on this machine's speakers: internet radio streams, direct audio URLs, " +
 		"pages the player can resolve through yt-dlp (YouTube, YouTube Music, Bandcamp, SoundCloud), local files, " +
 		"or ytsearch:<query> for the first YouTube result, which is also how YouTube Music is asked for by " +
-		"name. Play from the service the user named; this tool cannot reach Spotify, Apple Music, Deezer, Tidal or the user's own " +
-		"accounts and playlists, so say so rather than playing something from elsewhere. This is the only " +
+		"name. Spotify links — spotify:track:ID or an open.spotify.com address for a track, album, playlist or " +
+		"artist — play in the Spotify desktop app on Linux, which is started if it is not running; a search " +
+		"starts nothing, so find the link first (open.spotify.com/search/<query> with the browser tools). If " +
+		"Spotify is not installed, install it with pkg_install (manager snap, package spotify); the user logs " +
+		"in to it once. Play from the service the user named; this tool cannot reach Apple Music, Deezer, " +
+		"Tidal, or Spotify off Linux, so say so rather than playing something from elsewhere. This is the only " +
 		"way to play audio: never start ffplay, vlc, mpv or paplay from exec, and never stop playback by " +
 		"killing processes — paplay is your own voice. play replaces what is playing and reports success " +
 		"only once the source has opened and playback is advancing, naming the title; a failure names the " +
@@ -60,12 +64,15 @@ func (t *Tool) Execute(ctx context.Context, args map[string]any) *tools.Result {
 	action := tools.StringArg(args, "action")
 	switch action {
 	case "play", "queue":
+		tc := tools.ToolContextFrom(ctx)
+		origin := Origin{Channel: tc.Channel, ChatID: tc.ChatID, Audience: tc.Audience}
+		if uri, ok, err := spotifyURI(tools.StringArg(args, "source")); ok {
+			return t.playSpotify(ctx, action, uri, err, origin)
+		}
 		source, err := t.resolve(tools.StringArg(args, "source"))
 		if err != nil {
 			return tools.Errorf("%v", err)
 		}
-		tc := tools.ToolContextFrom(ctx)
-		origin := Origin{Channel: tc.Channel, ChatID: tc.ChatID, Audience: tc.Audience}
 		st, err := t.player.Play(ctx, source, action == "queue", origin)
 		if err != nil {
 			return tools.Errorf("%v", err)
@@ -89,6 +96,20 @@ func (t *Tool) Execute(ctx context.Context, args map[string]any) *tools.Result {
 	default:
 		return tools.Errorf("unknown action %q; use play, queue, pause, resume, next, stop, status or volume", action)
 	}
+}
+
+func (t *Tool) playSpotify(ctx context.Context, action, uri string, linkErr error, origin Origin) *tools.Result {
+	switch {
+	case linkErr != nil:
+		return tools.Errorf("%v", linkErr)
+	case action == "queue":
+		return tools.Errorf("Spotify keeps its own queue: play a Spotify link, which replaces what is on, rather than queueing it")
+	}
+	st, err := t.player.PlaySpotify(ctx, uri, origin)
+	if err != nil {
+		return tools.Errorf("could not play %s: %v", uri, err)
+	}
+	return tools.Text(st.String())
 }
 
 func (t *Tool) report(ctx context.Context, err error) *tools.Result {

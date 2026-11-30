@@ -95,6 +95,7 @@ type Status struct {
 	Output   string // the audio output mpv is using
 	Ducked   bool
 	Error    string // why the last source failed, if it did
+	App      string // the application playing it, when it is not mpv
 }
 
 // String renders the status for the model: one line, every fact it needs to
@@ -135,6 +136,10 @@ func (s Status) String() string {
 	if s.Output != "" {
 		fmt.Fprintf(&b, "; output %s", s.Output)
 	}
+	if s.App != "" {
+		fmt.Fprintf(&b, "; in the %s app, which keeps its own queue", s.App)
+		return b.String()
+	}
 	if s.Queued > 0 {
 		fmt.Fprintf(&b, "; %d more queued", s.Queued)
 	} else {
@@ -165,6 +170,7 @@ type Player struct {
 	install func(ctx context.Context, manager string, packages []string) error
 	getenv  func(string) string
 	ytdl    *extractor
+	spotify app
 	// prov serializes provisioning — an install or a download — and the
 	// spawn that follows it, outside mu, which the microphone's loop takes
 	// on every frame through Sounding.
@@ -180,6 +186,7 @@ type Player struct {
 	paused   bool
 	played   bool // something has played since the last idle notice
 	stopping bool // a stop the user asked for: its idle is not news
+	onApp    bool // playback is on the app, not mpv
 	volume   int  // the volume asked for; mpv holds this or its ducked share
 	duckers  int  // how many things want the music low right now
 	origin   Origin
@@ -195,7 +202,7 @@ type Player struct {
 func NewPlayer(home string, notify Notifier) *Player {
 	return &Player{home: home, argv: []string{"mpv"}, notify: notify, volume: defaultVolume,
 		manager: tools.DetectSystemManager, install: installPackages, getenv: os.Getenv,
-		ytdl: newExtractor(home)}
+		ytdl: newExtractor(home), spotify: newSpotify()}
 }
 
 // installPackages runs the same installer the wizard and pkg_install use.
@@ -535,6 +542,7 @@ func (p *Player) tell(origin Origin, text string) {
 // set, and returns only once the source has demonstrably opened and is
 // advancing — or with the reason it did not.
 func (p *Player) Play(ctx context.Context, source string, queue bool, origin Origin) (Status, error) {
+	p.leaveApp(ctx)
 	conn, err := p.ensureRunning(ctx)
 	if err != nil {
 		return p.Status(ctx), err
@@ -679,6 +687,13 @@ func (p *Player) stderrTail() string {
 // Status reads where playback stands. Off when no player is running; the
 // rest is asked of mpv, which is the only thing that knows.
 func (p *Player) Status(ctx context.Context) Status {
+	if a := p.activeApp(); a != nil {
+		st := a.status(ctx)
+		p.mu.Lock()
+		st.Ducked = p.duckers > 0
+		p.mu.Unlock()
+		return st
+	}
 	p.mu.Lock()
 	conn := p.conn
 	st := Status{State: StateOff, Volume: p.volume, Ducked: p.duckers > 0, Error: p.lastErr}
@@ -722,8 +737,20 @@ func (p *Player) Status(ctx context.Context) Status {
 }
 
 // Pause and Resume hold and release playback; Next skips to the queued entry.
-func (p *Player) Pause(ctx context.Context) error  { return p.setPaused(ctx, true) }
-func (p *Player) Resume(ctx context.Context) error { return p.setPaused(ctx, false) }
+// Each acts on whichever of mpv and the app is playing.
+func (p *Player) Pause(ctx context.Context) error {
+	if a := p.activeApp(); a != nil {
+		return a.control(ctx, "Pause")
+	}
+	return p.setPaused(ctx, true)
+}
+
+func (p *Player) Resume(ctx context.Context) error {
+	if a := p.activeApp(); a != nil {
+		return a.control(ctx, "Play")
+	}
+	return p.setPaused(ctx, false)
+}
 
 func (p *Player) setPaused(ctx context.Context, paused bool) error {
 	if err := p.set(ctx, "pause", paused); err != nil {
@@ -738,6 +765,9 @@ func (p *Player) setPaused(ctx context.Context, paused bool) error {
 
 // Next skips to the queued entry and, like Play, answers once it is open.
 func (p *Player) Next(ctx context.Context) error {
+	if a := p.activeApp(); a != nil {
+		return a.control(ctx, "Next")
+	}
 	conn, err := p.running()
 	if err != nil {
 		return err
@@ -755,8 +785,23 @@ func (p *Player) Next(ctx context.Context) error {
 }
 
 // Stop empties the queue and silences the player. It is the one ending that
-// is not announced: the user asked for it.
+// is not announced: the user asked for it. The app is paused rather than
+// stopped — its queue is the user's — and playback is back on mpv's side.
 func (p *Player) Stop(ctx context.Context) error {
+	if a := p.activeApp(); a != nil {
+		// An app the user has since closed is already as stopped as it gets.
+		if err := a.control(ctx, "Pause"); err != nil && a.status(ctx).State != StateOff {
+			return err
+		}
+		p.mu.Lock()
+		p.onApp = false
+		p.mu.Unlock()
+		return nil
+	}
+	return p.stopMPV(ctx)
+}
+
+func (p *Player) stopMPV(ctx context.Context) error {
 	p.mu.Lock()
 	conn := p.conn
 	p.stopping = true
@@ -779,6 +824,9 @@ func (p *Player) Stop(ctx context.Context) error {
 func (p *Player) SetVolume(ctx context.Context, level int) error {
 	if level < 0 || level > 100 {
 		return errors.New("volume is 0 to 100")
+	}
+	if a := p.activeApp(); a != nil {
+		return a.setVolume(ctx, level)
 	}
 	p.mu.Lock()
 	p.volume = level
@@ -804,13 +852,25 @@ func (p *Player) Duck(on bool) {
 		p.duckers--
 	}
 	conn, want, loaded := p.conn, p.heldVolume(), p.loaded
+	var a app
+	if p.onApp {
+		a = p.spotify
+	}
+	ducked := p.duckers > 0
 	p.mu.Unlock()
-	if conn == nil || !loaded || want == before {
+	if want == before {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := p.apply(ctx, conn, want); err != nil {
+	var err error
+	switch {
+	case a != nil:
+		err = a.duck(ctx, ducked)
+	case conn != nil && loaded:
+		err = p.apply(ctx, conn, want)
+	}
+	if err != nil {
 		slog.Debug("media: could not duck", "error", err)
 	}
 }
@@ -833,6 +893,9 @@ func (p *Player) apply(ctx context.Context, conn *ipcConn, volume int) error {
 func (p *Player) Sounding() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.onApp {
+		return p.spotify.playing()
+	}
 	return p.conn != nil && p.loaded && !p.paused
 }
 
@@ -857,6 +920,9 @@ func (p *Player) running() (*ipcConn, error) {
 // Close ends the player. Playback is not something to outlive the process
 // that can control it.
 func (p *Player) Close() {
+	if p.spotify != nil {
+		p.spotify.close()
+	}
 	p.mu.Lock()
 	conn, cmd, exited := p.conn, p.cmd, p.exited
 	p.conn, p.cmd = nil, nil

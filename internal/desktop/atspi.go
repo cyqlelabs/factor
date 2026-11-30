@@ -126,7 +126,7 @@ func (b *dbusBus) close() { _ = b.conn.Close() }
 func dialATSPI(ctx context.Context, env Env) (atspiBus, error) {
 	addr := env.env("AT_SPI_BUS_ADDRESS")
 	if addr == "" {
-		sess, err := dbus.Connect(sessionBusAddress(env), dbus.WithContext(ctx))
+		sess, err := dbus.Connect(SessionBusAddress(env), dbus.WithContext(ctx))
 		if err != nil {
 			return nil, fmt.Errorf("no session bus to find the accessibility bus on: %w", err)
 		}
@@ -145,11 +145,11 @@ func dialATSPI(ctx context.Context, env Env) (atspiBus, error) {
 	return &dbusBus{conn: conn}, nil
 }
 
-// sessionBusAddress is the session bus a process with no address of its own
+// SessionBusAddress is the session bus a process with no address of its own
 // would use. A gateway started by a login entry or a system service carries
 // none, while the user's session bus sits at the runtime directory the whole
 // time — the same gap AdoptDisplay closes for the screen.
-func sessionBusAddress(env Env) string {
+func SessionBusAddress(env Env) string {
 	if a := env.env("DBUS_SESSION_BUS_ADDRESS"); a != "" {
 		return a
 	}

@@ -33,7 +33,11 @@ var managerSpecs = map[string]managerSpec{
 	// Puppy Linux woof-CE. Its `install` verb only unpacks something already
 	// downloaded — `get` is the one that fetches and installs — and the flag
 	// has to precede the verb or it is read as a package name.
-	"pkg":  {probe: "pkg", install: []string{"pkg", "-f", "get"}, system: true},
+	"pkg": {probe: "pkg", install: []string{"pkg", "-f", "get"}, system: true},
+	// Desktop applications a distribution does not package — Spotify on
+	// Ubuntu — come from the snap store. Never picked by auto: it is not
+	// where a desktop helper or a library belongs.
+	"snap": {probe: "snap", install: []string{"snap", "install"}, system: true},
 	"pip":  {probe: "pip", install: []string{"pip", "install"}},
 	"pipx": {probe: "pipx", install: []string{"pipx", "install"}},
 	"uv":   {probe: "uv", install: []string{"uv", "tool", "install"}},
@@ -131,14 +135,14 @@ func NewPkgInstallTool() *PkgInstallTool {
 
 func (t *PkgInstallTool) Name() string { return "pkg_install" }
 func (t *PkgInstallTool) Description() string {
-	return "Install packages. manager=auto detects the system package manager (apt/apk/dnf/pacman/xbps/pkg/winget/brew); or pick pip/pipx/uv/npm for language packages. Confirm with the user before installing anything they didn't ask for."
+	return "Install packages. manager=auto detects the system package manager (apt/apk/dnf/pacman/xbps/pkg/winget/brew); pick snap for a desktop application the distribution does not package (Spotify is snap's spotify), or pip/pipx/uv/npm for language packages. Confirm with the user before installing anything they didn't ask for."
 }
 func (t *PkgInstallTool) Parameters() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"packages": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Package names as the chosen manager spells them (e.g. python3-pip for apt, pillow for pip)"},
-			"manager":  map[string]any{"type": "string", "enum": []any{"auto", "apt", "apk", "dnf", "pacman", "xbps", "pkg", "winget", "brew", "pip", "pipx", "uv", "npm"}, "description": "Which manager to use (default auto, which picks the system one). Choose pip/pipx/uv/npm explicitly for language packages"},
+			"manager":  map[string]any{"type": "string", "enum": []any{"auto", "apt", "apk", "dnf", "pacman", "xbps", "pkg", "winget", "brew", "snap", "pip", "pipx", "uv", "npm"}, "description": "Which manager to use (default auto, which picks the system one). Choose snap for desktop applications and pip/pipx/uv/npm for language packages explicitly"},
 		},
 		"required": []any{"packages"},
 	}

@@ -490,11 +490,11 @@ func TestATSPIHelpers(t *testing.T) {
 		"unix:path=/x/bus":          {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/x/bus"},
 		"unix:path=/run/user/7/bus": {"XDG_RUNTIME_DIR": "/run/user/7"},
 	} {
-		if got := sessionBusAddress(Env{Getenv: func(k string) string { return env[k] }}); got != addr {
+		if got := SessionBusAddress(Env{Getenv: func(k string) string { return env[k] }}); got != addr {
 			t.Errorf("session bus = %q, want %q", got, addr)
 		}
 	}
-	if !strings.HasPrefix(sessionBusAddress(Env{}), "unix:path=/run/user/") {
+	if !strings.HasPrefix(SessionBusAddress(Env{}), "unix:path=/run/user/") {
 		t.Error("the fallback session bus is not in /run/user")
 	}
 	if goneObject(errors.New("plain")) || !goneObject(dbus.Error{Name: "org.freedesktop.DBus.Error.ServiceUnknown"}) {

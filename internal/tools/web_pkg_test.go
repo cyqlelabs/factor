@@ -821,6 +821,10 @@ func TestAutoPrefersTheDistributionManagerOverHomebrew(t *testing.T) {
 	if managerSpecs["brew"].system {
 		t.Error("brew is not a system manager: it refuses to run as root")
 	}
+	// snap installs desktop applications as root, and only when named.
+	if !managerSpecs["snap"].system || slices.Contains(autoOrder, "snap") {
+		t.Errorf("snap = %+v, in auto order %v", managerSpecs["snap"], slices.Contains(autoOrder, "snap"))
+	}
 }
 
 // On a desktop, a manager that needs a password asks for it through
