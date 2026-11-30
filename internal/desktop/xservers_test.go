@@ -235,6 +235,34 @@ func TestFindDisplayPrefersTheConsole(t *testing.T) {
 	}
 }
 
+// A process already on the live console but holding no cookies — a gateway
+// that re-adopted the screen without reading the process table, then reloaded
+// with what it had — is given the server's own, and only once.
+func TestAdoptDisplayRepairsCookiesOnALiveScreen(t *testing.T) {
+	env, set := puppyEnv(":1", "/tmp/.X11-unix/X0", "/tmp/.X11-unix/X1")
+	if got := AdoptDisplay(env, setter(set)); got != "XAUTHORITY=/tmp/serverauth.0ltkUg0Thi" {
+		t.Fatalf("AdoptDisplay = %q", got)
+	}
+	if set["DISPLAY"] != ":1" || set["XAUTHORITY"] != "/tmp/serverauth.0ltkUg0Thi" {
+		t.Errorf("env = %v", set)
+	}
+	if got := AdoptDisplay(env, setter(set)); got != "" {
+		t.Errorf("readable cookies were adopted again: %q", got)
+	}
+	// Cookies that have gone — the file a login rotated away — are replaced.
+	set["XAUTHORITY"] = "/run/user/1000/.mutter-Xwaylandauth.gone"
+	if got := AdoptDisplay(env, setter(set)); got != "XAUTHORITY=/tmp/serverauth.0ltkUg0Thi" {
+		t.Errorf("unreadable cookies: AdoptDisplay = %q", got)
+	}
+	// A Wayland-only session has no X cookies to look for.
+	wayland, wset := puppyEnv("", "/tmp/.X11-unix/X1")
+	wset["WAYLAND_DISPLAY"] = "/run/wayland-0"
+	wayland.Glob = func(pattern string) ([]string, error) { return []string{pattern}, nil }
+	if got := AdoptDisplay(wayland, setter(wset)); got != "" {
+		t.Errorf("wayland adopted %q", got)
+	}
+}
+
 // A process with no DISPLAY adopts the console with its cookies, wherever
 // it can read them.
 func TestAdoptDisplayBringsTheConsolesCookies(t *testing.T) {

@@ -350,7 +350,7 @@ func socketThere(env Env, sock string) bool {
 // screen calls it first, since adoption at startup is a snapshot and a login
 // session outlives it.
 func ScreenReady() bool {
-	env := Env{Getenv: os.Getenv, Glob: filepath.Glob, GOOS: runtime.GOOS}
+	env := Env{Getenv: os.Getenv, Glob: filepath.Glob, ReadFile: os.ReadFile, GOOS: runtime.GOOS}
 	if adopted := AdoptDisplay(env, os.Setenv); adopted != "" {
 		slog.Info("re-adopted the machine's screen", "display", adopted)
 	}
@@ -389,12 +389,22 @@ func MachineHasDisplay(env Env) bool {
 // seconds later and takes the whole desktop down with it — every helper then
 // failing to open a display, and ask_user reporting a question the user never
 // saw as one they dismissed.
+//
+// A live display held without cookies this process can read gets the
+// server's own, and reports that ("XAUTHORITY=..."): a screen is no use to a
+// helper the server refuses, and every screenshot, window list and pointer
+// move then fails with "Authorization required".
 func AdoptDisplay(env Env, setenv func(key, value string) error) string {
 	if setenv == nil || env.GOOS == "darwin" || env.GOOS == "windows" {
 		return ""
 	}
 	if HasDisplay(env) && HasLiveDisplay(env) {
-		return ""
+		if auth := env.env("XAUTHORITY"); auth != "" && env.ReadFile != nil {
+			if _, err := env.ReadFile(auth); err == nil {
+				return ""
+			}
+		}
+		return adoptAuth(env, setenv, env.env("DISPLAY"))
 	}
 	key, value := findDisplay(env)
 	if key == "" || setenv(key, value) != nil {
@@ -407,16 +417,21 @@ func AdoptDisplay(env Env, setenv func(key, value string) error) string {
 }
 
 // adoptAuth points XAUTHORITY at the cookies an X server was started with,
-// when this process can read them: a screen adopted without its cookies is
-// one every helper is refused by, wherever access control is on.
-func adoptAuth(env Env, setenv func(key, value string) error, display string) {
+// when this process can read them, and reports the change: a screen adopted
+// without its cookies is one every helper is refused by, wherever access
+// control is on.
+func adoptAuth(env Env, setenv func(key, value string) error, display string) string {
+	if _, local := x11Socket(display); !local || env.ReadFile == nil {
+		return ""
+	}
 	s, ok := serverFor(xServers(env), display)
-	if !ok || s.Auth == "" || env.ReadFile == nil {
-		return
+	if !ok || s.Auth == "" || env.env("XAUTHORITY") == s.Auth {
+		return ""
 	}
-	if _, err := env.ReadFile(s.Auth); err == nil {
-		_ = setenv("XAUTHORITY", s.Auth)
+	if _, err := env.ReadFile(s.Auth); err != nil || setenv("XAUTHORITY", s.Auth) != nil {
+		return ""
 	}
+	return "XAUTHORITY=" + s.Auth
 }
 
 // findDisplay looks for a display server this process was not told about and
