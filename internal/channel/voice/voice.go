@@ -537,6 +537,7 @@ func (v *Voice) captureLoop(ctx context.Context) error {
 	zeroRun := 0
 
 	seg := newSegmenter(v.cfg.VADRatio, v.cfg.BargeRatio, v.cfg.SilenceMs)
+	var guard musicGuard
 	frame := make([]byte, frameBytes)
 	barged, overlapped, musicIn, ducked := false, false, false, false
 	defer func() {
@@ -574,8 +575,12 @@ func (v *Voice) captureLoop(ctx context.Context) error {
 		// detector raises its bar against it rather than opening on every
 		// chorus, and the floor is not taught a level the speakers set.
 		music := v.sound != nil && v.sound.Sounding()
+		volume := 0
+		if music {
+			volume = v.sound.Volume()
+		}
 		wasOpen := seg.inSpeech
-		started, ended, utterance := seg.push(frame, playing || music)
+		started, ended, utterance := seg.push(frame, playing || music, guard.bar(music, volume, time.Now()))
 		if music && (wasOpen || started) {
 			musicIn = true
 		}
@@ -584,6 +589,19 @@ func (v *Voice) captureLoop(ctx context.Context) error {
 			// what the transcriber gets is the words and not the record.
 			v.sound.Duck(true)
 			ducked = true
+			if music && !playing {
+				// Or the music opened it: see musicGuard.
+				guard.start(seg.opened, volume, v.sound.Volume())
+			}
+		}
+		if seg.inSpeech && !started && guard.step(level) == probeMusic {
+			seg.drop()
+			v.sound.Duck(false)
+			ducked = false
+			barged, overlapped, musicIn = false, false, false
+			slog.Info("the music opened the microphone; holding it as background from here",
+				"level", round2(seg.opened), "volume", guard.volume)
+			continue
 		}
 		if playing && (wasOpen || started) {
 			// The agent's voice was in the air while this segment was
@@ -610,6 +628,7 @@ func (v *Voice) captureLoop(ctx context.Context) error {
 		if !ended {
 			continue
 		}
+		guard.cancel()
 		if ducked {
 			v.sound.Duck(false)
 			ducked = false

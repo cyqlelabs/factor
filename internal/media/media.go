@@ -888,6 +888,20 @@ func (p *Player) apply(ctx context.Context, conn *ipcConn, volume int) error {
 	return err
 }
 
+// Volume is the level the music is held at right now, ducking included. The
+// app's own volume is the user's to set, so it reads as full or ducked.
+func (p *Player) Volume() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.onApp {
+		if p.duckers > 0 {
+			return int(100 * duckFactor)
+		}
+		return 100
+	}
+	return p.heldVolume()
+}
+
 // Sounding reports whether music is coming out of the speakers right now:
 // the microphone's question, asked on every frame it captures.
 func (p *Player) Sounding() bool {

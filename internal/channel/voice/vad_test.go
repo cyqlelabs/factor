@@ -20,7 +20,7 @@ func toneFrame(amplitude int16) []byte {
 
 func feed(seg *segmenter, frames [][]byte, playing bool) (started int, utterances [][]byte) {
 	for _, frame := range frames {
-		s, _, utterance := seg.push(frame, playing)
+		s, _, utterance := seg.push(frame, playing, 0)
 		if s {
 			started++
 		}

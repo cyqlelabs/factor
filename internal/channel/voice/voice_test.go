@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1778,6 +1779,16 @@ type fakeSound struct {
 
 func (s *fakeSound) Sounding() bool { return s.on.Load() }
 
+// Volume is 80 held, 20 ducked.
+func (s *fakeSound) Volume() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.holds > 0 {
+		return 20
+	}
+	return 80
+}
+
 func (s *fakeSound) Duck(on bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1830,6 +1841,59 @@ func TestVoiceDoesNotReadPeopleOutOfMusic(t *testing.T) {
 	waitUntil(t, func() bool { holds, _ := sound.held(); return holds == 0 })
 	if _, peak := sound.held(); peak == 0 {
 		t.Error("the music was never held down while the user talked")
+	}
+}
+
+// musicFeed plays music into the fake microphone at a loudness that follows
+// the fake player's volume, so ducking it is heard; voice, when set, is a
+// person talking over it. It runs a frame ahead of the capture loop.
+func musicFeed(t *testing.T, h *voiceHarness, sound *fakeSound, music int16, voice *atomic.Int32, frames int) {
+	t.Helper()
+	for i := 0; i < frames; i++ {
+		for len(h.mic.frames) > 1 {
+			time.Sleep(time.Millisecond)
+		}
+		level := int32(music) * int32(sound.Volume()) / 80
+		h.mic.feed(toneFrame(int16(level + voice.Load())))
+	}
+}
+
+// Loud music used to open the microphone, get ducked for the person it was
+// taken for, and then either close too short to keep and come straight back
+// (moderately loud: a duck every couple of seconds) or stay open to the
+// thirty-second cap because even a quarter of it cleared the bar (very loud:
+// the song held down). Now the first opening is caught by the duck itself —
+// the sound fell with the music — and the music is held as background, so it
+// is ducked once and not again, while somebody talking over it is still heard.
+func TestVoiceLoudMusicDoesNotDuckItself(t *testing.T) {
+	for _, music := range []int16{2000, 4000} {
+		t.Run(strconv.Itoa(int(music)), func(t *testing.T) {
+			h := newVoiceHarness(t, nil)
+			sound := &fakeSound{}
+			h.v.BindSound(sound)
+			h.start()
+			h.mic.feed(repeat(silenceFrame(), 20)...)
+			sound.on.Store(true)
+
+			var voice atomic.Int32
+			musicFeed(t, h, sound, music, &voice, 900) // 27 s of it
+			h.noTurn(500 * time.Millisecond)
+			sound.mu.Lock()
+			calls := append([]bool(nil), sound.calls...)
+			sound.mu.Unlock()
+			if len(calls) != 2 || !calls[0] || calls[1] {
+				t.Errorf("duck calls = %v, want one duck and its release", calls)
+			}
+
+			h.setTranscript("factor stop the music")
+			voice.Store(6000)
+			musicFeed(t, h, sound, music, &voice, 60)
+			voice.Store(0)
+			musicFeed(t, h, sound, music, &voice, 90)
+			if call := h.turn(10 * time.Second); !contains(call.content, "stop the music") {
+				t.Errorf("the turn carried %q", call.content)
+			}
+		})
 	}
 }
 

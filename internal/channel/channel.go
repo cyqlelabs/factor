@@ -94,6 +94,9 @@ type Toolset interface {
 type Sound interface {
 	Sounding() bool
 	Duck(on bool)
+	// Volume is how loud the music is being played right now, 0 to 100,
+	// ducking included: what the microphone hears of it scales with this.
+	Volume() int
 }
 
 // Hearing is the optional capability of a connector that listens to the room

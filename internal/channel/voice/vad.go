@@ -59,9 +59,11 @@ type segmenter struct {
 
 	floor        float64
 	inSpeech     bool
-	run          int // consecutive speech frames while idle
-	silence      int // consecutive silence frames while in speech
-	speechFrames int // frames of actual speech in the open segment
+	run          int     // consecutive speech frames while idle
+	runLevel     float64 // the sum of their levels
+	opened       float64 // the mean level of the run that opened the segment
+	silence      int     // consecutive silence frames while in speech
+	speechFrames int     // frames of actual speech in the open segment
 	buf          []byte
 	preroll      [][]byte
 }
@@ -74,8 +76,9 @@ func newSegmenter(ratio, bargeRatio float64, silenceMs int) *segmenter {
 // utterance (the caller pauses playback there); ended reports an utterance
 // boundary, with utterance nil when the segment was too short to mean
 // anything. playing raises the bar and freezes the noise floor, which would
-// otherwise learn the agent's own voice as background.
-func (s *segmenter) push(frame []byte, playing bool) (started bool, ended bool, utterance []byte) {
+// otherwise learn the agent's own voice as background. bar is a level the
+// frame has to reach on top of that — the music's, once it is known — or 0.
+func (s *segmenter) push(frame []byte, playing bool, bar float64) (started bool, ended bool, utterance []byte) {
 	level := rms(frame)
 	if s.floor == 0 {
 		s.floor = math.Max(level, minFloor)
@@ -86,7 +89,7 @@ func (s *segmenter) push(frame []byte, playing bool) (started bool, ended bool, 
 	if playing {
 		threshold = s.floor * s.bargeRatio
 	}
-	speech := level >= threshold
+	speech := level >= math.Max(threshold, bar)
 
 	if !s.inSpeech {
 		s.preroll = append(s.preroll, append([]byte(nil), frame...))
@@ -94,7 +97,7 @@ func (s *segmenter) push(frame []byte, playing bool) (started bool, ended bool, 
 			s.preroll = s.preroll[1:]
 		}
 		if !speech {
-			s.run = 0
+			s.run, s.runLevel = 0, 0
 			if !playing {
 				s.floor += floorAlpha * (level - s.floor)
 				s.floor = math.Max(s.floor, minFloor)
@@ -102,6 +105,7 @@ func (s *segmenter) push(frame []byte, playing bool) (started bool, ended bool, 
 			return false, false, nil
 		}
 		s.run++
+		s.runLevel += level
 		need := startFramesIdle
 		if playing {
 			need = startFramesPlaying
@@ -110,7 +114,8 @@ func (s *segmenter) push(frame []byte, playing bool) (started bool, ended bool, 
 			return false, false, nil
 		}
 		s.inSpeech, s.silence, s.speechFrames = true, 0, s.run
-		s.run = 0
+		s.opened = s.runLevel / float64(s.run)
+		s.run, s.runLevel = 0, 0
 		s.buf = s.buf[:0]
 		for _, kept := range s.preroll {
 			s.buf = append(s.buf, kept...)
@@ -146,6 +151,13 @@ func (s *segmenter) push(frame []byte, playing bool) (started bool, ended bool, 
 func (s *segmenter) absorb(level, seconds float64) {
 	weight := math.Min(1, seconds/noiseLearnSeconds)
 	s.floor = math.Max(s.floor+weight*(level-s.floor), minFloor)
+}
+
+// drop abandons the open segment unheard: the caller found out what opened it
+// was not a person.
+func (s *segmenter) drop() {
+	s.inSpeech, s.buf, s.silence, s.speechFrames = false, nil, 0, 0
+	s.preroll = s.preroll[:0]
 }
 
 // take closes the current segment, dropping one too short to hold a word.
