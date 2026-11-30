@@ -66,9 +66,13 @@ var camofoxStart = 30 * time.Second
 // the provisioning path without reaching the network.
 var provisionCamofox = EnsureCamofox
 
+// defaultCamofoxPort is where the server listens unless browser.camofox.port
+// says otherwise; the tests move it off the one a running Factor uses.
+var defaultCamofoxPort = 9377
+
 func newCamofox(cfg config.BrowserConfig, home, workspace string, guard *tools.PathGuard) *camofox {
 	if cfg.Camofox.Port <= 0 {
-		cfg.Camofox.Port = 9377
+		cfg.Camofox.Port = defaultCamofoxPort
 	}
 	return &camofox{
 		cfg:       cfg,
@@ -89,14 +93,26 @@ func (c *camofox) dir() string {
 }
 
 // healthy reports whether a server answers on the port.
-func (c *camofox) healthy() bool {
+func (c *camofox) healthy() bool { return c.status("/health") == http.StatusOK }
+
+// locked reports whether the server on the port refuses this process. Its
+// health check is open on every Camofox and everything else sits behind an
+// access key when one is set, so a server somebody started with a key —
+// here, a container on the same port — passed the health check, was adopted,
+// and refused every page with "Unauthorized".
+func (c *camofox) locked() bool {
+	s := c.status("/tabs?userId=" + camofoxUser)
+	return s == http.StatusUnauthorized || s == http.StatusForbidden
+}
+
+func (c *camofox) status(path string) int {
 	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get(c.base + "/health")
+	resp, err := client.Get(c.base + path)
 	if err != nil {
-		return false
+		return 0
 	}
 	resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	return resp.StatusCode
 }
 
 // ensure returns once a server answers, spawning one when nothing does. A
@@ -106,7 +122,11 @@ func (c *camofox) ensure(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.healthy() {
-		return nil
+		if !c.locked() {
+			return nil
+		}
+		return fmt.Errorf("port %d is held by a Camofox server that wants an access key Factor does not have; "+
+			"free it or move browser.camofox.port", c.cfg.Camofox.Port)
 	}
 	if c.cmd != nil {
 		c.stopLocked()

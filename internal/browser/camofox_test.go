@@ -413,6 +413,35 @@ func TestFormatSnapshotFiltersLimitsAndSaysWhatItCut(t *testing.T) {
 	}
 }
 
+// A Camofox somebody else started with an access key answers its health
+// check and refuses everything else. It is not adopted: forced, the session
+// says why; under auto it browses on Chromium instead of failing every page
+// with "Unauthorized".
+func TestLockedCamofoxIsNotAdopted(t *testing.T) {
+	locked := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		http.Error(w, `{"error":"Unauthorized"}`, http.StatusUnauthorized)
+	}))
+	t.Cleanup(locked.Close)
+	port, _ := strconv.Atoi(strings.TrimPrefix(locked.URL, "http://127.0.0.1:"))
+	dead := devtoolsProbe
+	devtoolsProbe = "http://127.0.0.1:1"
+	t.Cleanup(func() { devtoolsProbe = dead })
+
+	c := newCamofox(config.BrowserConfig{Camofox: config.CamofoxConfig{Port: port}}, t.TempDir(), t.TempDir(), nil)
+	if err := c.ensure(context.Background()); err == nil || !strings.Contains(err.Error(), "wants an access key") {
+		t.Errorf("forced onto a locked server: %v", err)
+	}
+	s := NewSession(config.BrowserConfig{Engine: "auto", Headless: true, Camofox: config.CamofoxConfig{Port: port}}, t.TempDir(), nil)
+	defer s.Close()
+	if s.engine(context.Background()) != nil {
+		t.Error("auto adopted a server that refuses it")
+	}
+}
+
 // "auto" picks the headless engine only where a window cannot open, and
 // never over a browser the user already has attached.
 func TestEnginePolicy(t *testing.T) {

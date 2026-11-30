@@ -56,7 +56,9 @@ func servePage(t *testing.T) *httptest.Server {
 // TestMain points the auto-attach probe at a dead port for the whole package.
 // A developer running these tests usually has their own browser open with a
 // DevTools port, and without this the live tests would attach to it and drive
-// their real tabs instead of a fixture.
+// their real tabs instead of a fixture. Camofox moves off its default port
+// for the same reason: a running Factor's server there would be adopted and
+// driven, and someone else's would refuse every page.
 //
 // It also lets the binary stand in for the Camofox server: the spawn tests
 // hand the session this executable as its Node, so what is exercised is a
@@ -67,7 +69,20 @@ func TestMain(m *testing.M) {
 		return
 	}
 	devtoolsProbe = "http://127.0.0.1:1"
+	if port, err := freePort(); err == nil {
+		defaultCamofoxPort = port
+	}
 	os.Exit(m.Run())
+}
+
+// freePort is a loopback port nothing is listening on right now.
+func freePort() (int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port, nil
 }
 
 // liveConfig is the browser setup every live test starts from. CI runners and

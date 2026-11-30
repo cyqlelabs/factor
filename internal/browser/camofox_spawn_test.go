@@ -48,6 +48,9 @@ func fakeCamofoxServe() {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "args": os.Args[1:], "env": env})
 	})
+	mux.HandleFunc("/tabs", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"running":true,"tabs":[]}`))
+	})
 	// Never outlive the test run, however the test ends.
 	go func() { time.Sleep(2 * time.Minute); os.Exit(0) }()
 	srv := &http.Server{
@@ -366,7 +369,7 @@ func TestCamofoxEnvFallsBackToTheFactorHome(t *testing.T) {
 	if !strings.Contains(env, "CAMOFOX_PROFILE_DIR="+filepath.Join("home", ".factor", "browser", "camofox", "profiles")) {
 		t.Errorf("env: %s", env)
 	}
-	if !strings.Contains(env, fmt.Sprintf("CAMOFOX_PORT=%d", 9377)) {
+	if !strings.Contains(env, fmt.Sprintf("CAMOFOX_PORT=%d", defaultCamofoxPort)) {
 		t.Error("the default port did not reach the child")
 	}
 }
