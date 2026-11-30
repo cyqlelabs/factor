@@ -627,7 +627,7 @@ On its own, Factor contacts these services, sending none of your data:
 
 | Service | Why | Turned off by |
 |---|---|---|
-| GitHub | new Factor releases, and new images of a memory engine run as a container (ghcr.io); the decision model's weights; the browser engine's Firefox build | `upgrade.check: false`; `decision.mode: off`; `browser.engine: chromium` |
+| GitHub | new Factor releases, and new images of a memory engine run as a container (ghcr.io); the decision model's weights; the browser engine's Firefox build; yt-dlp for the media player, checked daily | `upgrade.check: false`; `decision.mode: off`; `browser.engine: chromium`; `tools.allow_install: false` |
 | PyPI | installing and updating the memory engine and the decision runtime; checking for new memory engine releases; installing the phone's voice shell | `memory.auto_install: false`; `decision.auto_install: false`; `upgrade.check: false`; `channels.phone.auto_install: false` |
 | Hugging Face | the memory engine's embedding and entity models | `memory.mode: off` |
 | Hugging Face, GitHub, PyPI, aka.ms | a local speech tier: the speech server, its voices and models, and on Windows the Visual C++ runtime | cloud speech (tier 1) |

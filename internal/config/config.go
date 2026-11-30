@@ -319,8 +319,9 @@ type ToolsConfig struct {
 	EnableDenyPatterns        bool     `json:"enable_deny_patterns"`
 	CustomDenyPatterns        []string `json:"custom_deny_patterns,omitempty"`
 	// AllowInstall lets Factor install system packages on its own: the
-	// pkg_install tool, and the media player provisioning mpv. Off, neither
-	// happens; the setup wizard still installs what it asks about.
+	// pkg_install tool, and the media player provisioning mpv and its own
+	// yt-dlp. Off, none of it happens; the setup wizard still installs what
+	// it asks about.
 	AllowInstall bool `json:"allow_install"`
 	// SkillRegistryURL points skill_find and skill_install at something other
 	// than skills.sh: a mirror, a private index, a stub in a test.

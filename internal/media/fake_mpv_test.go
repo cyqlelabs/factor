@@ -39,6 +39,8 @@ func newTestPlayer(t *testing.T, notify Notifier) *Player {
 	// screen.
 	p.manager = func() string { return "apt" }
 	p.install = func(context.Context, string, []string) error { return errors.New("not in tests") }
+	// Nor GitHub: the extractor is tested against a server of its own.
+	p.ytdl = nil
 	t.Cleanup(p.Close)
 	return p
 }
@@ -120,6 +122,17 @@ func (s *fakeState) startCurrent() {
 	src := s.playlist[s.index]
 	s.mu.Unlock()
 	s.emit(map[string]any{"event": "start-file"})
+	if strings.Contains(src, "forbidden") {
+		// What mpv prints when YouTube refuses a stale yt-dlp's stream.
+		fmt.Fprintln(os.Stderr, "[ffmpeg] https: HTTP error 403 Forbidden")
+		fmt.Fprintln(os.Stderr, "Failed to open https://rr4.googlevideo.com/videoplayback?ip=203.0.113.9&token=secret")
+		s.emit(map[string]any{"event": "end-file", "reason": "error", "file_error": "no audio or video data played"})
+		s.mu.Lock()
+		s.index++
+		s.mu.Unlock()
+		s.startCurrent()
+		return
+	}
 	if strings.Contains(src, "broken") {
 		s.emit(map[string]any{"event": "end-file", "reason": "error", "file_error": "Failed to open " + src + "."})
 		s.mu.Lock()

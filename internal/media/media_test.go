@@ -105,6 +105,47 @@ func TestPlayNamesWhyASourceFailed(t *testing.T) {
 	}
 }
 
+// mpv's event says only that nothing played; the cause is on its stderr, and
+// the failure has to carry it — without the URL, which holds the user's
+// address and a signed token.
+func TestPlayFailureCarriesTheCauseMpvPrinted(t *testing.T) {
+	p := newTestPlayer(t, nil)
+	_, err := p.Play(context.Background(), "ytdl://ytsearch1:forbidden mix", false, origin)
+	if err == nil || !strings.Contains(err.Error(), "no audio or video data played (HTTP error 403 Forbidden)") {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Contains(err.Error(), "token") {
+		t.Errorf("the failure leaks the stream URL: %v", err)
+	}
+	// The next failure is judged on its own output, not on the 403 above.
+	_, err = p.Play(context.Background(), "https://radio.example/broken", false, origin)
+	if err == nil || strings.Contains(err.Error(), "403") {
+		t.Errorf("a later failure inherited an earlier cause: %v", err)
+	}
+}
+
+func TestFailureCausePrefersWhatYtdlpSaid(t *testing.T) {
+	stderr := "[ffmpeg] https: HTTP error 403 Forbidden\n" +
+		"[ytdl_hook] ERROR: [youtube] abc: Sign in to confirm you're not a bot. See https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies\n" +
+		"[ytdl_hook] youtube-dl failed: unexpected error occurred\n"
+	got := failureCause(stderr)
+	if want := "ERROR: [youtube] abc: Sign in to confirm you're not a bot. See https://github.com/…"; got != want {
+		t.Errorf("cause = %q, want %q", got, want)
+	}
+	if got := failureCause("[ytdl_hook] youtube-dl failed: not found or not enough permissions\n"); got != "youtube-dl failed: not found or not enough permissions" {
+		t.Errorf("missing yt-dlp: %q", got)
+	}
+	if got := failureCause("[ffmpeg] http: HTTP error 401 Unauthorized at http://user:secret@radio.example:8000/live\n"); got != "HTTP error 401 Unauthorized at http://radio.example:8000/…" {
+		t.Errorf("credentials in a stream URL: %q", got)
+	}
+	if got := explain("", "Failed to recognize file format.\n"); got != "the source could not be played" {
+		t.Errorf("nothing specific: %q", got)
+	}
+	if got := explain("HTTP error 404 Not Found", "[ffmpeg] https: HTTP error 404 Not Found\n"); got != "HTTP error 404 Not Found" {
+		t.Errorf("a cause the event already named is repeated: %q", got)
+	}
+}
+
 // Opened is not playing: a position that never moves is no sound coming out,
 // which is exactly what "the process is alive" used to be reported as.
 func TestPlayRefusesASourceWhosePositionNeverMoves(t *testing.T) {
@@ -410,6 +451,7 @@ func TestLivePlayerPlaysAFile(t *testing.T) {
 	}
 	p := NewPlayer(t.TempDir(), nil)
 	p.argv = []string{mpv, "--ao=null", "--no-config"}
+	p.ytdl = nil
 	t.Cleanup(p.Close)
 	file := filepath.Join(t.TempDir(), "tone.wav")
 	if err := os.WriteFile(file, sineWAV(3*time.Second), 0o600); err != nil {

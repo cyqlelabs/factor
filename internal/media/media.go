@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -53,6 +54,9 @@ const (
 	// stderrKeep bounds what is remembered of mpv's stderr, for the cause of
 	// a failure that end-file did not name.
 	stderrKeep = 4096
+	// stderrSettle is how long a failed open waits for mpv's stderr to catch
+	// up with its event, which arrives on another pipe.
+	stderrSettle = 200 * time.Millisecond
 )
 
 // Origin is the conversation a piece of music was asked for in, so the notice
@@ -160,13 +164,19 @@ type Player struct {
 	manager func() string
 	install func(ctx context.Context, manager string, packages []string) error
 	getenv  func(string) string
+	ytdl    *extractor
+	// prov serializes provisioning — an install or a download — and the
+	// spawn that follows it, outside mu, which the microphone's loop takes
+	// on every frame through Sounding.
+	prov sync.Mutex
 
 	mu       sync.Mutex
 	cmd      *exec.Cmd
 	conn     *ipcConn
 	exited   chan struct{} // closed once the watcher has reaped cmd
 	stderr   *ring
-	loaded   bool // a file is loaded: file-loaded seen, no end-file since
+	mark     int64 // where stderr stood when the current entry was asked for
+	loaded   bool  // a file is loaded: file-loaded seen, no end-file since
 	paused   bool
 	played   bool // something has played since the last idle notice
 	stopping bool // a stop the user asked for: its idle is not news
@@ -184,7 +194,8 @@ type Player struct {
 // to play. notify may be nil.
 func NewPlayer(home string, notify Notifier) *Player {
 	return &Player{home: home, argv: []string{"mpv"}, notify: notify, volume: defaultVolume,
-		manager: tools.DetectSystemManager, install: installPackages, getenv: os.Getenv}
+		manager: tools.DetectSystemManager, install: installPackages, getenv: os.Getenv,
+		ytdl: newExtractor(home)}
 }
 
 // installPackages runs the same installer the wizard and pkg_install use.
@@ -275,6 +286,20 @@ func installDirs(goos string, getenv func(string) string) []string {
 // the wizard, and a dependency the user has to install by hand is the one
 // failure setup promised not to have.
 func (p *Player) Provision(ctx context.Context) error {
+	p.prov.Lock()
+	defer p.prov.Unlock()
+	return p.provision(ctx)
+}
+
+func (p *Player) provision(ctx context.Context) error {
+	if err := p.provisionPlayer(ctx); err != nil {
+		return err
+	}
+	p.provisionExtractor(ctx)
+	return nil
+}
+
+func (p *Player) provisionPlayer(ctx context.Context) error {
 	if p.locate() {
 		return nil
 	}
@@ -298,9 +323,33 @@ func (p *Player) Provision(ctx context.Context) error {
 	return nil
 }
 
-// RefuseInstall keeps the player from installing mpv when it is missing, for
-// a machine whose owner turned off the installs Factor starts on its own.
-func (p *Player) RefuseInstall() { p.install = nil }
+// provisionExtractor fetches Factor's own yt-dlp before the first spawn that
+// would go without it, and refreshes one gone unchecked for a day without
+// making the play wait. A failure is a log line: streams and files play
+// without it, and mpv falls back to the machine's own yt-dlp.
+func (p *Player) provisionExtractor(ctx context.Context) {
+	if p.ytdl == nil {
+		return
+	}
+	if p.ytdl.installed() == "" {
+		if err := p.ytdl.ensure(ctx, extractorCheckEvery); err != nil {
+			slog.Warn("media: yt-dlp could not be installed; pages play through the machine's own, if any", "error", err)
+		}
+		return
+	}
+	if p.ytdl.due(extractorCheckEvery) {
+		go func() {
+			if err := p.ytdl.ensure(context.WithoutCancel(ctx), extractorCheckEvery); err != nil {
+				slog.Warn("media: yt-dlp could not be updated", "error", err)
+			}
+		}()
+	}
+}
+
+// RefuseInstall keeps the player from installing mpv when it is missing, or
+// fetching a yt-dlp of its own, for a machine whose owner turned off the
+// installs Factor starts on its own; mpv then uses the machine's yt-dlp.
+func (p *Player) RefuseInstall() { p.install, p.ytdl = nil, nil }
 
 // ProvisionInBackground is Provision for the daemon, which lives long
 // enough to see an install through and is what an upgraded machine runs
@@ -310,18 +359,27 @@ func (p *Player) ProvisionInBackground(ctx context.Context) {
 		if err := p.Provision(ctx); err != nil {
 			slog.Warn("media: the player could not be provisioned", "error", err)
 		}
+		p.ytdl.keepCurrent(ctx)
 	}()
 }
 
 // ensureRunning spawns mpv and connects to its socket if neither is up.
 func (p *Player) ensureRunning(ctx context.Context) (*ipcConn, error) {
 	p.mu.Lock()
+	conn := p.conn
+	p.mu.Unlock()
+	if conn != nil {
+		return conn, nil
+	}
+	p.prov.Lock()
+	defer p.prov.Unlock()
+	if err := p.provision(ctx); err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.conn != nil {
 		return p.conn, nil
-	}
-	if err := p.Provision(ctx); err != nil {
-		return nil, err
 	}
 	address := ipcAddress(p.home)
 	removeIPC(address)
@@ -331,6 +389,9 @@ func (p *Player) ensureRunning(ctx context.Context) (*ipcConn, error) {
 		"--input-ipc-server="+address,
 		fmt.Sprintf("--volume=%d", p.volume),
 		"--msg-level=all=warn")
+	if ytdl := p.ytdl.installed(); ytdl != "" {
+		args = append(args, "--script-opts-append=ytdl_hook-ytdl_path="+ytdl)
+	}
 	cmd := exec.Command(p.argv[0], args...)
 	// The player fetches the user's streams: it runs on the shell's own
 	// environment, not behind the proxy Factor captures itself through.
@@ -347,7 +408,7 @@ func (p *Player) ensureRunning(ctx context.Context) (*ipcConn, error) {
 		return nil, err
 	}
 	exited := make(chan struct{})
-	p.cmd, p.conn, p.stderr, p.exited = cmd, conn, stderr, exited
+	p.cmd, p.conn, p.stderr, p.exited, p.mark = cmd, conn, stderr, exited, 0
 	p.loaded, p.paused, p.played, p.stopping = false, false, false, false
 	// pause and the loaded flag are read off events rather than polled, so
 	// Sounding costs nothing on the capture loop's hot path.
@@ -400,7 +461,7 @@ func (p *Player) watch(conn *ipcConn, cmd *exec.Cmd, exited chan struct{}) {
 	wasPlaying := p.loaded && !p.stopping
 	p.loaded, p.paused = false, false
 	origin := p.origin
-	tail := p.stderr.String()
+	tail := urlInText.ReplaceAllString(p.stderr.String(), "$1$2/…")
 	p.mu.Unlock()
 	if !wasPlaying {
 		return
@@ -413,6 +474,13 @@ func (p *Player) watch(conn *ipcConn, cmd *exec.Cmd, exited chan struct{}) {
 func (p *Player) handleEvent(ev ipcEvent) {
 	p.mu.Lock()
 	switch ev.Event {
+	case "start-file":
+		// An entry the queue moved on to. One a caller is waiting on was
+		// marked before it was asked for: its stderr can land ahead of
+		// this event, which arrives on the other pipe.
+		if p.pending == nil {
+			p.mark = p.stderr.mark()
+		}
 	case "file-loaded":
 		// stopping is cleared here rather than in Play, so the idle event a
 		// stop leaves in flight is not read as the new source running out.
@@ -424,10 +492,7 @@ func (p *Player) handleEvent(ev ipcEvent) {
 	case "end-file":
 		p.loaded = false
 		if ev.Reason == "error" {
-			p.lastErr = ev.FileError
-			if p.lastErr == "" {
-				p.lastErr = firstLine(p.stderr.String(), errors.New("the source could not be played"))
-			}
+			p.lastErr = explain(ev.FileError, p.stderr.since(p.mark))
 			if p.pending != nil {
 				p.pending <- errors.New(p.lastErr)
 				p.pending = nil
@@ -490,6 +555,7 @@ func (p *Player) Play(ctx context.Context, source string, queue bool, origin Ori
 		}
 		pending = make(chan error, 1)
 		p.pending = pending
+		p.mark = p.stderr.mark()
 	}
 	p.mu.Unlock()
 	if _, err := conn.command(ctx, "loadfile", source, mode); err != nil {
@@ -513,7 +579,7 @@ func (p *Player) awaitOpen(ctx context.Context, conn *ipcConn, source string, pe
 	select {
 	case err := <-pending:
 		if err != nil {
-			return fmt.Errorf("could not play %s: %s", source, err.Error())
+			return fmt.Errorf("could not play %s: %s", source, p.settled(err.Error()))
 		}
 	case <-timer.C:
 		p.clearPending(pending)
@@ -582,13 +648,12 @@ func (p *Player) advancing(ctx context.Context, conn *ipcConn) error {
 		firstLine(p.stderrTail(), errors.New("the audio output may have failed to open")))
 }
 
+// stderrTail is what mpv printed since the current entry started loading,
+// with every address cut down to its host.
 func (p *Player) stderrTail() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.stderr == nil {
-		return ""
-	}
-	return p.stderr.String()
+	return urlInText.ReplaceAllString(p.stderr.since(p.mark), "$1$2/…")
 }
 
 // Status reads where playback stands. Off when no player is running; the
@@ -660,6 +725,7 @@ func (p *Player) Next(ctx context.Context) error {
 	p.mu.Lock()
 	pending := make(chan error, 1)
 	p.pending = pending
+	p.mark = p.stderr.mark()
 	p.mu.Unlock()
 	if _, err := conn.command(ctx, "playlist-next", "force"); err != nil {
 		p.clearPending(pending)
@@ -792,6 +858,73 @@ func (p *Player) Close() {
 	removeIPC(ipcAddress(p.home))
 }
 
+// settled is a failure's explanation once mpv's stderr has caught up with
+// the event that reported it: the two arrive on different pipes, and the
+// line naming the cause can land a moment after the event.
+func (p *Player) settled(said string) string {
+	deadline := time.Now().Add(stderrSettle)
+	for {
+		p.mu.Lock()
+		why := explain(said, p.stderr.since(p.mark))
+		p.mu.Unlock()
+		if why != said || time.Now().After(deadline) {
+			return why
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// explain gives a failure the cause mpv printed for it. Its end-file event
+// says what happened to the player — "no audio or video data played" — and
+// stderr says why: yt-dlp's own error, or the HTTP status a stream was
+// refused with. Without the why, the model read a YouTube 403 as a bad
+// search, tried another one, and then left YouTube for a site the user never
+// named. Addresses are cut down to their host: a stream URL carries the
+// user's address and a signed token, and this text is stored with the turn.
+func explain(said, stderr string) string {
+	if said == "" {
+		said = "the source could not be played"
+	}
+	cause := failureCause(stderr)
+	if cause == "" || strings.Contains(said, cause) {
+		return said
+	}
+	return said + " (" + cause + ")"
+}
+
+var (
+	httpErrorLine = regexp.MustCompile(`HTTP error \d+`)
+	moduleTag     = regexp.MustCompile(`^\[[\w.-]+\]\s*`)
+	urlInText     = regexp.MustCompile(`\b([a-z][a-z0-9+.-]*://)(?:[^/\s'"@]*@)?([^/\s'"]+)[^\s'"]*`)
+)
+
+// failureCause is the most specific line of a failed load's stderr: what
+// yt-dlp reported, then an HTTP status, then yt-dlp failing to run at all.
+func failureCause(stderr string) string {
+	lines := strings.Split(stderr, "\n")
+	for _, match := range []func(string) bool{
+		func(l string) bool { return strings.Contains(l, "ERROR:") },
+		httpErrorLine.MatchString,
+		func(l string) bool { return strings.Contains(l, "youtube-dl failed") },
+	} {
+		for i := len(lines) - 1; i >= 0; i-- {
+			if line := strings.TrimSpace(lines[i]); match(line) {
+				line = moduleTag.ReplaceAllString(line, "")
+				// ffmpeg prefixes the status with its protocol: "https: HTTP error 403".
+				if at := httpErrorLine.FindStringIndex(line); at != nil && !strings.Contains(line, "ERROR:") {
+					line = line[at[0]:]
+				}
+				line = urlInText.ReplaceAllString(line, "$1$2/…")
+				if len(line) > 300 {
+					line = line[:300] + "…"
+				}
+				return line
+			}
+		}
+	}
+	return ""
+}
+
 // firstLine is the first non-empty line of text, or the fallback error.
 func firstLine(text string, fallback error) string {
 	for _, line := range strings.Split(text, "\n") {
@@ -807,16 +940,45 @@ type ring struct {
 	mu    sync.Mutex
 	limit int
 	buf   []byte
+	total int64 // every byte ever written, kept or not
 }
 
 func (r *ring) Write(b []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.total += int64(len(b))
 	r.buf = append(r.buf, b...)
 	if len(r.buf) > r.limit {
 		r.buf = r.buf[len(r.buf)-r.limit:]
 	}
 	return len(b), nil
+}
+
+// mark is a position to read from later with since.
+func (r *ring) mark() int64 {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.total
+}
+
+// since is what was written after mark, as much of it as is still kept.
+func (r *ring) since(mark int64) string {
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := r.total - mark
+	if n <= 0 {
+		return ""
+	}
+	if n >= int64(len(r.buf)) {
+		return string(r.buf)
+	}
+	return string(r.buf[int64(len(r.buf))-n:])
 }
 
 func (r *ring) String() string {

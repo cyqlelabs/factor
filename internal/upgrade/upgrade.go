@@ -112,7 +112,7 @@ func AssetName() string {
 func Latest(ctx context.Context) (Release, error) {
 	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
-	tag, err := latestTag(ctx)
+	tag, err := latestTag(ctx, "factor", releasesURL)
 	if err != nil {
 		return Release{}, err
 	}
@@ -122,19 +122,54 @@ func Latest(ctx context.Context) (Release, error) {
 		URL:     releasesURL + "/download/" + tag + "/" + AssetName(),
 		Notes:   releasesURL + "/tag/" + tag,
 	}
-	if rel.Sum, err = publishedSum(ctx, tag, rel.Asset); err != nil {
+	if rel.Sum, err = publishedSum(ctx, releasesURL, tag, "SHA256SUMS", rel.Asset); err != nil {
 		return Release{}, err
 	}
 	saveReleaseCache(releaseCache{Checked: time.Now(), Release: rel})
 	return rel, nil
 }
 
+// Asset is one file of a GitHub release, resolved under a single tag: where
+// to download it there, and the SHA-256 that release's checksum index
+// publishes for it.
+type Asset struct {
+	Tag string
+	URL string
+	Sum string
+}
+
+// LatestAsset resolves the newest release of a GitHub project and one file in
+// it, for the tools Factor keeps current beside itself. project names it in
+// errors, releases is its ".../releases" URL, and sums is the checksum index
+// its releases publish. The file and its digest come from one tag, so a
+// release landing between the two fetches cannot pair one release's file with
+// another's digest.
+func LatestAsset(ctx context.Context, project, releases, sums, asset string) (Asset, error) {
+	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+	tag, err := latestTag(ctx, project, releases)
+	if err != nil {
+		return Asset{}, err
+	}
+	sum, err := publishedSum(ctx, releases, tag, sums, asset)
+	if err != nil {
+		return Asset{}, err
+	}
+	return Asset{Tag: tag, URL: releases + "/download/" + tag + "/" + asset, Sum: sum}, nil
+}
+
+// FetchAsset downloads a to dest with mode, refusing a body that does not
+// hash to the digest its release published.
+func FetchAsset(ctx context.Context, project string, a Asset, dest string, mode os.FileMode) error {
+	return fetchVerified(ctx, project+" "+a.Tag, a.URL, a.Sum, dest, mode, func(string, ...any) {})
+}
+
 // latestTag reads the newest tag out of the redirect /releases/latest answers
 // with. It is a HEAD and the redirect is deliberately not followed: the tag is
 // in the Location header, and the page behind it is a megabyte of HTML nobody
 // here reads.
-func latestTag(ctx context.Context) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, releasesURL+"/latest", nil)
+func latestTag(ctx context.Context, project, releases string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, releases+"/latest", nil)
 	if err != nil {
 		return "", err
 	}
@@ -142,36 +177,36 @@ func latestTag(ctx context.Context) (string, error) {
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("looking up the latest factor release: %w", err)
+		return "", fmt.Errorf("looking up the latest %s release: %w", project, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 300 || resp.StatusCode > 399 {
-		return "", fmt.Errorf("looking up the latest factor release: %s", describeStatus(resp))
+		return "", fmt.Errorf("looking up the latest %s release: %s", project, describeStatus(resp))
 	}
 	// ".../releases/tag/v0.4.0". A repository that has published nothing is
 	// redirected to the release index instead, which names no tag.
 	loc := resp.Header.Get("Location")
 	_, tag, ok := strings.Cut(loc, "/releases/tag/")
 	if !ok || tag == "" || strings.Contains(tag, "/") {
-		return "", fmt.Errorf("the latest factor release carries no tag: GitHub pointed at %q", loc)
+		return "", fmt.Errorf("the latest %s release carries no tag: GitHub pointed at %q", project, loc)
 	}
 	return tag, nil
 }
 
-// publishedSum returns the SHA256 the release publishes for this machine's
-// binary. SHA256SUMS is the release's own index — every binary it published,
-// by name, with the digest to check it against — so the one small fetch that
+// publishedSum returns the SHA256 a release publishes for one of its files.
+// The checksum index is the release's own list — every file it published, by
+// name, with the digest to check it against — so the one small fetch that
 // answers "is there a build for this machine" also answers "what must it hash
 // to", and a name missing from it is never downloaded at all.
-func publishedSum(ctx context.Context, tag, asset string) (string, error) {
-	resp, err := fetch(ctx, releasesURL+"/download/"+tag+"/SHA256SUMS")
+func publishedSum(ctx context.Context, releases, tag, sums, asset string) (string, error) {
+	resp, err := fetch(ctx, releases+"/download/"+tag+"/"+sums)
 	if err != nil {
-		return "", fmt.Errorf("fetching the SHA256SUMS of release %s: %w", tag, err)
+		return "", fmt.Errorf("fetching the %s of release %s: %w", sums, tag, err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return "", fmt.Errorf("reading the SHA256SUMS of release %s: %w", tag, err)
+		return "", fmt.Errorf("reading the %s of release %s: %w", sums, tag, err)
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		// "<sha>  <name>", with a leading * on the name in binary mode.
@@ -376,17 +411,21 @@ func SweepStaged(exe string) {
 }
 
 func download(ctx context.Context, rel Release, dest string, mode os.FileMode, progress Progress) error {
-	resp, err := fetch(ctx, rel.URL)
+	return fetchVerified(ctx, "factor "+rel.Version, rel.URL, rel.Sum, dest, mode, progress)
+}
+
+func fetchVerified(ctx context.Context, what, url, want, dest string, mode os.FileMode, progress Progress) error {
+	resp, err := fetch(ctx, url)
 	if err != nil {
-		return fmt.Errorf("downloading factor %s: %w", rel.Version, err)
+		return fmt.Errorf("downloading %s: %w", what, err)
 	}
 	defer resp.Body.Close()
 	// The size comes off the response rather than out of the release index,
 	// which is what lets the lookup be a redirect and a checksum file.
 	if resp.ContentLength > 0 {
-		progress("downloading factor %s (%d MB)", rel.Version, resp.ContentLength>>20)
+		progress("downloading %s (%d MB)", what, resp.ContentLength>>20)
 	} else {
-		progress("downloading factor %s", rel.Version)
+		progress("downloading %s", what)
 	}
 	f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
 	if err != nil {
@@ -398,13 +437,13 @@ func download(ctx context.Context, rel Release, dest string, mode os.FileMode, p
 	sum := sha256.New()
 	src := io.TeeReader(&progressReader{r: resp.Body, total: resp.ContentLength, report: progress}, sum)
 	if _, err := io.Copy(f, src); err != nil {
-		return fmt.Errorf("downloading factor %s: %w", rel.Version, err)
+		return fmt.Errorf("downloading %s: %w", what, err)
 	}
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if got := hex.EncodeToString(sum.Sum(nil)); got != rel.Sum {
-		return fmt.Errorf("the downloaded binary does not match the published checksum (got %s, want %s)", got, rel.Sum)
+	if got := hex.EncodeToString(sum.Sum(nil)); got != want {
+		return fmt.Errorf("the downloaded binary does not match the published checksum (got %s, want %s)", got, want)
 	}
 	return nil
 }

@@ -1302,6 +1302,7 @@ func TestRulesSayWhatACommandProvesAndWhereAudioGoes(t *testing.T) {
 		"A command that exited 0 proves it ran",
 		"a process that is alive proves nothing",
 		"goes through the media tool",
+		"The service the user names is part of the request",
 		"Only stop what you started",
 		"not yours to probe or configure",
 	} {

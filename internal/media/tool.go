@@ -22,14 +22,16 @@ func (t *Tool) Name() string { return "media" }
 
 func (t *Tool) Description() string {
 	return "Play music and audio on this machine's speakers: internet radio streams, direct audio URLs, " +
-		"pages the player can resolve through yt-dlp (YouTube, Bandcamp, SoundCloud), local files, or " +
-		"ytsearch:<query> for the first YouTube result. This is the only way to play audio: never start " +
-		"ffplay, vlc, mpv or paplay from exec, and never stop playback by killing processes — paplay is " +
-		"your own voice. play replaces what is playing and reports success only once the source has " +
-		"opened and playback is advancing, naming the title; a failure names the cause, so believe it " +
-		"over a retry. queue appends after what is playing. status says what is playing, how far in, " +
-		"and what is left in the queue — ask it before answering what is on. You are told when the queue " +
-		"runs out, so do not poll for it. volume takes 0-100."
+		"pages the player can resolve through yt-dlp (YouTube, YouTube Music, Bandcamp, SoundCloud), local files, " +
+		"or ytsearch:<query> for the first YouTube result, which is also how YouTube Music is asked for by " +
+		"name. Play from the service the user named; this tool cannot reach Spotify, Apple Music, Deezer, Tidal or the user's own " +
+		"accounts and playlists, so say so rather than playing something from elsewhere. This is the only " +
+		"way to play audio: never start ffplay, vlc, mpv or paplay from exec, and never stop playback by " +
+		"killing processes — paplay is your own voice. play replaces what is playing and reports success " +
+		"only once the source has opened and playback is advancing, naming the title; a failure names the " +
+		"cause, so believe it: another query does not fix a refused stream. queue appends after what is " +
+		"playing. status says what is playing, how far in, and what is left in the queue — ask it before " +
+		"answering what is on. You are told when the queue runs out, so do not poll for it. volume takes 0-100."
 }
 
 func (t *Tool) Parameters() map[string]any {
