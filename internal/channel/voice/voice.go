@@ -707,6 +707,23 @@ func (v *Voice) handleUtterance(ctx context.Context, utterance capturedUtterance
 	}
 	var heard heardVoices
 	switch {
+	case dec.accept && dec.bare && v.room.snapshot(utterance.started).Shared:
+		// With company in the room, speech that did not name Factor is taken
+		// as addressed to it only from a voice that was recognised. Talking
+		// over the reply and answering inside the follow-up window are how
+		// the owner speaks without the wake word, and how a room full of
+		// people talking to each other reaches the agent by accident: of the
+		// four such turns a month of shared-room logs held — "Halloween.",
+		// "Lo va a ser.", a child asking for another game, and a "No." —
+		// none was a request, and one cancelled the music being asked for.
+		// The chime that answers a sentence turned away says what is
+		// missing.
+		heard = v.presenceOf(ctx, utterance)
+		if heard.speaker.via == viaMatch {
+			heard = v.identifySpeaker(ctx, utterance)
+		} else {
+			dec = decision{}
+		}
 	case dec.accept:
 		heard = v.identifySpeaker(ctx, utterance)
 	case v.room != nil && !dec.echo && !dec.noise:
@@ -797,6 +814,7 @@ func (v *Voice) handleUtterance(ctx context.Context, utterance capturedUtterance
 // decision is what the activation gate makes of one transcribed utterance.
 type decision struct {
 	accept      bool
+	bare        bool // accepted without the wake word: a barge-in, or inside the follow-up window
 	acknowledge bool // the bare wake word: attention, not a request
 	echo        bool // the agent's own voice off the speakers, nothing else
 	noise       bool // nothing a person said: no transcript, or a subtitle credit
@@ -858,10 +876,10 @@ func (v *Voice) gate(text string, started time.Time, barged, overlapped bool) de
 			// Talking over the reply is the interruption; the wake word
 			// cannot be required of it, because it is spoken over the agent's
 			// own voice — the one word transcription mangles most.
-			return decision{accept: true, text: text}
+			return decision{accept: true, bare: true, text: text}
 		}
 		if started.Before(v.windowUntil) {
-			return decision{accept: true, text: text}
+			return decision{accept: true, bare: true, text: text}
 		}
 		return decision{}
 	default:

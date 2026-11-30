@@ -484,6 +484,59 @@ func TestVoiceReportsTheRoomAsTheAudience(t *testing.T) {
 	}
 }
 
+// With company in the room, speech that skips the wake word is taken as a
+// request only from a recognised voice. A barge-in cannot be read at all, and
+// a stranger answering inside the follow-up window is somebody talking to
+// somebody else; both need the wake word. The owner, recognised, still
+// answers inside the window without it.
+func TestWithCompanyBareSpeechNeedsARecognisedVoice(t *testing.T) {
+	h := newVoiceHarness(t, func(c *Config) {
+		c.Activation = "wake-word"
+		c.FollowUpSeconds = 60
+	})
+	h.enableSpeakerID(unknownEnroll)
+	h.enableRoom(time.Hour)
+	h.setReplyPCM(clip(120000))
+	h.start()
+
+	h.setEmbedding([]float64{1, 0, 0})
+	h.setTranscript("factor hello")
+	h.say()
+	h.turn(10 * time.Second)
+	waitUntil(t, func() bool { return len(h.speaker.heard()) > 0 })
+	h.v.room.declare(true, []string{"Roxana"}, time.Now())
+
+	// Over the reply, unread: a child asking for another game.
+	h.setTranscript("me puedes poner otro")
+	h.mic.feed(repeat(toneFrame(16000), 12)...)
+	h.mic.feed(repeat(silenceFrame(), silenceEndFrames)...)
+	h.noTurn(2 * time.Second)
+	h.waitQuiet()
+
+	// Inside the window, from a voice nobody knows.
+	h.setEmbedding([]float64{0, 1, 0})
+	h.setTranscript("and what about tomorrow")
+	h.say()
+	h.noTurn(2 * time.Second)
+
+	// Inside the window, from the owner.
+	h.setEmbedding([]float64{1, 0, 0})
+	h.setTranscript("and the day after")
+	h.say()
+	if call := h.turn(10 * time.Second); !strings.Contains(call.content, "the day after") {
+		t.Errorf("the owner's answer carried %q", call.content)
+	}
+	h.waitQuiet()
+
+	// Named, the stranger is heard.
+	h.setEmbedding([]float64{0, 1, 0})
+	h.setTranscript("factor what about tomorrow")
+	h.say()
+	if call := h.turn(10 * time.Second); !strings.Contains(call.content, "what about tomorrow") {
+		t.Errorf("the named request carried %q", call.content)
+	}
+}
+
 // The floor belongs to whoever spoke last. A user who says something else
 // while a turn is being re-scoped has replaced the question, so the pending
 // re-run is dropped rather than answered beside the new one.
