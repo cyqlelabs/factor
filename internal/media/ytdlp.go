@@ -25,9 +25,12 @@ import (
 // months behind on the desktop where "put some music on YouTube Music" failed
 // twice in a row — and mpv takes whichever yt-dlp comes first on PATH, which
 // for a gateway started by systemd is the distribution's, even with a current
-// one sitting in ~/.local/bin. So the official standalone build is fetched
-// into Factor's engine directory, checked against the release's own
-// checksums, checked again by running it, and handed to mpv by path.
+// one sitting in ~/.local/bin. So the official build is fetched into Factor's
+// engine directory, checked against the release's own checksums, checked
+// again by running it, and handed to mpv by path. The standalone build comes
+// first, since it needs nothing installed; where it will not run — an old CPU
+// or C library — the Python build, which needs only a python3, takes its
+// place.
 const (
 	ytdlpProject  = "yt-dlp"
 	ytdlpReleases = "https://github.com/yt-dlp/yt-dlp/releases"
@@ -48,7 +51,7 @@ const (
 type extractor struct {
 	dir      string
 	releases string
-	asset    string // the release file this machine runs; "" when none does
+	assets   []string // the release files to try here, best first; none where nothing runs
 	// probe proves a downloaded build runs here; a seam for the tests.
 	probe  func(ctx context.Context, path string) error
 	mu     sync.Mutex
@@ -57,13 +60,13 @@ type extractor struct {
 
 func newExtractor(home string) *extractor {
 	return &extractor{dir: filepath.Join(home, "engine", "yt-dlp"), releases: ytdlpReleases,
-		asset: ytdlpAsset(runtime.GOOS, runtime.GOARCH, musl()), probe: probeVersion}
+		assets: ytdlpAssets(runtime.GOOS, runtime.GOARCH, musl()), probe: probeVersion}
 }
 
 // path is where the managed build lives, whether or not it is there yet.
 func (e *extractor) path() string {
 	name := "yt-dlp"
-	if strings.HasSuffix(e.asset, ".exe") {
+	if len(e.assets) > 0 && strings.HasSuffix(e.assets[0], ".exe") {
 		name += ".exe"
 	}
 	return filepath.Join(e.dir, name)
@@ -72,7 +75,7 @@ func (e *extractor) path() string {
 // installed is the managed build's path, or "" before one has been fetched,
 // in which case mpv falls back to whatever yt-dlp the machine has.
 func (e *extractor) installed() string {
-	if e == nil || e.asset == "" {
+	if e == nil || len(e.assets) == 0 {
 		return ""
 	}
 	if info, err := os.Stat(e.path()); err != nil || info.IsDir() {
@@ -85,9 +88,29 @@ func (e *extractor) installed() string {
 // was last confirmed to be the newest.
 func (e *extractor) stamp() string { return filepath.Join(e.dir, "version") }
 
-// rejected records a release that was downloaded and would not run here, so
-// it is not downloaded again: only a newer one is tried.
+// rejected lists the builds that were downloaded and would not run here, one
+// "<tag> <file>" a line, so none is downloaded again: only a newer release is
+// tried.
 func (e *extractor) rejected() string { return filepath.Join(e.dir, "rejected") }
+
+func (e *extractor) wasRejected(tag, asset string) bool {
+	data, _ := os.ReadFile(e.rejected())
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(line) == tag+" "+asset {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *extractor) reject(tag, asset string) {
+	f, err := os.OpenFile(e.rejected(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = fmt.Fprintf(f, "%s %s\n", tag, asset)
+}
 
 // due reports whether the installed build is missing or unconfirmed for
 // longer than age.
@@ -100,7 +123,7 @@ func (e *extractor) due(age time.Duration) bool {
 // or has not been checked within age. It never removes a working build: a
 // failed check or download leaves the one in place.
 func (e *extractor) ensure(ctx context.Context, age time.Duration) (err error) {
-	if e == nil || e.asset == "" {
+	if e == nil || len(e.assets) == 0 {
 		return nil
 	}
 	e.mu.Lock()
@@ -113,43 +136,63 @@ func (e *extractor) ensure(ctx context.Context, age time.Duration) (err error) {
 			e.failed = time.Now()
 		}
 	}()
-	rel, err := upgrade.LatestAsset(ctx, ytdlpProject, e.releases, ytdlpSums, e.asset)
+	latest, err := upgrade.LatestAsset(ctx, ytdlpProject, e.releases, ytdlpSums, e.assets[0])
 	if err != nil {
 		return err
 	}
-	if bad, _ := os.ReadFile(e.rejected()); strings.TrimSpace(string(bad)) == rel.Tag {
-		return fmt.Errorf("yt-dlp %s does not run on this machine; waiting for a newer release", rel.Tag)
-	}
 	if have, err := os.ReadFile(e.stamp()); err == nil && e.installed() != "" &&
-		strings.TrimSpace(string(have)) == rel.Tag {
+		strings.TrimSpace(string(have)) == latest.Tag {
 		now := time.Now()
 		return os.Chtimes(e.stamp(), now, now)
 	}
 	if err := os.MkdirAll(e.dir, 0o755); err != nil {
 		return err
 	}
-	// Staged beside the build it replaces, so the swap is a rename, and only
-	// once it has run here: a build this CPU or libc cannot execute must not
-	// take the place of one that works.
+	var refused []string
+	for i, asset := range e.assets {
+		rel := latest
+		if i > 0 {
+			if rel, err = upgrade.LatestAsset(ctx, ytdlpProject, e.releases, ytdlpSums, asset); err != nil {
+				return err
+			}
+		}
+		if e.wasRejected(rel.Tag, asset) {
+			refused = append(refused, asset+" "+rel.Tag+" did not run here before")
+			continue
+		}
+		ran, err := e.install(ctx, rel)
+		if err == nil {
+			slog.Info("media: yt-dlp installed", "version", rel.Tag, "build", asset, "path", e.path())
+			return os.WriteFile(e.stamp(), []byte(rel.Tag+"\n"), 0o644)
+		}
+		if !ran {
+			return err
+		}
+		e.reject(rel.Tag, asset)
+		refused = append(refused, asset+" "+rel.Tag+": "+err.Error())
+	}
+	return fmt.Errorf("no yt-dlp build runs on this machine (%s); waiting for a newer release", strings.Join(refused, "; "))
+}
+
+// install puts one release file in place once it has run here, and reports
+// whether it got as far as running: a build this CPU or C library cannot
+// execute must not take the place of one that works. It is staged beside
+// the build it replaces, so the swap is a rename.
+func (e *extractor) install(ctx context.Context, rel upgrade.Asset) (ran bool, err error) {
 	staged := e.path() + ".new"
 	defer func() { _ = os.Remove(staged) }()
 	if err := upgrade.FetchAsset(ctx, ytdlpProject, rel, staged, 0o755); err != nil {
-		return err
+		return false, err
 	}
 	if err := e.probe(ctx, staged); err != nil {
-		_ = os.WriteFile(e.rejected(), []byte(rel.Tag+"\n"), 0o644)
-		return fmt.Errorf("yt-dlp %s does not run on this machine: %w", rel.Tag, err)
+		return true, err
 	}
-	if err := os.Rename(staged, e.path()); err != nil {
-		return err
-	}
-	slog.Info("media: yt-dlp installed", "version", rel.Tag, "path", e.path())
-	return os.WriteFile(e.stamp(), []byte(rel.Tag+"\n"), 0o644)
+	return true, os.Rename(staged, e.path())
 }
 
 // keepCurrent checks for a new release once a day for as long as ctx lives.
 func (e *extractor) keepCurrent(ctx context.Context) {
-	if e == nil || e.asset == "" {
+	if e == nil || len(e.assets) == 0 {
 		return
 	}
 	tick := time.NewTicker(extractorCheckEvery)
@@ -176,31 +219,33 @@ func probeVersion(ctx context.Context, path string) error {
 	return nil
 }
 
-// ytdlpAsset is the standalone build of yt-dlp for a platform: one that
-// carries its own Python, so nothing else has to be installed for it. "" for
-// a platform with no such build, where mpv keeps finding its own.
-func ytdlpAsset(goos, goarch string, musl bool) string {
-	switch goos + "/" + goarch {
-	case "linux/amd64":
-		if musl {
-			return "yt-dlp_musllinux"
-		}
-		return "yt-dlp_linux"
-	case "linux/arm64":
-		if musl {
-			return "yt-dlp_musllinux_aarch64"
-		}
-		return "yt-dlp_linux_aarch64"
-	case "darwin/amd64", "darwin/arm64":
-		return "yt-dlp_macos"
-	case "windows/amd64":
-		return "yt-dlp.exe"
-	case "windows/arm64":
-		return "yt-dlp_arm64.exe"
-	case "windows/386":
-		return "yt-dlp_x86.exe"
+// ytdlpAssets are the builds of yt-dlp to try on a platform, best first: the
+// standalone one, which carries its own Python, then the Python build — a
+// zip with a python3 shebang — wherever a python3 can run it. Windows has no
+// python3 to fall back on.
+func ytdlpAssets(goos, goarch string, musl bool) []string {
+	standalone := map[string]string{
+		"linux/amd64":   "yt-dlp_linux",
+		"linux/arm64":   "yt-dlp_linux_aarch64",
+		"darwin/amd64":  "yt-dlp_macos",
+		"darwin/arm64":  "yt-dlp_macos",
+		"windows/amd64": "yt-dlp.exe",
+		"windows/arm64": "yt-dlp_arm64.exe",
+		"windows/386":   "yt-dlp_x86.exe",
+	}[goos+"/"+goarch]
+	if musl && standalone != "" {
+		standalone = strings.Replace(standalone, "_linux", "_musllinux", 1)
 	}
-	return ""
+	if goos == "windows" {
+		if standalone == "" {
+			return nil
+		}
+		return []string{standalone}
+	}
+	if standalone == "" {
+		return []string{"yt-dlp"}
+	}
+	return []string{standalone, "yt-dlp"}
 }
 
 // musl reports a Linux whose C library is musl, which the glibc build of

@@ -565,15 +565,16 @@ func (p *Player) Play(ctx context.Context, source string, queue bool, origin Ori
 	if pending == nil {
 		return p.Status(ctx), nil // queued behind what is playing; no opening to wait for
 	}
-	if err := p.awaitOpen(ctx, conn, source, pending); err != nil {
+	if err := p.awaitOpen(ctx, conn, source, pending, true); err != nil {
 		return p.Status(ctx), err
 	}
 	return p.Status(ctx), nil
 }
 
 // awaitOpen is the wait between asking for a source and being able to say it
-// plays: the open, or its failure, then the position moving.
-func (p *Player) awaitOpen(ctx context.Context, conn *ipcConn, source string, pending chan error) error {
+// plays: the open, or its failure, then the position moving. With abandon, a
+// caller that goes away before the source opens takes the load with it.
+func (p *Player) awaitOpen(ctx context.Context, conn *ipcConn, source string, pending chan error, abandon bool) error {
 	timer := time.NewTimer(startTimeout)
 	defer timer.Stop()
 	select {
@@ -585,7 +586,9 @@ func (p *Player) awaitOpen(ctx context.Context, conn *ipcConn, source string, pe
 		p.clearPending(pending)
 		return fmt.Errorf("%s did not open within %s: the player is still waiting on it", source, startTimeout)
 	case <-ctx.Done():
-		p.clearPending(pending)
+		if p.clearPending(pending) && abandon {
+			p.abandonLoad(conn)
+		}
 		return ctx.Err()
 	}
 	if err := p.advancing(ctx, conn); err != nil {
@@ -605,12 +608,29 @@ func (p *Player) awaitOpen(ctx context.Context, conn *ipcConn, source string, pe
 	return nil
 }
 
-func (p *Player) clearPending(pending chan error) {
+// clearPending lets go of a wait, and reports whether it was still the
+// current one: false once a newer play has taken the slot.
+func (p *Player) clearPending(pending chan error) bool {
 	p.mu.Lock()
-	if p.pending == pending {
-		p.pending = nil
+	defer p.mu.Unlock()
+	if p.pending != pending {
+		return false
 	}
+	p.pending = nil
+	return true
+}
+
+// abandonLoad stops a source still loading for a turn that was cut short.
+// Left alone it opens moments later and plays with nobody told: the turn
+// that asked for it reported nothing, and the one after it does not know it
+// is on.
+func (p *Player) abandonLoad(conn *ipcConn) {
+	p.mu.Lock()
+	p.stopping = true
 	p.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, _ = conn.command(ctx, "stop")
 }
 
 // advancing is the check that separates a source that opened from one that
@@ -731,7 +751,7 @@ func (p *Player) Next(ctx context.Context) error {
 		p.clearPending(pending)
 		return err
 	}
-	return p.awaitOpen(ctx, conn, "the next entry", pending)
+	return p.awaitOpen(ctx, conn, "the next entry", pending, false)
 }
 
 // Stop empties the queue and silences the player. It is the one ending that

@@ -105,6 +105,21 @@ func TestPlayNamesWhyASourceFailed(t *testing.T) {
 	}
 }
 
+// A turn cut short before its source opened takes the load with it, so the
+// music does not start a moment later with nobody told.
+func TestPlayCutShortBeforeOpeningStopsTheLoad(t *testing.T) {
+	p := newTestPlayer(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if _, err := p.Play(ctx, "https://radio.example/slow", false, origin); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v", err)
+	}
+	time.Sleep(2 * time.Second)
+	if p.Sounding() {
+		t.Error("the abandoned source started playing")
+	}
+}
+
 // mpv's event says only that nothing played; the cause is on its stderr, and
 // the failure has to carry it — without the URL, which holds the user's
 // address and a signed token.

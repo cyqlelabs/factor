@@ -133,6 +133,21 @@ func (s *fakeState) startCurrent() {
 		s.startCurrent()
 		return
 	}
+	if strings.Contains(src, "slow") {
+		// Opens a while after it was asked for, unless it was stopped first.
+		go func() {
+			time.Sleep(1500 * time.Millisecond)
+			s.mu.Lock()
+			if s.index >= len(s.playlist) || s.playlist[s.index] != src {
+				s.mu.Unlock()
+				return
+			}
+			s.loaded, s.loadedAt = true, time.Now()
+			s.mu.Unlock()
+			s.emit(map[string]any{"event": "file-loaded"})
+		}()
+		return
+	}
 	if strings.Contains(src, "broken") {
 		s.emit(map[string]any{"event": "end-file", "reason": "error", "file_error": "Failed to open " + src + "."})
 		s.mu.Lock()

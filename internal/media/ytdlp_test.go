@@ -44,9 +44,13 @@ func newReleaseServer(t *testing.T, tag, build string) (*releaseServer, string) 
 				d := sha256.Sum256(rs.build)
 				sum = hex.EncodeToString(d[:])
 			}
-			_, _ = w.Write([]byte("0000  yt-dlp.exe\n" + sum + "  yt-dlp_linux\n"))
+			python := sha256.Sum256([]byte("python build"))
+			_, _ = w.Write([]byte("0000  yt-dlp.exe\n" + sum + "  yt-dlp_linux\n" +
+				hex.EncodeToString(python[:]) + "  yt-dlp\n"))
 		case prefix + "yt-dlp_linux":
 			_, _ = w.Write(rs.build)
+		case prefix + "yt-dlp":
+			_, _ = w.Write([]byte("python build"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -75,7 +79,7 @@ func (rs *releaseServer) count(suffix string) int {
 
 func testExtractor(t *testing.T, releases string) *extractor {
 	t.Helper()
-	return &extractor{dir: filepath.Join(t.TempDir(), "yt-dlp"), releases: releases, asset: "yt-dlp_linux",
+	return &extractor{dir: filepath.Join(t.TempDir(), "yt-dlp"), releases: releases, assets: []string{"yt-dlp_linux"},
 		probe: func(context.Context, string) error { return nil }}
 }
 
@@ -145,7 +149,7 @@ func TestExtractorKeepsTheWorkingBuild(t *testing.T) {
 	rs.mu.Unlock()
 	e.failed = time.Time{}
 	e.probe = func(context.Context, string) error { return errors.New("Illegal instruction") }
-	if err := e.ensure(ctx, 0); err == nil || !strings.Contains(err.Error(), "does not run on this machine: Illegal instruction") {
+	if err := e.ensure(ctx, 0); err == nil || !strings.Contains(err.Error(), "yt-dlp_linux 2026.12.01: Illegal instruction") {
 		t.Errorf("build that cannot run: %v", err)
 	}
 
@@ -172,7 +176,7 @@ func TestExtractorBacksOffAfterAFailure(t *testing.T) {
 	}
 
 	e.failed = time.Time{}
-	if err := e.ensure(ctx, 0); err == nil || !strings.Contains(err.Error(), "waiting for a newer release") {
+	if err := e.ensure(ctx, 0); err == nil || !strings.Contains(err.Error(), "did not run here before") {
 		t.Errorf("the rejected release: %v", err)
 	}
 	if n := rs.count("/yt-dlp_linux"); n != 1 {
@@ -187,7 +191,30 @@ func TestExtractorBacksOffAfterAFailure(t *testing.T) {
 	}
 }
 
-// A platform with no standalone build leaves mpv to find its own.
+// Where the standalone build will not run — the 2011 CPU Factor also lives
+// on — the Python build takes its place.
+func TestExtractorFallsBackToThePythonBuild(t *testing.T) {
+	_, releases := newReleaseServer(t, "2026.11.23", "standalone build")
+	e := testExtractor(t, releases)
+	e.assets = []string{"yt-dlp_linux", "yt-dlp"}
+	e.probe = func(_ context.Context, path string) error {
+		if got, _ := os.ReadFile(path); string(got) == "standalone build" {
+			return errors.New("Illegal instruction")
+		}
+		return nil
+	}
+	if err := e.ensure(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(e.installed()); string(got) != "python build" {
+		t.Errorf("installed %q", got)
+	}
+	if !e.wasRejected("2026.11.23", "yt-dlp_linux") {
+		t.Error("the standalone build that would not run was not remembered")
+	}
+}
+
+// A platform with no build leaves mpv to find its own.
 func TestExtractorWithoutABuildDoesNothing(t *testing.T) {
 	e := &extractor{dir: t.TempDir()}
 	if err := e.ensure(context.Background(), 0); err != nil || e.installed() != "" {
@@ -199,24 +226,25 @@ func TestExtractorWithoutABuildDoesNothing(t *testing.T) {
 	}
 }
 
-func TestYtdlpAssetPerPlatform(t *testing.T) {
+func TestYtdlpAssetsPerPlatform(t *testing.T) {
 	for _, c := range []struct {
 		goos, goarch string
 		musl         bool
 		want         string
 	}{
-		{"linux", "amd64", false, "yt-dlp_linux"},
-		{"linux", "amd64", true, "yt-dlp_musllinux"},
-		{"linux", "arm64", false, "yt-dlp_linux_aarch64"},
-		{"linux", "arm64", true, "yt-dlp_musllinux_aarch64"},
-		{"linux", "arm", false, ""},
-		{"darwin", "arm64", false, "yt-dlp_macos"},
+		{"linux", "amd64", false, "yt-dlp_linux yt-dlp"},
+		{"linux", "amd64", true, "yt-dlp_musllinux yt-dlp"},
+		{"linux", "arm64", false, "yt-dlp_linux_aarch64 yt-dlp"},
+		{"linux", "arm64", true, "yt-dlp_musllinux_aarch64 yt-dlp"},
+		{"linux", "arm", false, "yt-dlp"},
+		{"darwin", "arm64", false, "yt-dlp_macos yt-dlp"},
 		{"windows", "amd64", false, "yt-dlp.exe"},
 		{"windows", "arm64", false, "yt-dlp_arm64.exe"},
 		{"windows", "386", false, "yt-dlp_x86.exe"},
-		{"freebsd", "amd64", false, ""},
+		{"windows", "arm", false, ""},
+		{"freebsd", "amd64", false, "yt-dlp"},
 	} {
-		if got := ytdlpAsset(c.goos, c.goarch, c.musl); got != c.want {
+		if got := strings.Join(ytdlpAssets(c.goos, c.goarch, c.musl), " "); got != c.want {
 			t.Errorf("%s/%s musl=%v: %q, want %q", c.goos, c.goarch, c.musl, got, c.want)
 		}
 	}
