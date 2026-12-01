@@ -54,7 +54,7 @@ second process holding the same key would knock the first off the rendezvous.
        alt="Three Factor agents (a desktop on office WiFi, a box behind a home NAT, a laptop anywhere) each keep one outbound WebSocket on port 8443 to the rendezvous (rendezvous.fctr.app, or your own), which holds presence, pairing mailboxes, the signed roster and a byte relay. A dotted line between the desktop and the home box marks a direct path on the same LAN, used when swarm.lan is on.">
 </p>
 
-Every agent keeps one outbound WebSocket on port 443 to its swarm's
+Every agent keeps one outbound WebSocket on port 8443 to its swarm's
 rendezvous. That socket carries presence, pairing, the roster and, when no
 direct path exists, the A2A traffic itself. The agents encrypt that traffic end
 to end, so the rendezvous forwards bytes it cannot read. Agents open no
