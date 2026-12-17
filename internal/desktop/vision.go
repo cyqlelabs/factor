@@ -315,9 +315,10 @@ func onCompositor(ctl Controller) bool {
 
 // portalUnaimed is why a cell on a portal frame is not clicked. The picture
 // is the compositor's, in its own units, while the pointer moves through
-// Xwayland, and on a GNOME session that only reaches the X11 windows it
-// hosts: a click computed from the picture has not been shown to land where
-// the picture says.
+// Xwayland, whose root changes size with the monitors under a picture that
+// does not. Tried live on GNOME 50, a warp through Xwayland moved only
+// Xwayland's idea of the pointer: no window under the target, Wayland or
+// X11, saw any motion.
 const portalUnaimed = "this picture came from the desktop's screenshot portal (a Wayland session): " +
 	"it shows the screen, but the pointer cannot be aimed from it, by cell or by coordinates read off it. " +
 	"Act on a listed control with element=, or use the keyboard"
