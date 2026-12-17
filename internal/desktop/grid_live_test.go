@@ -16,6 +16,7 @@ package desktop
 // (CI without X, machines without the helpers) and in -short mode.
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"image"
@@ -370,7 +371,7 @@ func cellContaining(t *testing.T, xs, ys []int, p image.Point) string {
 	return fmt.Sprintf("%s%d", columnLabel(index(xs, p.X)), index(ys, p.Y)+1)
 }
 
-func decodePNG(t *testing.T, part provider.ImagePart) *image.RGBA {
+func decodeView(t *testing.T, part provider.ImagePart) *image.RGBA {
 	t.Helper()
 	return toRGBA(decodeAttached(t, part))
 }
@@ -385,7 +386,7 @@ func look(t *testing.T, byName map[string]tools.Tool) (*image.RGBA, []int, []int
 	if len(view.Images) != 1 {
 		t.Fatalf("screen_view attached %d images, want 1", len(view.Images))
 	}
-	frame := decodePNG(t, view.Images[0])
+	frame := decodeView(t, view.Images[0])
 	xs, ys := gridLinesFromPixels(t, frame)
 	return frame, xs, ys
 }
@@ -450,7 +451,7 @@ func TestLiveGridZoomHitsWhatTheCoarseGridMisses(t *testing.T) {
 	if zoom.IsError {
 		t.Fatalf("screen_zoom cell=%s: %s", cell, zoom.ForLLM)
 	}
-	zoomed := decodePNG(t, zoom.Images[0])
+	zoomed := decodeView(t, zoom.Images[0])
 	zbox := mustFind(t, zoomed, red, "small (zoomed)")
 	// Magnification is real: the target covers more pixels than it did before.
 	if zbox.Dx() <= box.Dx() {
@@ -482,7 +483,7 @@ func TestLiveGridRegionZoom(t *testing.T) {
 	if zoom.IsError {
 		t.Fatalf("screen_zoom region: %s", zoom.ForLLM)
 	}
-	zoomed := decodePNG(t, zoom.Images[0])
+	zoomed := decodeView(t, zoom.Images[0])
 	box := mustFind(t, zoomed, red, "small (region zoom)")
 	// The crop is exactly the target, so the target must fill it.
 	if box.Dx() < zoomed.Bounds().Dx()*3/4 || box.Dy() < zoomed.Bounds().Dy()*3/4 {
@@ -552,7 +553,7 @@ func TestLiveGridPointsAcrossADownscaledFrame(t *testing.T) {
 	if zoom.IsError {
 		t.Fatalf("screen_zoom cell=%s: %s", cell, zoom.ForLLM)
 	}
-	zoomed := decodePNG(t, zoom.Images[0])
+	zoomed := decodeView(t, zoom.Images[0])
 	zbox := mustFind(t, zoomed, isGreen, "far (zoomed)")
 	zxs, zys := gridLinesFromPixels(t, zoomed)
 	fineCell := cellContaining(t, zxs, zys, centerOf(zbox))
@@ -611,5 +612,147 @@ func TestLiveGridSurvivesAScreenChange(t *testing.T) {
 	if got := pointerAt(t); !got.In(moved) {
 		t.Fatalf("after the screen changed, clicking cell %s landed at %v, outside the new target %v",
 			greenCell, got, moved)
+	}
+}
+
+// TestLiveInProcessCaptureMatchesTheHelper holds the in-process read to the
+// helper it stands in for: the same screen read both ways is the same pixels,
+// and a region is exactly that part of the whole.
+func TestLiveInProcessCaptureMatchesTheHelper(t *testing.T) {
+	startLiveDesktop(t)
+	ctx := context.Background()
+	ctl := NewController(DefaultEnv())
+
+	viaHelper, err := helperFrame(ctx, ctl)
+	if err != nil {
+		t.Fatalf("scrot: %v", err)
+	}
+	whole, err := grabScreen(ctx, ctl, image.Rectangle{})
+	if err != nil {
+		t.Fatalf("in-process read: %v", err)
+	}
+	if whole.Bounds() != viaHelper.Bounds() || !bytes.Equal(whole.Pix, viaHelper.Pix) {
+		t.Fatalf("in-process frame %v differs from scrot's %v", whole.Bounds(), viaHelper.Bounds())
+	}
+
+	box := image.Rect(bigX-10, bigY-10, bigX+bigW+10, bigY+bigH+10)
+	part, err := grabScreen(ctx, ctl, box)
+	if err != nil {
+		t.Fatalf("in-process region read: %v", err)
+	}
+	if part.Bounds().Size() != box.Size() {
+		t.Fatalf("region read is %v, want %v", part.Bounds().Size(), box.Size())
+	}
+	for y := 0; y < box.Dy(); y++ {
+		got := part.Pix[y*part.Stride : y*part.Stride+box.Dx()*4]
+		off := whole.PixOffset(box.Min.X, box.Min.Y+y)
+		if !bytes.Equal(got, whole.Pix[off:off+box.Dx()*4]) {
+			t.Fatalf("region row %d differs from the same row of the whole screen", y)
+		}
+	}
+}
+
+// TestLiveClickWatchSeesTheScreen clicks a real X server twice: once on bare
+// background, which must report that nothing changed, and once while a window
+// appears, which must report the area it appeared in.
+func TestLiveClickWatchSeesTheScreen(t *testing.T) {
+	startLiveDesktop(t)
+	byName := liveTools(t)
+
+	res := run(t, byName["mouse"], map[string]any{"action": "click", "x": 20, "y": 20})
+	if res.IsError || !strings.Contains(res.ForLLM, "Nothing on screen changed") {
+		t.Fatalf("a click on bare background: %s", res.ForLLM)
+	}
+
+	appears := image.Rect(100, 500, 260, 620)
+	cmd := exec.Command("xlogo", "-geometry",
+		fmt.Sprintf("%dx%d+%d+%d", appears.Dx(), appears.Dy(), appears.Min.X, appears.Min.Y),
+		"-bg", "#00ff00", "-fg", "#00ff00")
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		}
+	})
+	start := time.AfterFunc(150*time.Millisecond, func() { _ = cmd.Start() })
+	defer start.Stop()
+	res = run(t, byName["mouse"], map[string]any{"action": "click", "x": 30, "y": 30})
+	if res.IsError || !strings.Contains(res.ForLLM, "The screen changed in the area") {
+		t.Fatalf("a click while a window appeared: %s", res.ForLLM)
+	}
+	// The window's one-pixel border is black on a black root, so its
+	// content starts a pixel in from the geometry it asked for.
+	var got image.Rectangle
+	_, after, _ := strings.Cut(res.ForLLM, "in the area ")
+	if _, err := fmt.Sscanf(after, "%d,%d–%d,%d", &got.Min.X, &got.Min.Y, &got.Max.X, &got.Max.Y); err != nil {
+		t.Fatalf("no area in %q: %v", res.ForLLM, err)
+	}
+	if !got.In(appears.Inset(-2)) || !appears.Inset(2).In(got) {
+		t.Errorf("the change was placed at %v, want about %v", got, appears)
+	}
+}
+
+// coverTarget puts a green block over the big target once a look has been
+// taken, and waits until a read in-process shows it.
+func coverTarget(t *testing.T) {
+	t.Helper()
+	cmd := exec.Command("xlogo", "-geometry",
+		fmt.Sprintf("%dx%d+%d+%d", bigW, bigH, bigX, bigY), "-bg", "#00ff00", "-fg", "#00ff00")
+	if err := cmd.Start(); err != nil {
+		liveSkip(t, "cannot start xlogo: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	})
+	isGreen := func(r, g, b uint8) bool { return r < 60 && g > 200 && b < 60 }
+	ctl := NewController(DefaultEnv())
+	waitFor(t, "the cover", func() bool {
+		f, err := grabScreen(context.Background(), ctl, image.Rectangle{})
+		if err != nil {
+			return false
+		}
+		box, ok := findColor(f, isGreen)
+		return ok && box.Dx() >= bigW-2
+	})
+}
+
+// TestLiveClickRefusesASpotThatChanged names a cell, lets a window cover what
+// was in it, and clicks: nothing may be clicked, and the pointer stays put.
+func TestLiveClickRefusesASpotThatChanged(t *testing.T) {
+	startLiveDesktop(t)
+	byName := liveTools(t)
+	frame, xs, ys := look(t, byName)
+	cell := cellContaining(t, xs, ys, centerOf(mustFind(t, frame, magenta, "big")))
+
+	coverTarget(t)
+	before := pointerAt(t)
+	res := run(t, byName["mouse"], map[string]any{"action": "click", "cell": cell})
+	if !res.IsError || !strings.Contains(res.ForLLM, "has changed since") {
+		t.Fatalf("a click on a covered spot went ahead: %s", res.ForLLM)
+	}
+	if after := pointerAt(t); after != before {
+		t.Errorf("the refused click moved the pointer from %v to %v", before, after)
+	}
+}
+
+// TestLiveClickAfterHoveringIsNotRefused is the same change under this
+// session's own pointer, which is what a hover highlight is: moving into a
+// cell and then clicking it must click.
+func TestLiveClickAfterHoveringIsNotRefused(t *testing.T) {
+	startLiveDesktop(t)
+	byName := liveTools(t)
+	frame, xs, ys := look(t, byName)
+	cell := cellContaining(t, xs, ys, centerOf(mustFind(t, frame, magenta, "big")))
+	if res := run(t, byName["mouse"], map[string]any{"action": "move", "cell": cell}); res.IsError {
+		t.Fatalf("mouse move cell=%s: %s", cell, res.ForLLM)
+	}
+
+	coverTarget(t)
+	if res := run(t, byName["mouse"], map[string]any{"action": "click", "cell": cell}); res.IsError {
+		t.Fatalf("a click on the spot under this pointer was refused: %s", res.ForLLM)
+	}
+	if got := pointerAt(t); !got.In(bigTarget()) {
+		t.Errorf("the click landed at %v, outside %v", got, bigTarget())
 	}
 }

@@ -108,17 +108,24 @@ func treeSummary(t *Tree, cellOf func(Element) string) string {
 		if note == "" {
 			note = "it lists no controls — the application draws its interface itself"
 		}
-		fmt.Fprintf(&b, "\nNo accessibility tree for %s: %s. Point with the grid.", where, note)
+		reach := "Point with the grid."
+		if t.Unaimed {
+			reach = "Use the keyboard (press_key, type_text)."
+		}
+		fmt.Fprintf(&b, "\nNo accessibility tree for %s: %s. %s", where, note, reach)
 		return b.String()
 	case QualityThin:
 		fmt.Fprintf(&b, "\nAccessibility tree of %s: thin — %d named of %d controls. This application draws most of its interface itself: "+
-			"use the listed ones by element=, and point at anything else with the grid.", where, t.named(), len(t.Elements))
+			"use the listed ones by element=, and %s", where, t.named(), len(t.Elements), t.elsewhere())
 	default:
 		fmt.Fprintf(&b, "\nAccessibility tree of %s: %d controls.", where, len(t.Elements))
 	}
-	if t.Positioned {
+	switch {
+	case t.Unaimed:
+		b.WriteString(" They are listed without positions — the picture came from the screenshot portal, which the pointer cannot be aimed from — so they are not tagged on it, but element= still acts on them. ")
+	case t.Positioned:
 		fmt.Fprintf(&b, " Each is outlined and tagged in yellow on the image (frame f%d). ", t.Frame)
-	} else {
+	default:
 		b.WriteString(" They are listed without positions — this session (Wayland) does not tell an application where its window is — so they are not tagged on the image, but element= still acts on them. ")
 	}
 	b.WriteString("Prefer mouse element=eN and type_text element=eN over a cell: they act through the application itself, are checked against the live window first, and leave the pointer alone where they can.")
@@ -149,8 +156,21 @@ func writeElements(b *strings.Builder, t *Tree, cellOf func(Element) string) {
 		}
 	}
 	if t.Withheld > 0 {
-		fmt.Fprintf(b, "\n(%d more controls not listed: screen_view window=… on a smaller window, or the grid, reaches them.)", t.Withheld)
+		reach := "screen_view window=… on a smaller window, or the grid, reaches them"
+		if t.Unaimed {
+			reach = "screen_view window=… on a smaller window reaches them"
+		}
+		fmt.Fprintf(b, "\n(%d more controls not listed: %s.)", t.Withheld, reach)
 	}
+}
+
+// elsewhere is how to reach what a thin tree does not list: the grid, or on
+// a picture the pointer cannot be aimed from, the keyboard.
+func (t *Tree) elsewhere() string {
+	if t.Unaimed {
+		return "reach anything else with the keyboard (press_key, type_text)."
+	}
+	return "point at anything else with the grid."
 }
 
 // controlListing is the tree a run ended on, for a parent to continue from.

@@ -77,6 +77,9 @@ func (d *deps) pointerOnElement(ctx context.Context, action string, el Element, 
 	if err != nil {
 		return tools.Errorf("could not confirm %s is still there (%v); nothing was sent", label, err)
 	}
+	if tree.Unaimed && (!tree.Positioned || !fresh.HasBounds()) {
+		return tools.Errorf("%s has no position on screen this session can use, and the application offers no direct action for %s; nothing was sent. Reach it with the keyboard instead", label, action)
+	}
 	if !tree.Positioned || !fresh.HasBounds() {
 		return tools.Errorf("%s has no position on screen this session can use (Wayland does not tell an application where its window is), and the application offers no direct action for %s; nothing was sent. Point at it with the grid instead", label, action)
 	}

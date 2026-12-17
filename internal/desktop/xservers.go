@@ -24,6 +24,9 @@ type xServer struct {
 	// Virtual is a server that draws into memory or into another server's
 	// window rather than onto a monitor: nobody sees what it shows.
 	Virtual bool
+	// Rootless is an Xwayland that only hosts X11 windows inside a Wayland
+	// session: its root window is empty, and the compositor holds the screen.
+	Rootless bool
 }
 
 // virtualServers draw where no person is looking.
@@ -84,6 +87,8 @@ func parseXServer(args []string) (xServer, bool) {
 			s.Display = a
 		case vtArg.MatchString(a):
 			s.VT = a
+		case a == "-rootless":
+			s.Rootless = true
 		case a == "-auth" && i+2 < len(args):
 			s.Auth = args[i+2]
 		}

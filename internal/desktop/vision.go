@@ -12,10 +12,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"image"
-	_ "image/jpeg" // some screenshot helpers ignore the .png extension
+	"image/jpeg" // also decodes: some screenshot helpers ignore the .png extension
 	"image/png"
+	"log/slog"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -56,16 +59,37 @@ type visionState struct {
 	pointScale float64
 	grid       gridLayout // over the view image
 	zoom       *zoomView  // nil until screen_zoom; cleared by screen_view
+	// source is where raw came from. Only a frame read in-process can be
+	// held to a region read in-process now, and only one from the screen the
+	// pointer moves on can be pointed at.
+	source frameSource
+	// pointer is where this session last put the pointer, in capture pixels;
+	// pointed says it has. What changed under it since may be its own hover.
+	pointer image.Point
+	pointed bool
 }
 
-func (v *visionState) setView(raw *image.RGBA, scale, pointScale float64, grid gridLayout) {
+func (v *visionState) setView(raw *image.RGBA, scale, pointScale float64, grid gridLayout, source frameSource) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if pointScale <= 0 {
 		pointScale = 1
 	}
 	v.raw, v.viewScale, v.pointScale, v.grid, v.zoom = raw, scale, pointScale, grid, nil
-	v.zoomFrame, v.tree = 0, nil
+	// A new look already shows whatever the pointer's hover did to it.
+	v.zoomFrame, v.tree, v.source, v.pointed = 0, nil, source, false
+}
+
+// notePointer records where the pointer was put, given in the pointer's own
+// units, so a spot it hovers over is not mistaken for one that changed.
+func (v *visionState) notePointer(p Point) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	scale := v.pointScale
+	if scale <= 0 {
+		scale = 1
+	}
+	v.pointer, v.pointed = image.Pt(int(float64(p.X)*scale), int(float64(p.Y)*scale)), true
 }
 
 // setFrame numbers the view just set and attaches the tree read beside it.
@@ -177,7 +201,7 @@ func (v *visionState) toView(r image.Rectangle) image.Rectangle {
 
 // cellOf names the grid cell an element's center falls in on the full view.
 func (v *visionState) cellOf(t *Tree, e Element) string {
-	if !t.Positioned || !e.HasBounds() {
+	if !t.Positioned || t.Unaimed || !e.HasBounds() {
 		return "--"
 	}
 	r := v.toView(e.Bounds)
@@ -190,37 +214,48 @@ func (v *visionState) cellOf(t *Tree, e Element) string {
 
 // resolveCell maps a cell named on the most recent attached image — the
 // zoomed crop when one is active, the full-screen grid otherwise — to the
-// native screen pixel at its center. A cell qualified with a frame resolves
-// on that frame's own grid, whichever is attached.
-func (v *visionState) resolveCell(coord string) (image.Point, string, error) {
+// pointer coordinate at its center, and the rectangle it covers on the
+// captured frame in capture pixels. A cell qualified with a frame resolves on
+// that frame's own grid, whichever is attached.
+func (v *visionState) resolveCell(coord string) (image.Point, image.Rectangle, string, error) {
 	n, coord, err := qualifier(coord)
 	if err != nil {
-		return image.Point{}, "", err
+		return image.Point{}, image.Rectangle{}, "", err
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.raw == nil {
-		return image.Point{}, "", fmt.Errorf("no grid view yet — run screen_view first")
+		return image.Point{}, image.Rectangle{}, "", fmt.Errorf("no grid view yet — run screen_view first")
 	}
 	if n != 0 && n != v.frame && n != v.zoomFrame {
-		return image.Point{}, "", v.staleFrame(n)
+		return image.Point{}, image.Rectangle{}, "", v.staleFrame(n)
+	}
+	if v.source == fromPortal {
+		return image.Point{}, image.Rectangle{}, "", errors.New(portalUnaimed)
 	}
 	// A bare cell names whatever is attached now; a qualified one names its
 	// own frame, so f3:D4 resolves on the full grid with a zoom of f3 up.
 	if v.zoom != nil && (n == 0 || n == v.zoomFrame) {
 		p, err := v.zoom.cellCenterNative(coord)
 		if err != nil {
-			return image.Point{}, "", fmt.Errorf("%v (on the current zoomed view; screen_view resets to the full screen)", err)
+			return image.Point{}, image.Rectangle{}, "", fmt.Errorf("%v (on the current zoomed view; screen_view resets to the full screen)", err)
 		}
-		return v.toPointer(p), "zoomed cell", nil
+		r, _ := v.zoom.Grid.cellRectByName(coord)
+		return v.toPointer(p), scaleRect(r, 1/v.zoom.Scale).Add(v.zoom.Crop.Min), "zoomed cell", nil
 	}
 	r, err := v.grid.cellRectByName(coord)
 	if err != nil {
-		return image.Point{}, "", err
+		return image.Point{}, image.Rectangle{}, "", err
 	}
 	cx := float64(r.Min.X+r.Max.X) / 2
 	cy := float64(r.Min.Y+r.Max.Y) / 2
-	return v.toPointer(image.Point{X: int(cx / v.viewScale), Y: int(cy / v.viewScale)}), "cell", nil
+	return v.toPointer(image.Point{X: int(cx / v.viewScale), Y: int(cy / v.viewScale)}), scaleRect(r, 1/v.viewScale), "cell", nil
+}
+
+// scaleRect scales a rectangle by f, rounding outward.
+func scaleRect(r image.Rectangle, f float64) image.Rectangle {
+	return image.Rect(int(math.Floor(float64(r.Min.X)*f)), int(math.Floor(float64(r.Min.Y)*f)),
+		int(math.Ceil(float64(r.Max.X)*f)), int(math.Ceil(float64(r.Max.Y)*f)))
 }
 
 // toPointer converts a pixel in the captured frame to the coordinate the
@@ -232,9 +267,105 @@ func (v *visionState) toPointer(p image.Point) image.Point {
 	return image.Point{X: int(float64(p.X) / v.pointScale), Y: int(float64(p.Y) / v.pointScale)}
 }
 
-// captureFrame takes a full-screen screenshot through the controller into a
-// temp file and decodes it. The file never touches the workspace.
-func captureFrame(ctx context.Context, ctl Controller) (*image.RGBA, error) {
+// errNoGrab is a controller saying it has no in-process way to read the
+// screen here, which sends the capture to the helper programs.
+var errNoGrab = errors.New("no in-process screen capture here")
+
+// grabber is a controller that can read the screen without a helper program.
+type grabber interface {
+	grab(ctx context.Context, r image.Rectangle) (*image.RGBA, error)
+}
+
+// grabScreen reads r (all of the screen when empty) in-process, or reports
+// errNoGrab where the controller cannot.
+func grabScreen(ctx context.Context, ctl Controller, r image.Rectangle) (*image.RGBA, error) {
+	g, ok := ctl.(grabber)
+	if !ok {
+		return nil, errNoGrab
+	}
+	return g.grab(ctx, r)
+}
+
+// frameSource is where a captured frame came from.
+type frameSource int
+
+const (
+	fromHelper frameSource = iota
+	fromGrab               // read in-process from the X server
+	fromPortal             // taken by the Wayland compositor
+)
+
+// errNoPortal is a controller with no screenshot portal to ask, or no reason
+// to ask one: the X server it reaches is the screen in front of the user.
+var errNoPortal = errors.New("no screenshot portal here")
+
+// portalShooter is a controller that can ask the desktop for a screenshot.
+type portalShooter interface {
+	// composited says the screen belongs to a Wayland compositor, which an X
+	// read cannot see: Xwayland draws nothing into its root window.
+	composited() bool
+	portalShot(ctx context.Context) (*image.RGBA, error)
+}
+
+// onCompositor says the screen in front of the user is a Wayland one.
+func onCompositor(ctl Controller) bool {
+	p, ok := ctl.(portalShooter)
+	return ok && p.composited()
+}
+
+// portalUnaimed is why a cell on a portal frame is not clicked. The picture
+// is the compositor's, in its own units, while the pointer moves through
+// Xwayland, and on a GNOME session that only reaches the X11 windows it
+// hosts: a click computed from the picture has not been shown to land where
+// the picture says.
+const portalUnaimed = "this picture came from the desktop's screenshot portal (a Wayland session): " +
+	"it shows the screen, but the pointer cannot be aimed from it, by cell or by coordinates read off it. " +
+	"Act on a listed control with element=, or use the keyboard"
+
+// captureFrame reads the whole screen: from the compositor on a Wayland
+// session, where nothing else can see it, then in-process where the
+// controller can, then through the screenshot helper into a temp file that
+// never touches the workspace.
+func captureFrame(ctx context.Context, ctl Controller) (*image.RGBA, frameSource, error) {
+	if onCompositor(ctl) {
+		shot, err := portalScreen(ctx, ctl)
+		if err == nil {
+			return shot, fromPortal, nil
+		}
+		if !errors.Is(err, errNoPortal) {
+			slog.Debug("screenshot portal failed; reading the screen without it", "err", err)
+		}
+	}
+	img, err := grabScreen(ctx, ctl, image.Rectangle{})
+	if err == nil {
+		return img, fromGrab, nil
+	}
+	if !errors.Is(err, errNoGrab) {
+		slog.Debug("in-process screen capture failed; using the helper", "err", err)
+	}
+	img, err = helperFrame(ctx, ctl)
+	return img, fromHelper, err
+}
+
+// portalScreen asks the desktop's screenshot portal for the screen. A picture
+// as blank as the one it replaces — a locked screen — is no better, and is
+// not taken.
+func portalScreen(ctx context.Context, ctl Controller) (*image.RGBA, error) {
+	p, ok := ctl.(portalShooter)
+	if !ok {
+		return nil, errNoPortal
+	}
+	shot, err := p.portalShot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, flat := flatColor(shot); flat {
+		return nil, errors.New("the portal's picture is blank too")
+	}
+	return shot, nil
+}
+
+func helperFrame(ctx context.Context, ctl Controller) (*image.RGBA, error) {
 	tmp, err := os.CreateTemp("", "factor-view-*.png")
 	if err != nil {
 		return nil, err
@@ -258,13 +389,48 @@ func captureFrame(ctx context.Context, ctl Controller) (*image.RGBA, error) {
 	return toRGBA(img), nil
 }
 
-func pngPart(img *image.RGBA) (provider.ImagePart, error) {
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
+// jpegAbove is the PNG size past which a view is sent as JPEG instead. A
+// screen of windows and text compresses losslessly to a few hundred
+// kilobytes, and its small text is what the model has to read, so it stays
+// PNG rather than go through Go's JPEG encoder, which always halves colour
+// resolution (4:2:0). A photo, a video or a busy wallpaper
+// measured 2.2 MB at 1568x882, sent again on every step of the turn while it
+// is one of the two newest frames, and 272 KB as JPEG at quality 90, where
+// the loss is invisible against the picture and the grid drawn over it
+// survives. The PNG is abandoned as soon as it passes the bar, so a busy
+// screen costs less to encode than it did as PNG alone.
+const (
+	jpegAbove   = 1 << 20
+	jpegQuality = 90
+)
+
+// errTooBig stops a PNG encode that has already run past jpegAbove.
+var errTooBig = errors.New("past the PNG bar")
+
+type cappedBuffer struct{ bytes.Buffer }
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if b.Len()+len(p) > jpegAbove {
+		return 0, errTooBig
+	}
+	return b.Buffer.Write(p)
+}
+
+// viewPart encodes an image for the model: PNG, or JPEG where PNG runs large.
+func viewPart(img *image.RGBA) (provider.ImagePart, error) {
+	var lossless cappedBuffer
+	buf, media := &lossless.Buffer, "image/png"
+	if err := png.Encode(&lossless, img); errors.Is(err, errTooBig) {
+		var small bytes.Buffer
+		if err := jpeg.Encode(&small, img, &jpeg.Options{Quality: jpegQuality}); err != nil {
+			return provider.ImagePart{}, err
+		}
+		buf, media = &small, "image/jpeg"
+	} else if err != nil {
 		return provider.ImagePart{}, err
 	}
 	return provider.ImagePart{
-		MediaType: "image/png",
+		MediaType: media,
 		Data:      base64.StdEncoding.EncodeToString(buf.Bytes()),
 	}, nil
 }
@@ -337,7 +503,7 @@ func (t *screenViewTool) Parameters() map[string]any {
 
 func (t *screenViewTool) Execute(ctx context.Context, args map[string]any) *tools.Result {
 	trees := t.readTree(ctx, tools.StringArg(args, "window"))
-	raw, err := captureFrame(ctx, t.ctl)
+	raw, source, err := captureFrame(ctx, t.ctl)
 	if err != nil {
 		<-trees // the read must not outlive the call that asked for it
 		return tools.Errorf("screen_view: %v", err)
@@ -351,7 +517,7 @@ func (t *screenViewTool) Execute(ctx context.Context, args map[string]any) *tool
 	drawGrid(view, grid)
 	pointScale := captureScale(ctx, t.ctl, t.env, raw)
 	state := t.vision.forCtx(ctx)
-	state.setView(raw, scale, pointScale, grid)
+	state.setView(raw, scale, pointScale, grid, source)
 
 	tree := <-trees
 	frame := t.vision.nextFrame()
@@ -359,9 +525,14 @@ func (t *screenViewTool) Execute(ctx context.Context, args map[string]any) *tool
 	var summary string
 	if tree != nil {
 		screen := image.Rect(0, 0, int(float64(raw.Bounds().Dx())/pointScale), int(float64(raw.Bounds().Dy())/pointScale))
+		if source == fromPortal {
+			// Its rectangles are in the pointer's units, if they are on
+			// screen at all, and nothing ties those to this picture.
+			tree.Unaimed, screen = true, image.Rectangle{}
+		}
 		tree.finish(screen)
 		var items []overlayItem
-		if tree.Positioned {
+		if tree.Positioned && !tree.Unaimed {
 			for _, e := range tree.Elements {
 				if e.HasBounds() {
 					items = append(items, overlayItem{rect: state.toView(e.Bounds), tag: e.Ref})
@@ -372,7 +543,7 @@ func (t *screenViewTool) Execute(ctx context.Context, args map[string]any) *tool
 		summary = treeSummary(tree, func(e Element) string { return state.cellOf(tree, e) })
 		noteTree(ctx, tree)
 	}
-	part, err := pngPart(view)
+	part, err := viewPart(view)
 	if err != nil {
 		return tools.Errorf("screen_view: encode: %v", err)
 	}
@@ -383,11 +554,14 @@ func (t *screenViewTool) Execute(ctx context.Context, args map[string]any) *tool
 	screenW := int(float64(raw.Bounds().Dx()) / pointScale)
 	screenH := int(float64(raw.Bounds().Dy()) / pointScale)
 	cellNative := int(float64(grid.CellSize) / scale / pointScale)
+	advice := "Pick the cell containing your target, then screen_zoom cell=... for precision, then mouse cell=... to click."
+	if source == fromPortal {
+		advice = "Cells name places to read and zoom on: " + portalUnaimed + "."
+	}
 	return &tools.Result{
 		ForLLM: fmt.Sprintf(
-			"Screen is %dx%d px. Attached: the current screen with grid cells A1-%s (each ≈%dpx square on screen). "+
-				"Pick the cell containing your target, then screen_zoom cell=... for precision, then mouse cell=... to click.%s%s%s",
-			screenW, screenH, grid.lastCell(), cellNative, blank, emptyScreenHint(t.env), summary),
+			"Screen is %dx%d px. Attached: the current screen with grid cells A1-%s (each ≈%dpx square on screen). %s%s%s%s",
+			screenW, screenH, grid.lastCell(), cellNative, advice, blank, emptyScreenHint(t.env), summary),
 		ForUser: "👁 screen view",
 		Images:  []provider.ImagePart{part},
 	}
@@ -502,7 +676,7 @@ func (t *screenZoomTool) Execute(ctx context.Context, args map[string]any) *tool
 	}
 	frame, tree, _, pointScale := state.current()
 	tags := zoomTags(zoomed, z, tree, pointScale)
-	part, err := pngPart(zoomed)
+	part, err := viewPart(zoomed)
 	if err != nil {
 		return tools.Errorf("screen_zoom: encode: %v", err)
 	}
@@ -528,7 +702,7 @@ func (t *screenZoomTool) Execute(ctx context.Context, args map[string]any) *tool
 // and names them, so a small control the zoom was asked for is tagged at the
 // size it is now drawn.
 func zoomTags(img *image.RGBA, z zoomView, tree *Tree, pointScale float64) string {
-	if tree == nil || !tree.Positioned {
+	if tree == nil || !tree.Positioned || tree.Unaimed {
 		return ""
 	}
 	if pointScale <= 0 {

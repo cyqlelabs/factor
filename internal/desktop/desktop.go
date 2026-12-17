@@ -13,6 +13,7 @@ package desktop
 import (
 	"context"
 	"fmt"
+	"image"
 	"io"
 	"log/slog"
 	"os"
@@ -44,6 +45,14 @@ type Env struct {
 	// off in the zero Env, so a scripted machine in a test sees exactly the
 	// helper calls it scripted, and on in DefaultEnv.
 	Accessibility bool
+	// Grab reads a rectangle of the X11 screen in-process, or all of it for
+	// an empty one. Nil, as in the zero Env, leaves every capture to the
+	// helper programs; DefaultEnv sets it on Linux.
+	Grab func(ctx context.Context, r image.Rectangle) (*image.RGBA, error)
+	// Portal takes a screenshot through the desktop's screenshot portal,
+	// which is the only way to see a Wayland session from outside its
+	// compositor. Nil in the zero Env; DefaultEnv sets it on Linux.
+	Portal func(ctx context.Context) (*image.RGBA, error)
 }
 
 // defaultRunnerTimeout bounds one helper invocation; desktop helpers are
@@ -61,6 +70,8 @@ func DefaultEnv() Env {
 		GOOS:     runtime.GOOS,
 
 		Accessibility: true,
+		Grab:          platformGrab,
+		Portal:        platformPortal,
 	}
 }
 

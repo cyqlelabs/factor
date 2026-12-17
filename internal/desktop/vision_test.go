@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -48,7 +49,7 @@ func decodeAttached(t *testing.T, part provider.ImagePart) image.Image {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decoded, err := png.Decode(bytes.NewReader(raw))
+	decoded, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,15 +241,15 @@ func TestResolveCellConvertsRetinaPixelsToPoints(t *testing.T) {
 	grid := layoutFor(2880, 1800, gridDivisions)
 
 	var v visionState
-	v.setView(raw, 1, 2, grid)
-	retina, _, err := v.resolveCell("A1")
+	v.setView(raw, 1, 2, grid, fromHelper)
+	retina, _, _, err := v.resolveCell("A1")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	var plain visionState
-	plain.setView(raw, 1, 1, grid)
-	points, _, err := plain.resolveCell("A1")
+	plain.setView(raw, 1, 1, grid, fromHelper)
+	points, _, _, err := plain.resolveCell("A1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,13 +267,13 @@ func TestResolveZoomedCellConvertsToPoints(t *testing.T) {
 	grid := layoutFor(2880, 1800, gridDivisions)
 
 	var v visionState
-	v.setView(raw, 1, 2, grid)
+	v.setView(raw, 1, 2, grid, fromHelper)
 	_, zoom, err := buildZoom(raw, image.Rect(400, 400, 600, 600))
 	if err != nil {
 		t.Fatal(err)
 	}
 	v.setZoom(zoom)
-	got, what, err := v.resolveCell("A1")
+	got, _, what, err := v.resolveCell("A1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +289,7 @@ func TestResolveZoomedCellConvertsToPoints(t *testing.T) {
 func TestSetViewTreatsAnUnknownScaleAsOne(t *testing.T) {
 	raw := image.NewRGBA(image.Rect(0, 0, 100, 100))
 	var v visionState
-	v.setView(raw, 1, 0, layoutFor(100, 100, gridDivisions))
+	v.setView(raw, 1, 0, layoutFor(100, 100, gridDivisions), fromHelper)
 	if v.pointScale != 1 {
 		t.Fatalf("pointScale = %v, want 1", v.pointScale)
 	}
@@ -356,5 +357,146 @@ func TestScreenViewSaysWhatAnEmptyMacScreenMeans(t *testing.T) {
 		if hint := emptyScreenHint(Env{GOOS: goos}); hint != "" {
 			t.Errorf("%s cannot produce the symptom, yet says: %q", goos, hint)
 		}
+	}
+}
+
+// solidFrame stands in for a screen read in-process: w×h of one colour.
+func solidFrame(w, h int, c color.RGBA) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for i := 0; i < len(img.Pix); i += 4 {
+		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = c.R, c.G, c.B, c.A
+	}
+	return img
+}
+
+func ranHelper(m *fakeMachine, bin string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, c := range m.calls {
+		if c.argv[0] == bin {
+			return true
+		}
+	}
+	return false
+}
+
+func TestScreenViewReadsTheScreenInProcess(t *testing.T) {
+	m := shotMachine(t, 640, 480)
+	m.grab = func(_ context.Context, r image.Rectangle) (*image.RGBA, error) {
+		if !r.Empty() {
+			t.Errorf("screen_view asked for %v, want the whole screen", r)
+		}
+		return solidFrame(800, 600, color.RGBA{200, 10, 10, 255}), nil
+	}
+	byName, _ := newTools(t, m)
+	res := run(t, byName["screen_view"], map[string]any{})
+	if res.IsError || !strings.Contains(res.ForLLM, "800x600") {
+		t.Fatalf("screen_view did not show the in-process frame: %s", res.ForLLM)
+	}
+	if ranHelper(m, "scrot") {
+		t.Error("scrot ran although the screen was read in-process")
+	}
+}
+
+func TestScreenViewFallsBackToTheHelperWhenTheReadFails(t *testing.T) {
+	m := shotMachine(t, 640, 480)
+	m.grab = func(context.Context, image.Rectangle) (*image.RGBA, error) {
+		return nil, errors.New("BadMatch")
+	}
+	byName, _ := newTools(t, m)
+	res := run(t, byName["screen_view"], map[string]any{})
+	if res.IsError || !strings.Contains(res.ForLLM, "640x480") {
+		t.Fatalf("screen_view did not fall back to scrot's frame: %s", res.ForLLM)
+	}
+	if !ranHelper(m, "scrot") {
+		t.Error("the helper never ran after the in-process read failed")
+	}
+}
+
+// A Wayland session with no X server has nothing to read over the X
+// protocol, so it must not try.
+func TestWaylandNeverReadsTheScreenOverX(t *testing.T) {
+	m := newMachine("linux", "grim")
+	m.env = map[string]string{"WAYLAND_DISPLAY": "wayland-0"}
+	m.grab = func(context.Context, image.Rectangle) (*image.RGBA, error) {
+		t.Fatal("the X11 read ran on a Wayland session with no DISPLAY")
+		return nil, nil
+	}
+	if _, err := grabScreen(context.Background(), NewController(m.Env()), image.Rectangle{}); !errors.Is(err, errNoGrab) {
+		t.Fatalf("err = %v, want errNoGrab", err)
+	}
+}
+
+// photoFrame is the case PNG is bad at: smooth shading under a grain, like a
+// photo, a video frame or a wallpaper, where no two neighbouring pixels agree.
+func photoFrame(w, h int) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	seed := uint32(1)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			i := img.PixOffset(x, y)
+			for c := 0; c < 3; c++ {
+				seed = seed*1664525 + 1013904223
+				shade := 128 + 90*math.Sin(float64(x+40*c)/37)*math.Cos(float64(y-25*c)/29)
+				img.Pix[i+c] = uint8(max(0, min(255, shade+float64(seed>>27)-16)))
+			}
+			img.Pix[i+3] = 255
+		}
+	}
+	return img
+}
+
+// A busy screen goes to the model as JPEG, and what the grid drew over it
+// must come through: the line cores still read as cyan and the label ink as
+// white, so a cell can still be named off the picture.
+func TestBusyScreensGoAsJPEGWithTheGridIntact(t *testing.T) {
+	m := newMachine("linux", "xdotool")
+	m.grab = func(context.Context, image.Rectangle) (*image.RGBA, error) { return photoFrame(1568, 882), nil }
+	byName, _ := newTools(t, m)
+	res := run(t, byName["screen_view"], map[string]any{})
+	if res.IsError || len(res.Images) != 1 || res.Images[0].MediaType != "image/jpeg" {
+		t.Fatalf("a busy screen was not sent as JPEG: %+v %s", res.Images, res.ForLLM)
+	}
+	pngSize := func() int {
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, photoFrame(1568, 882)); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Len()
+	}()
+	if n := base64.StdEncoding.DecodedLen(len(res.Images[0].Data)); n*3 > pngSize {
+		t.Errorf("the JPEG is %d bytes against the PNG's %d; it is there to be several times smaller", n, pngSize)
+	}
+
+	want := photoFrame(1568, 882)
+	drawGrid(want, layoutFor(1568, 882, gridDivisions))
+	got := toRGBA(decodeAttached(t, res.Images[0]))
+	var ink, inkKept, line, lineKept int
+	for y := 0; y < 882; y++ {
+		for x := 0; x < 1568; x++ {
+			c := got.RGBAAt(x, y)
+			switch want.RGBAAt(x, y) {
+			case labelInk:
+				ink++
+				if c.R > 170 && c.G > 170 && c.B > 170 {
+					inkKept++
+				}
+			case gridLineInner:
+				line++
+				if c.R < 110 && c.G > 170 && c.B > 170 {
+					lineKept++
+				}
+			}
+		}
+	}
+	if inkKept*100 < ink*97 || lineKept*100 < line*97 {
+		t.Errorf("the grid did not survive JPEG: label ink %d/%d, line core %d/%d", inkKept, ink, lineKept, line)
+	}
+}
+
+func TestOrdinaryScreensStayLossless(t *testing.T) {
+	part, err := viewPart(screenWith(image.Rect(20, 20, 120, 80)))
+	if err != nil || part.MediaType != "image/png" {
+		t.Fatalf("an ordinary screen went as %q (%v)", part.MediaType, err)
 	}
 }

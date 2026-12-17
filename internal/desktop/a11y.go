@@ -208,6 +208,10 @@ type Tree struct {
 	// pointer can use. Wayland gives an application no way to know where its
 	// window is, so there the tree names controls but cannot place them.
 	Positioned bool
+	// Unaimed is a tree shown beside a picture the pointer cannot be aimed
+	// from — the screenshot portal's, on a Wayland session — so nothing is
+	// drawn on it and the grid is not offered as a way to reach anything.
+	Unaimed bool
 	// Layers holds the rectangle of every surface above the window, by
 	// layer: an element under one of them is covered, whatever its own
 	// state says.

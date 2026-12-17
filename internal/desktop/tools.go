@@ -2,8 +2,12 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
+	"image/png"
+	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -270,8 +274,22 @@ func (t *screenshotTool) Execute(ctx context.Context, args map[string]any) *tool
 	if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
 		return tools.Errorf("%v", err)
 	}
-	if err := t.ctl.Screenshot(ctx, resolved, shot); err != nil {
-		return tools.Errorf("screenshot: %v", err)
+	err = errNoPortal
+	if mode != "window" && onCompositor(t.ctl) {
+		// Only the compositor can see a Wayland session; a window is left
+		// to the helpers, which can name one.
+		err = t.portalFile(ctx, resolved, shot)
+		if errors.Is(err, errRegion) {
+			return tools.Errorf("screenshot: %v", err)
+		}
+		if err != nil && !errors.Is(err, errNoPortal) {
+			slog.Debug("screenshot portal failed; using the helper", "err", err)
+		}
+	}
+	if err != nil {
+		if err := t.ctl.Screenshot(ctx, resolved, shot); err != nil {
+			return tools.Errorf("screenshot: %v", err)
+		}
 	}
 	info, err := os.Stat(resolved)
 	if err != nil {
@@ -307,6 +325,56 @@ func (t *screenshotTool) blankFile(mode, path string) string {
 		return blankNote(t.env, c)
 	}
 	return ""
+}
+
+// errRegion is a region that cannot be cut from the portal's picture.
+var errRegion = errors.New("the region cannot be cut from the screenshot portal's picture")
+
+// portalFile saves the screen, or the region of it shot asks for, as the
+// desktop's screenshot portal sees it.
+func (t *screenshotTool) portalFile(ctx context.Context, path string, shot Shot) error {
+	img, err := portalScreen(ctx, t.ctl)
+	if err != nil {
+		return err
+	}
+	if shot.Mode == "region" {
+		r, err := t.portalRegion(ctx, img.Bounds(), shot.Region)
+		if err != nil {
+			return err
+		}
+		img = img.SubImage(r).(*image.RGBA)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	if err := png.Encode(f, img); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// portalRegion maps a region given in the pointer's units — the ones
+// desktop_info and the window list report — onto the portal's picture, which
+// is in the compositor's: on a scaled GNOME desktop, 6240 pixels across
+// against Xwayland's 9984. Where the pointer's screen cannot be measured the
+// region is read in the picture's own pixels.
+func (t *screenshotTool) portalRegion(ctx context.Context, picture image.Rectangle, g Geometry) (image.Rectangle, error) {
+	r := image.Rect(g.X, g.Y, g.X+g.W, g.Y+g.H)
+	if w, h, err := t.ctl.ScreenSize(ctx); err == nil && w > 0 && h > 0 {
+		sx := float64(picture.Dx()) / float64(w)
+		sy := float64(picture.Dy()) / float64(h)
+		if math.Abs(sx-sy) > sx/100 {
+			return image.Rectangle{}, fmt.Errorf("%w: it is %dx%d and the pointer's screen %dx%d, which do not scale onto each other; take the whole screen instead",
+				errRegion, picture.Dx(), picture.Dy(), w, h)
+		}
+		r = scaleRect(r, sx)
+	}
+	if r = r.Intersect(picture); r.Empty() {
+		return image.Rectangle{}, fmt.Errorf("%w: the region is off the screen", errRegion)
+	}
+	return r, nil
 }
 
 // ---- mouse -----------------------------------------------------------------
@@ -359,9 +427,15 @@ func (t *mouseTool) Execute(ctx context.Context, args map[string]any) *tools.Res
 		if at != nil {
 			return tools.Errorf("give either cell or x/y, not both")
 		}
-		p, view, err := t.vision.forCtx(ctx).resolveCell(cell)
+		state := t.vision.forCtx(ctx)
+		p, area, view, err := state.resolveCell(cell)
 		if err != nil {
 			return tools.Errorf("%v", err)
+		}
+		if action != "move" {
+			if err := state.checkSpot(ctx, t.ctl, cell, area); err != nil {
+				return tools.Errorf("%v", err)
+			}
 		}
 		at = &Point{X: p.X, Y: p.Y}
 		resolved = fmt.Sprintf(" (%s %s → %d,%d)", view, strings.ToUpper(cell), p.X, p.Y)
@@ -374,6 +448,7 @@ func (t *mouseTool) Execute(ctx context.Context, args map[string]any) *tools.Res
 		if err := t.ctl.MoveMouse(ctx, at.X, at.Y); err != nil {
 			return tools.Errorf("%v", err)
 		}
+		t.vision.forCtx(ctx).notePointer(*at)
 		return tools.Textf("Moved the pointer to %d,%d%s.", at.X, at.Y, resolved)
 	}
 
@@ -391,14 +466,18 @@ func (t *mouseTool) Execute(ctx context.Context, args map[string]any) *tools.Res
 	default:
 		return tools.Errorf("unknown action %q", action)
 	}
+	before := watchable(ctx, t.ctl)
 	if err := t.ctl.Click(ctx, button, count, at); err != nil {
 		return tools.Errorf("%v", err)
+	}
+	if at != nil {
+		t.vision.forCtx(ctx).notePointer(*at)
 	}
 	where := "at the current position"
 	if at != nil {
 		where = fmt.Sprintf("at %d,%d%s", at.X, at.Y, resolved)
 	}
-	return tools.Textf("%s %s. The screen may have changed — screen_view to verify the result.", action, where)
+	return tools.Textf("%s %s. %s", action, where, clickOutcome(ctx, t.ctl, before))
 }
 
 // ---- type_text / press_key -------------------------------------------------

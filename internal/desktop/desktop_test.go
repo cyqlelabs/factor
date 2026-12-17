@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"errors"
+	"image"
 	"os"
 	"path"
 	"path/filepath"
@@ -28,6 +29,14 @@ type fakeMachine struct {
 	calls     []fakeCall
 	onRun     func(argv []string)
 	goos      string
+	// grab stands in for the in-process X11 read; nil, as on a machine
+	// without one, leaves every capture to the scripted helpers.
+	grab func(ctx context.Context, r image.Rectangle) (*image.RGBA, error)
+	// portal stands in for the desktop's screenshot portal; nil has none.
+	portal func(ctx context.Context) (*image.RGBA, error)
+	// procs stands in for /proc: pid → command line. Nil leaves Glob and
+	// ReadFile unset, as on a machine whose processes cannot be read.
+	procs map[string][]string
 }
 
 type fakeCall struct {
@@ -69,8 +78,32 @@ func candidateKeys(line string, argv []string) []string {
 }
 
 func (m *fakeMachine) Env() Env {
+	env := m.baseEnv()
+	if m.procs != nil {
+		env.Glob = func(string) ([]string, error) {
+			var out []string
+			for pid := range m.procs {
+				out = append(out, "/proc/"+pid+"/cmdline")
+			}
+			return out, nil
+		}
+		env.ReadFile = func(name string) ([]byte, error) {
+			pid := strings.TrimSuffix(strings.TrimPrefix(name, "/proc/"), "/cmdline")
+			argv, ok := m.procs[pid]
+			if !ok {
+				return nil, os.ErrNotExist
+			}
+			return []byte(strings.Join(argv, "\x00") + "\x00"), nil
+		}
+	}
+	return env
+}
+
+func (m *fakeMachine) baseEnv() Env {
 	return Env{
 		GOOS:   m.goos,
+		Grab:   m.grab,
+		Portal: m.portal,
 		Has:    func(bin string) bool { return m.installed[bin] },
 		Getenv: func(k string) string { return m.env[k] },
 		Run: func(_ context.Context, stdin string, argv ...string) (string, error) {

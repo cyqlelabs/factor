@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"fmt"
+	"image"
 	"strings"
 )
 
@@ -279,6 +280,40 @@ func (c *linuxController) Screenshot(ctx context.Context, path string, shot Shot
 		return err
 	}
 	return missingHelper("taking a screenshot", "maim", "scrot", "grim", "import", "gnome-screenshot")
+}
+
+// portalShot takes the screen from the compositor, where the session is a
+// Wayland one and the X server Factor reaches is Xwayland, which only ever
+// shows the X11 windows it hosts.
+func (c *linuxController) portalShot(ctx context.Context) (*image.RGBA, error) {
+	if !c.composited() {
+		return nil, errNoPortal
+	}
+	return c.env.Portal(ctx)
+}
+
+// composited says the screen in front of the user belongs to a Wayland
+// compositor: there is no X display at all, or the one there is a rootless
+// Xwayland. A rootful one draws a real root window of its own, which the X
+// path reads and points at like any other.
+// Without a portal to ask, it makes no difference, and says no.
+func (c *linuxController) composited() bool {
+	if c.env.Portal == nil {
+		return false
+	}
+	if c.wayland() {
+		return true
+	}
+	s, ok := serverFor(xServers(c.env), c.env.env("DISPLAY"))
+	return ok && s.Program == "Xwayland" && s.Rootless
+}
+
+// grab reads the screen in-process where an X server is there to ask.
+func (c *linuxController) grab(ctx context.Context, r image.Rectangle) (*image.RGBA, error) {
+	if c.env.Grab == nil || c.wayland() {
+		return nil, errNoGrab
+	}
+	return c.env.Grab(ctx, r)
 }
 
 func (c *linuxController) MoveMouse(ctx context.Context, x, y int) error {

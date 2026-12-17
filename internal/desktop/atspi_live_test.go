@@ -238,7 +238,7 @@ func TestLiveATSPIReadsTheFixture(t *testing.T) {
 // capture takes a real screenshot of the live screen.
 func capture(t *testing.T) *image.RGBA {
 	t.Helper()
-	frame, err := captureFrame(context.Background(), NewController(DefaultEnv()))
+	frame, _, err := captureFrame(context.Background(), NewController(DefaultEnv()))
 	if err != nil {
 		t.Fatalf("capture: %v", err)
 	}
@@ -304,7 +304,7 @@ func TestLiveScreenViewTagsAndActsThroughTheTree(t *testing.T) {
 		t.Fatalf("no tree in the look:\n%s", look.ForLLM)
 	}
 	t.Log(look.ForLLM)
-	view := decodePNG(t, look.Images[0])
+	view := decodeView(t, look.Images[0])
 	if n := yellowAround(view, saveDrawn); n < 100 {
 		t.Errorf("the Save button drawn at %v carries no outline in the attached image (%d overlay pixels around it)", saveDrawn, n)
 	}
