@@ -13,6 +13,8 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+
+	"github.com/cyqlelabs/factor/internal/provider"
 )
 
 const protocolVersion = "2025-03-26"
@@ -210,32 +212,44 @@ func (c *Client) ListTools(ctx context.Context) ([]ToolSpec, error) {
 	return out.Tools, nil
 }
 
-// CallTool invokes one tool; returns the concatenated text content.
-func (c *Client) CallTool(ctx context.Context, name string, args map[string]any) (string, bool, error) {
+// ToolOutput is one tools/call result: its text blocks joined by newlines, and its images.
+type ToolOutput struct {
+	Text    string
+	Images  []provider.ImagePart
+	IsError bool
+}
+
+// CallTool invokes one tool. Blocks other than text and complete images are dropped.
+func (c *Client) CallTool(ctx context.Context, name string, args map[string]any) (ToolOutput, error) {
 	raw, err := c.request(ctx, "tools/call", map[string]any{"name": name, "arguments": args})
 	if err != nil {
-		return "", true, err
+		return ToolOutput{IsError: true}, err
 	}
 	var out struct {
 		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Data     string `json:"data"`
+			MimeType string `json:"mimeType"`
 		} `json:"content"`
 		IsError bool `json:"isError"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return string(raw), false, nil // non-standard result; give the model the raw JSON
+		return ToolOutput{Text: string(raw)}, nil // non-standard result; give the model the raw JSON
 	}
-	text := ""
+	result := ToolOutput{IsError: out.IsError}
 	for _, block := range out.Content {
-		if block.Type == "text" {
-			if text != "" {
-				text += "\n"
+		switch {
+		case block.Type == "text":
+			if result.Text != "" {
+				result.Text += "\n"
 			}
-			text += block.Text
+			result.Text += block.Text
+		case block.Type == "image" && block.Data != "" && block.MimeType != "":
+			result.Images = append(result.Images, provider.ImagePart{MediaType: block.MimeType, Data: block.Data})
 		}
 	}
-	return text, out.IsError, nil
+	return result, nil
 }
 
 // closeGrace is how long a server gets to exit on its own once its stdin is

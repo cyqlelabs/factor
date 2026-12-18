@@ -105,13 +105,13 @@ func TestClientHandshakeListCall(t *testing.T) {
 		t.Fatalf("specs = %+v", specs)
 	}
 
-	text, isErr, err := client.CallTool(context.Background(), "echo", map[string]any{"text": "hello"})
-	if err != nil || isErr || text != "echo: hello" {
-		t.Fatalf("call = %q %v %v", text, isErr, err)
+	out, err := client.CallTool(context.Background(), "echo", map[string]any{"text": "hello"})
+	if err != nil || out.IsError || out.Text != "echo: hello" {
+		t.Fatalf("call = %+v %v", out, err)
 	}
-	text, isErr, err = client.CallTool(context.Background(), "echo", map[string]any{"text": "fail"})
-	if err != nil || !isErr || text != "simulated failure" {
-		t.Fatalf("error call = %q %v %v", text, isErr, err)
+	out, err = client.CallTool(context.Background(), "echo", map[string]any{"text": "fail"})
+	if err != nil || !out.IsError || out.Text != "simulated failure" {
+		t.Fatalf("error call = %+v %v", out, err)
 	}
 }
 

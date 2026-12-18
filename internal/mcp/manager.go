@@ -161,18 +161,22 @@ func (t *mcpTool) Execute(ctx context.Context, args map[string]any) *tools.Resul
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	text, isErr, err := t.client.CallTool(ctx, t.spec.Name, args)
+	out, err := t.client.CallTool(ctx, t.spec.Name, args)
 	if err != nil {
 		return tools.Errorf("mcp call failed: %v", err)
 	}
+	text := out.Text
 	if text == "" {
 		text = "(empty result)"
+		if len(out.Images) > 0 {
+			text = "(image attached)"
+		}
 	}
 	// Bounding a runaway result is the registry's job, not this one: every
 	// tool's output passes through the same cap on its way back to the loop,
 	// and a second limit here would only cut what that one is about to cut
 	// again, in a different place and with a different explanation.
-	return &tools.Result{ForLLM: text, IsError: isErr}
+	return &tools.Result{ForLLM: text, IsError: out.IsError, Images: out.Images}
 }
 
 // NewTools returns the MCP self-management tool set.

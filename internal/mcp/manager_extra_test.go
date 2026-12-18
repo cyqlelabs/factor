@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/config"
+	"github.com/cyqlelabs/factor/internal/provider"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
 
@@ -38,6 +40,7 @@ var richToolSpecs = []map[string]any{
 	},
 	{"name": "quiet", "description": "Returns no text content at all"},
 	{"name": "twoblocks", "description": "Returns several content blocks"},
+	{"name": "imageonly", "description": "Returns an image and no text"},
 	{"name": "nonstandard", "description": "Returns a result that is not the standard content shape"},
 	{"name": "boom", "description": "Returns a JSON-RPC error"},
 	{"name": "vanish", "description": "Exits the process instead of replying"},
@@ -130,8 +133,14 @@ func richServerMain(mode string) {
 			case "twoblocks":
 				result(req.ID, map[string]any{"content": []map[string]any{
 					{"type": "text", "text": "first"},
-					{"type": "image", "data": "ignored"},
+					{"type": "image", "data": "aW1n", "mimeType": "image/jpeg"},
+					{"type": "image", "data": "bm8tdHlwZQ=="},
+					{"type": "audio", "data": "c291bmQ=", "mimeType": "audio/wav"},
 					{"type": "text", "text": "second"},
+				}, "isError": false})
+			case "imageonly":
+				result(req.ID, map[string]any{"content": []map[string]any{
+					{"type": "image", "data": "aW1n", "mimeType": "image/png"},
 				}, "isError": false})
 			case "nonstandard":
 				result(req.ID, []any{"not", "an", "object"})
@@ -272,6 +281,16 @@ func TestMCPToolReportsAnEmptyResult(t *testing.T) {
 	res := registry.Execute(context.Background(), "rich__quiet", nil)
 	if res.IsError || res.ForLLM != "(empty result)" {
 		t.Errorf("execute = %+v, want the empty-result placeholder", res)
+	}
+}
+
+func TestMCPToolShowsTheModelAnImageResult(t *testing.T) {
+	_, registry := connectRich(t, "rich")
+
+	res := registry.Execute(context.Background(), "rich__imageonly", nil)
+	want := []provider.ImagePart{{MediaType: "image/png", Data: "aW1n"}}
+	if res.IsError || res.ForLLM != "(image attached)" || !reflect.DeepEqual(res.Images, want) {
+		t.Errorf("execute = %+v, want the image attached and a note saying so", res)
 	}
 }
 
@@ -486,15 +505,15 @@ func TestCallToolPassesThroughNonStandardResults(t *testing.T) {
 	}
 	defer func() { _ = client.Close() }()
 
-	text, isErr, err := client.CallTool(context.Background(), "nonstandard", map[string]any{})
+	out, err := client.CallTool(context.Background(), "nonstandard", map[string]any{})
 	if err != nil {
 		t.Fatalf("CallTool = %v", err)
 	}
-	if isErr {
+	if out.IsError {
 		t.Error("a non-standard result should not be reported as a tool error")
 	}
-	if text != `["not","an","object"]` {
-		t.Errorf("text = %q, want the raw JSON result handed through", text)
+	if out.Text != `["not","an","object"]` {
+		t.Errorf("text = %q, want the raw JSON result handed through", out.Text)
 	}
 }
 
@@ -506,15 +525,15 @@ func TestCallToolReturnsAnErrorForAJSONRPCErrorResponse(t *testing.T) {
 	}
 	defer func() { _ = client.Close() }()
 
-	text, isErr, err := client.CallTool(context.Background(), "boom", map[string]any{})
+	out, err := client.CallTool(context.Background(), "boom", map[string]any{})
 	if err == nil {
 		t.Fatal("CallTool accepted a JSON-RPC error response")
 	}
 	if !strings.Contains(err.Error(), "tool exploded") || !strings.Contains(err.Error(), "-32000") {
 		t.Errorf("error = %q, want the server's message and code", err)
 	}
-	if !isErr || text != "" {
-		t.Errorf("CallTool = (%q, %v), want an empty error result", text, isErr)
+	if !out.IsError || out.Text != "" {
+		t.Errorf("CallTool = (%q, %v), want an empty error result", out.Text, out.IsError)
 	}
 }
 
@@ -528,7 +547,7 @@ func TestRequestHonoursTheCallerContext(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
-	if _, _, err := client.CallTool(ctx, "hang", map[string]any{}); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := client.CallTool(ctx, "hang", map[string]any{}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("CallTool against a silent tool = %v, want a deadline error", err)
 	}
 }
@@ -564,7 +583,7 @@ func TestClientIgnoresServerOutputThatIsNotAResponse(t *testing.T) {
 	}
 }
 
-func TestCallToolJoinsMultipleTextBlocks(t *testing.T) {
+func TestCallToolJoinsTextBlocksAndKeepsCompleteImages(t *testing.T) {
 	cmd, args, env := richServer(modeRich)
 	client, err := Connect(context.Background(), "rich", cmd, args, env)
 	if err != nil {
@@ -572,12 +591,16 @@ func TestCallToolJoinsMultipleTextBlocks(t *testing.T) {
 	}
 	defer func() { _ = client.Close() }()
 
-	text, isErr, err := client.CallTool(context.Background(), "twoblocks", map[string]any{})
-	if err != nil || isErr {
-		t.Fatalf("CallTool = %q %v %v", text, isErr, err)
+	out, err := client.CallTool(context.Background(), "twoblocks", map[string]any{})
+	if err != nil || out.IsError {
+		t.Fatalf("CallTool = %+v %v", out, err)
 	}
-	if text != "first\nsecond" {
-		t.Errorf("text = %q, want the text blocks joined by a newline and non-text blocks dropped", text)
+	if out.Text != "first\nsecond" {
+		t.Errorf("text = %q, want the text blocks joined by a newline", out.Text)
+	}
+	want := []provider.ImagePart{{MediaType: "image/jpeg", Data: "aW1n"}}
+	if !reflect.DeepEqual(out.Images, want) {
+		t.Errorf("images = %+v, want only the image that names its type (%+v)", out.Images, want)
 	}
 }
 
@@ -589,7 +612,7 @@ func TestCallToolFailsWhenArgumentsCannotBeEncoded(t *testing.T) {
 	}
 	defer func() { _ = client.Close() }()
 
-	if _, _, err := client.CallTool(context.Background(), "noschema", map[string]any{"ch": make(chan int)}); err == nil {
+	if _, err := client.CallTool(context.Background(), "noschema", map[string]any{"ch": make(chan int)}); err == nil {
 		t.Error("CallTool accepted an argument that cannot be JSON encoded")
 	}
 }
@@ -620,7 +643,7 @@ func TestRequestsFailOnceTheServerProcessExits(t *testing.T) {
 	defer func() { _ = client.Close() }()
 
 	// The server exits without answering this call.
-	if _, _, err := client.CallTool(context.Background(), "vanish", map[string]any{}); err == nil {
+	if _, err := client.CallTool(context.Background(), "vanish", map[string]any{}); err == nil {
 		t.Fatal("the in-flight call survived the server exiting")
 	}
 
