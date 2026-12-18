@@ -192,13 +192,19 @@ func startXvfb(t *testing.T, screenW, screenH int) string {
 
 // answers reports whether an X server of the expected width is serving the
 // display. DISPLAY is passed to the child rather than set on the process, so a
-// candidate that fails leaves nothing behind.
+// candidate that fails leaves nothing behind. Each probe is bounded: one sent
+// before the server has made its socket falls back to TCP on localhost, and a
+// firewall that holds the SYN rather than refusing it kept a probe waiting two
+// minutes, long past the deadline it was given.
 func answers(display string, screenW int, within time.Duration) bool {
 	deadline := time.Now().Add(within)
 	for time.Now().Before(deadline) {
-		cmd := exec.Command("xdotool", "getdisplaygeometry")
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		cmd := exec.CommandContext(ctx, "xdotool", "getdisplaygeometry")
 		cmd.Env = append(os.Environ(), "DISPLAY="+display)
-		if out, err := cmd.Output(); err == nil &&
+		out, err := cmd.Output()
+		cancel()
+		if err == nil &&
 			strings.HasPrefix(string(out), strconv.Itoa(screenW)) {
 			return true
 		}

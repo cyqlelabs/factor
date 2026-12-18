@@ -128,7 +128,7 @@ hooks:
 	git config core.hooksPath .githooks
 
 check: vet test-race cover
-	@gofmt -l . | tee /dev/stderr | wc -l | grep -q '^0$$'
+	@unformatted=$$(gofmt -l .); [ -z "$$unformatted" ] || { echo "$$unformatted" >&2; exit 1; }
 
 # The version this tree builds as (the last tag), and the version CI will tag
 # next. Equal output means nothing since the last tag warrants a release.

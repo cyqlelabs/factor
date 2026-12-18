@@ -1,6 +1,6 @@
 module github.com/cyqlelabs/factor
 
-go 1.26.11
+go 1.26.12
 
 require (
 	fyne.io/systray v1.12.2
@@ -15,9 +15,9 @@ require (
 	github.com/psanford/wormhole-william v1.0.8
 	github.com/yuin/goldmark v1.8.5
 	golang.org/x/image v0.45.0
-	golang.org/x/net v0.62.0
-	golang.org/x/sys v0.49.0
-	golang.org/x/term v0.47.0
+	golang.org/x/net v0.64.0
+	golang.org/x/sys v0.50.0
+	golang.org/x/term v0.48.0
 	nhooyr.io/websocket v1.8.17
 	salsa.debian.org/vasudev/gospake2 v0.0.0-20210510093858-d91629950ad1
 )
@@ -28,7 +28,7 @@ require (
 	github.com/gobwas/httphead v0.1.0 // indirect
 	github.com/gobwas/ws v1.5.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
-	golang.org/x/crypto v0.58.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/mod v0.41.0 // indirect
 	golang.org/x/sync v0.23.0 // indirect
 )
