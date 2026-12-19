@@ -153,6 +153,12 @@ type Config struct {
 	BargeRatio float64 `json:"barge_ratio,omitempty"`
 	// SilenceMs is how much silence ends an utterance.
 	SilenceMs int `json:"silence_ms,omitempty"`
+	// EarlyTranscription reads an utterance during the pause that ends it
+	// rather than after, so its transcript is in hand when it closes (see
+	// early.go): "on", "off", or "auto" (the default) — on wherever the
+	// speech-to-text server runs on this machine, where a read thrown away
+	// because the user went on talking costs nothing.
+	EarlyTranscription string `json:"early_transcription,omitempty"`
 
 	// Test overrides, following the Telegram precedent: the cloud speech
 	// APIs' base URLs.
@@ -271,6 +277,12 @@ func (c Config) validate() error {
 	default:
 		return fmt.Errorf("unknown tts.provider %q (want %s or %s)",
 			c.TTS.Provider, providerElevenLabs, providerLocalOpenAI)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.EarlyTranscription)) {
+	case "", earlyAuto, earlyOn, earlyOff:
+	default:
+		return fmt.Errorf("unknown early_transcription %q (want %s, %s, or %s)",
+			c.EarlyTranscription, earlyAuto, earlyOn, earlyOff)
 	}
 	if c.OutputVolume > 100 {
 		return fmt.Errorf("output_volume %d is out of range (want 1–100)", c.OutputVolume)

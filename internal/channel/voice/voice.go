@@ -538,13 +538,17 @@ func (v *Voice) captureLoop(ctx context.Context) error {
 
 	seg := newSegmenter(v.cfg.VADRatio, v.cfg.BargeRatio, v.cfg.SilenceMs)
 	var guard musicGuard
+	var early earlyTracker
+	readEarly := v.earlyTranscription()
 	frame := make([]byte, frameBytes)
 	barged, overlapped, musicIn, ducked := false, false, false, false
 	defer func() {
-		// A stream that dies mid-sentence must not leave the music held down.
+		// A stream that dies mid-sentence must not leave the music held down,
+		// nor a read of the sentence running.
 		if ducked {
 			v.sound.Duck(false)
 		}
+		early.drop()
 	}()
 	var utterStart time.Time
 	for {
@@ -596,6 +600,7 @@ func (v *Voice) captureLoop(ctx context.Context) error {
 		}
 		if seg.inSpeech && !started && guard.step(level) == probeMusic {
 			seg.drop()
+			early.drop()
 			v.sound.Duck(false)
 			ducked = false
 			barged, overlapped, musicIn = false, false, false
@@ -626,8 +631,12 @@ func (v *Voice) captureLoop(ctx context.Context) error {
 			v.player.pause()
 		}
 		if !ended {
+			if seg.inSpeech && !started {
+				early.step(ctx, v, seg, readEarly)
+			}
 			continue
 		}
+		closed := time.Now()
 		guard.cancel()
 		if ducked {
 			v.sound.Duck(false)
@@ -637,16 +646,19 @@ func (v *Voice) captureLoop(ctx context.Context) error {
 		barged, overlapped, musicIn = false, false, false
 		if utterance == nil {
 			// Too short to hold a word — a cough. Let the reply go on.
+			early.drop()
 			slog.Debug("a sound opened the microphone but was too short to keep")
 			v.player.resume(ctx)
 			continue
 		}
+		read := early.take()
 		slog.Debug("utterance captured", "ms", len(utterance)/2*1000/captureRate,
-			"barge", wasBarge, "overlap", wasOverlap, "music", wasMusic)
+			"barge", wasBarge, "overlap", wasOverlap, "music", wasMusic, "read_early", read != nil)
 		select {
-		case v.utts <- capturedUtterance{pcm: utterance, started: utterStart,
-			barged: wasBarge, overlapped: wasOverlap, music: wasMusic}:
+		case v.utts <- capturedUtterance{pcm: utterance, started: utterStart, closed: closed,
+			early: read, barged: wasBarge, overlapped: wasOverlap, music: wasMusic}:
 		default:
+			read.drop()
 			slog.Warn("dropping an utterance: transcription is falling behind")
 			v.player.resume(ctx)
 		}
@@ -678,6 +690,12 @@ func (v *Voice) hintFloor(pcm []byte) {
 type capturedUtterance struct {
 	pcm     []byte
 	started time.Time
+	// closed is when the segmenter closed it, which is when the user is
+	// waiting from: every latency the voice logs is measured against it.
+	closed time.Time
+	// early is its transcript read during the pause that closed it, or nil
+	// (see early.go).
+	early *earlyRead
 	// barged marks one that opened while the agent was speaking: an
 	// interruption, and so a turn in its own right even without the wake word.
 	barged bool
@@ -709,7 +727,7 @@ func (v *Voice) utteranceWorker(ctx context.Context) {
 }
 
 func (v *Voice) handleUtterance(ctx context.Context, utterance capturedUtterance) {
-	text, err := v.speechClient().transcribe(ctx, utterance.pcm)
+	text, early, waited, err := v.transcribeUtterance(ctx, utterance)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("transcription failed", "error", v.redact(err))
@@ -798,6 +816,15 @@ func (v *Voice) handleUtterance(ctx context.Context, utterance capturedUtterance
 		action = "noise"
 	}
 	fields := []any{"text", text, "action", action}
+	if !utterance.closed.IsZero() {
+		// How long the transcript kept the user waiting once they had
+		// stopped, and whether it was read during the pause: the first
+		// number to look at when a reply feels slow to start.
+		fields = append(fields, "stt_ms", waited.Milliseconds())
+		if early {
+			fields = append(fields, "early", true)
+		}
+	}
 	if cmd != cmdNone {
 		fields = append(fields, "command", instantNames[cmd])
 	}

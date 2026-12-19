@@ -78,6 +78,7 @@ type segmenter struct {
 	runLevel     float64 // the sum of their levels
 	opened       float64 // the mean level of the run that opened the segment
 	silence      int     // consecutive silence frames while in speech
+	quiet        int     // the frames of quiet the open segment ends on: silence, or steady noise
 	speechFrames int     // frames of actual speech in the open segment
 	buf          []byte
 	preroll      [][]byte
@@ -138,7 +139,7 @@ func (s *segmenter) push(frame []byte, playing bool, bar float64) (started bool,
 		}
 		s.inSpeech, s.silence, s.speechFrames = true, 0, s.run
 		s.opened = s.runLevel / float64(s.run)
-		s.peak, s.steady = s.opened, 0
+		s.peak, s.steady, s.quiet = s.opened, 0, 0
 		s.run, s.runLevel = 0, 0
 		s.buf = s.buf[:0]
 		for _, kept := range s.preroll {
@@ -159,6 +160,7 @@ func (s *segmenter) push(frame []byte, playing bool, bar float64) (started bool,
 	if noise := s.noteSteady(level, speech); noise > quiet {
 		quiet = noise
 	}
+	s.quiet = quiet
 	if quiet*frameMs >= s.silenceMs {
 		if quiet > s.silence {
 			// The room got louder while the user spoke. Its new level is
@@ -222,7 +224,7 @@ func (s *segmenter) absorb(level, seconds float64) {
 // drop abandons the open segment unheard: the caller found out what opened it
 // was not a person.
 func (s *segmenter) drop() {
-	s.inSpeech, s.buf, s.silence, s.speechFrames = false, nil, 0, 0
+	s.inSpeech, s.buf, s.silence, s.speechFrames, s.quiet = false, nil, 0, 0, 0
 	s.preroll = s.preroll[:0]
 }
 
@@ -230,7 +232,7 @@ func (s *segmenter) drop() {
 func (s *segmenter) take() []byte {
 	utterance := s.buf
 	spoken := s.speechFrames * frameMs
-	s.inSpeech, s.buf, s.silence, s.speechFrames = false, nil, 0, 0
+	s.inSpeech, s.buf, s.silence, s.speechFrames, s.quiet = false, nil, 0, 0, 0
 	if spoken < minUtteranceMs {
 		return nil
 	}
