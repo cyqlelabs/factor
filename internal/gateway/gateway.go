@@ -172,6 +172,9 @@ func serve(configPath string) (bool, error) {
 		if hearing, ok := ch.(channel.Hearing); ok {
 			hearing.BindSound(a.Media)
 		}
+		if warming, ok := ch.(channel.Warming); ok {
+			warming.BindWarmup(a.Warm)
+		}
 		if provider, ok := ch.(channel.Toolset); ok {
 			a.Registry.Register(provider.Toolset()...)
 		}

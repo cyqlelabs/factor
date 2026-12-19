@@ -437,6 +437,9 @@ func startVoiceChannel(ctx context.Context, a *app.App, cfg *config.Config, sess
 	if hearing, ok := ch.(channel.Hearing); ok {
 		hearing.BindSound(a.Media)
 	}
+	if warming, ok := ch.(channel.Warming); ok {
+		warming.BindWarmup(a.Warm)
+	}
 	if provider, ok := ch.(channel.Toolset); ok {
 		a.Registry.Register(provider.Toolset()...)
 	}

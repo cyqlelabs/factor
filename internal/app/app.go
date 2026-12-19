@@ -84,6 +84,10 @@ type App struct {
 
 	closeBrowser func()
 
+	// light is the chain the filler and field text run on, kept so Warm can
+	// reach it; nil when there is none.
+	light *provider.Chain
+
 	// Background work this App owns, on a context of its own so Close can
 	// end it without depending on whoever passed the parent in. The price
 	// refresh writes into ~/.factor, so a Close that did not wait would let
@@ -94,6 +98,26 @@ type App struct {
 
 // Traces is where the turn records live, or "" when tracing is off.
 func (a *App) Traces() string { return a.Tracer.Dir() }
+
+// Warm opens the connections a turn is about to need — the conversation's
+// model and the light one its filler runs on — so a connector that knows a
+// turn is coming (channel.Warming) can have the handshakes done before the
+// request is. It returns once both have answered or ctx has ended, and is
+// harmless to call when the connections are already open.
+func (a *App) Warm(ctx context.Context) {
+	var wg sync.WaitGroup
+	for _, chain := range []*provider.Chain{a.Chain, a.light} {
+		if chain == nil {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			chain.Warm(ctx)
+		}()
+	}
+	wg.Wait()
+}
 
 // New assembles a fully wired Factor instance. The memory sidecar starts in
 // the background; health flips asynchronously.
@@ -523,6 +547,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		SmrtiUpgrade: smrtiUpgrade,
 
 		closeBrowser: closeBrowser,
+		light:        lightChain,
 		bgCancel:     bgCancel,
 		Decisions:    decisionModel,
 		Swarm:        swarmSvc,
