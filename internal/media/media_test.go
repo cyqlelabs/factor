@@ -84,10 +84,19 @@ func TestPlayReportsASourceThatIsActuallyPlaying(t *testing.T) {
 	if got := p.Status(ctx); got.State != StatePaused {
 		t.Errorf("after pause: %+v", got)
 	}
+	if !p.Paused() {
+		t.Error("held music must read as paused, so a spoken resume has something to resume")
+	}
 	if err := p.Resume(ctx); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, p.Sounding)
+	if p.Paused() {
+		t.Error("resumed music still reads as paused")
+	}
+	if p.Level() != 70 {
+		t.Errorf("level = %d, want the 70 the user set", p.Level())
+	}
 }
 
 // A source that fails to open is a named failure, not a status to reread.

@@ -765,7 +765,13 @@ func (v *Voice) handleUtterance(ctx context.Context, utterance capturedUtterance
 	who := heard.speaker
 	pending := v.room.heard(heard.present, v.speakerProfilesExist(), utterance.started)
 	st := v.room.snapshot(utterance.started)
+	// "Stop", "next", "louder": said where they mean something, they are
+	// done here rather than sent to the model. See instant.
+	cmd := cmdNone
 	if dec.accept {
+		cmd = v.instantFor(dec.text)
+	}
+	if dec.accept && cmd == cmdNone {
 		// Only a turn consumes the flip: the announcement is owed to somebody
 		// who is listening, and the next reply is when it becomes true.
 		st = v.room.assess(utterance.started)
@@ -777,6 +783,8 @@ func (v *Voice) handleUtterance(ctx context.Context, utterance capturedUtterance
 	// it was the agent's own voice back off the speakers.
 	action := "ignored"
 	switch {
+	case dec.accept && cmd != cmdNone:
+		action = "command"
 	case dec.accept:
 		action = "turn"
 	case dec.acknowledge:
@@ -790,6 +798,9 @@ func (v *Voice) handleUtterance(ctx context.Context, utterance capturedUtterance
 		action = "noise"
 	}
 	fields := []any{"text", text, "action", action}
+	if cmd != cmdNone {
+		fields = append(fields, "command", instantNames[cmd])
+	}
 	if utterance.music {
 		fields = append(fields, "music", true)
 	}
@@ -812,6 +823,16 @@ func (v *Voice) handleUtterance(ctx context.Context, utterance capturedUtterance
 	}
 	slog.Info("voice heard", fields...)
 	switch {
+	case dec.accept && cmd != cmdNone:
+		v.noteUtterance(text)
+		v.runInstant(ctx, cmd, func() {
+			// The player could not do it: the sentence is a request after
+			// all, and goes to the model like any other.
+			v.player.stop()
+			v.cancelTurn()
+			st := v.room.assess(time.Now())
+			v.spawn(func() { v.turn(ctx, dec.text, who, st) })
+		})
 	case dec.accept:
 		v.noteUtterance(text)
 		// The new utterance owns the floor: whatever was playing is over,

@@ -478,11 +478,13 @@ func TestVoiceBargeInHearsTheWakeWordMidTranscript(t *testing.T) {
 	time.Sleep(1100 * time.Millisecond) // the follow-up window lapses
 
 	// What the mic actually hears: the reply from the speakers, then the user.
-	h.setTranscript("and the weather tomorrow will be Factor stop talking")
+	// Not a bare "stop", which is an instant command and runs no turn at all
+	// (command.go): a request the model has to answer.
+	h.setTranscript("and the weather tomorrow will be Factor what about Sunday")
 	h.mic.feed(repeat(toneFrame(16000), 12)...)
 	h.mic.feed(repeat(silenceFrame(), silenceEndFrames)...)
 
-	if call := h.turn(10 * time.Second); !contains(call.content, "stop talking") ||
+	if call := h.turn(10 * time.Second); !contains(call.content, "what about Sunday") ||
 		contains(call.content, "weather tomorrow") {
 		t.Errorf("the barge turn carried %q, want just what follows the wake word", call.content)
 	}
@@ -584,12 +586,12 @@ func TestVoiceKeepsTheUserWordsBehindItsOwnEcho(t *testing.T) {
 	h.turn(10 * time.Second)
 	waitUntil(t, func() bool { return len(h.speaker.heard()) > 0 })
 
-	h.setTranscript("as you wish please stop now")
+	h.setTranscript("as you wish what about tomorrow")
 	h.mic.feed(repeat(toneFrame(16000), 12)...)
 	h.mic.feed(repeat(silenceFrame(), silenceEndFrames)...)
 
 	call := h.turn(10 * time.Second)
-	if call.content != "please stop now" {
+	if call.content != "what about tomorrow" {
 		t.Errorf("the barge turn carried %q, want the user's words with the echo stripped", call.content)
 	}
 }
