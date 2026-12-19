@@ -29,6 +29,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cyqlelabs/factor/internal/channel"
 	"github.com/cyqlelabs/factor/internal/desktop"
 	"github.com/cyqlelabs/factor/internal/proxy"
 	"github.com/cyqlelabs/factor/internal/tools"
@@ -902,6 +903,24 @@ func (p *Player) Volume() int {
 	return p.heldVolume()
 }
 
+// Level is the volume the user set, before any ducking.
+func (p *Player) Level() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.volume
+}
+
+// Paused reports playback that is held and can be resumed: mpv paused on
+// something loaded, or the app holding a track it is not playing.
+func (p *Player) Paused() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.onApp {
+		return !p.spotify.playing()
+	}
+	return p.conn != nil && p.loaded && p.paused
+}
+
 // Sounding reports whether music is coming out of the speakers right now:
 // the microphone's question, asked on every frame it captures.
 func (p *Player) Sounding() bool {
@@ -1089,3 +1108,5 @@ func (r *ring) String() string {
 	defer r.mu.Unlock()
 	return string(r.buf)
 }
+
+var _ channel.SoundControl = (*Player)(nil)

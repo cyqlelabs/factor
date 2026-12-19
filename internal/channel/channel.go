@@ -99,6 +99,24 @@ type Sound interface {
 	Volume() int
 }
 
+// SoundControl is a Sound the channel can also operate: the few things a
+// person says to a music player that need no model to understand — pause,
+// resume, next, stop, louder, quieter. A Sound that does not offer it is
+// still heard and ducked; those sentences just go to the model.
+type SoundControl interface {
+	Sound
+	Pause(ctx context.Context) error
+	Resume(ctx context.Context) error
+	Next(ctx context.Context) error
+	Stop(ctx context.Context) error
+	SetVolume(ctx context.Context, level int) error
+	// Level is the volume the user set, 0 to 100, before any ducking.
+	Level() int
+	// Paused reports music that is held, so a resume has something to
+	// resume.
+	Paused() bool
+}
+
 // Hearing is the optional capability of a connector that listens to the room
 // and so has to be told what Factor is playing into it, or a song's vocals
 // are read as a stranger and its lyrics as speech. Bound before Start.
