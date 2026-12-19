@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"strconv"
 	"strings"
+	"time"
 )
 
 type Reason string
@@ -29,6 +32,12 @@ type APIError struct {
 	Body     string
 	Reason   Reason
 	Err      error
+	// RetryAfter is how long the server asked to be left alone, read off a
+	// Retry-After header (or its millisecond variant). Zero when it said
+	// nothing. The chain's own backoff is a guess about a server it cannot
+	// see; this is the server's answer, and a retry inside it is a request
+	// spent on a refusal that was announced in advance.
+	RetryAfter time.Duration
 }
 
 func (e *APIError) Error() string {
@@ -71,6 +80,46 @@ func ClassifyTransport(providerName string, err error) *APIError {
 		reason = ReasonTimeout
 	}
 	return &APIError{Provider: providerName, Reason: reason, Err: err}
+}
+
+// ClassifyResponse classifies a non-2xx HTTP response and keeps the wait the
+// server asked for, which ClassifyStatus has no headers to read.
+func ClassifyResponse(providerName string, status int, header http.Header, body string) *APIError {
+	e := ClassifyStatus(providerName, status, body)
+	e.RetryAfter = retryAfter(header, time.Now())
+	return e
+}
+
+// maxRetryAfter bounds what a header can make the chain do. A server that
+// answers a daily quota with "come back tomorrow" is taken at its word for
+// the length of a hard failure and no longer: the setting could be lifted,
+// and a candidate benched for a day is one nobody remembers to look at.
+const maxRetryAfter = hardFailCooldown
+
+// retryAfter reads how long a refusing server asked to be left alone. The
+// standard header carries seconds or an HTTP date; some gateways (Azure's
+// OpenAI front among them) send the same thing in milliseconds under a header
+// of their own, which is the more precise of the two when both are present.
+func retryAfter(h http.Header, now time.Time) time.Duration {
+	if h == nil {
+		return 0
+	}
+	var d time.Duration
+	if ms := strings.TrimSpace(h.Get("Retry-After-Ms")); ms != "" {
+		if n, err := strconv.ParseFloat(ms, 64); err == nil && n > 0 {
+			d = time.Duration(n * float64(time.Millisecond))
+		}
+	}
+	if v := strings.TrimSpace(h.Get("Retry-After")); d == 0 && v != "" {
+		if n, err := strconv.ParseFloat(v, 64); err == nil {
+			if n > 0 {
+				d = time.Duration(n * float64(time.Second))
+			}
+		} else if at, err := http.ParseTime(v); err == nil && at.After(now) {
+			d = at.Sub(now)
+		}
+	}
+	return min(d, maxRetryAfter)
 }
 
 // ClassifyStatus classifies a non-2xx HTTP response.

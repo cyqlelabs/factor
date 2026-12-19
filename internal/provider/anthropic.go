@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -18,7 +20,18 @@ type Anthropic struct {
 	client  *http.Client
 
 	reasoning *Reasoning
+
+	// noStream turns streaming off (provider.stream: false).
+	noStream bool
+	// stall is how long a stream that has started may go quiet.
+	stall time.Duration
 }
+
+// SetStreaming turns streaming on or off for this provider.
+func (p *Anthropic) SetStreaming(on bool) { p.noStream = !on }
+
+// Warm opens the connection the next call will ride. See warm.
+func (p *Anthropic) Warm(ctx context.Context) { warm(ctx, p.client, p.apiBase) }
 
 // WithReasoning turns on extended thinking with the configured budget.
 func (p *Anthropic) WithReasoning(r *Reasoning) *Anthropic {
@@ -36,11 +49,16 @@ func NewAnthropic(apiBase, apiKey, model string) *Anthropic {
 	if apiBase == "" {
 		apiBase = "https://api.anthropic.com"
 	}
+	stall := stallAfter
+	if loopbackBase(apiBase) {
+		stall = stallAfterLocal
+	}
 	return &Anthropic{
 		apiBase: apiBase,
 		apiKey:  apiKey,
 		model:   model,
-		client:  &http.Client{Timeout: 10 * time.Minute},
+		client:  newHTTPClient(),
+		stall:   stall,
 	}
 }
 
@@ -104,6 +122,7 @@ type anthRequest struct {
 	Tools       []anthTool    `json:"tools,omitempty"`
 	Temperature *float64      `json:"temperature,omitempty"`
 	Thinking    *anthThinking `json:"thinking,omitempty"`
+	Stream      bool          `json:"stream,omitempty"`
 }
 
 // applyThinking sets the thinking block, keeping the two invariants the
@@ -124,14 +143,35 @@ func (p *Anthropic) applyThinking(body *anthRequest) {
 type anthResponse struct {
 	Content    []anthContent `json:"content"`
 	StopReason string        `json:"stop_reason"`
-	Usage      struct {
-		InputTokens  int `json:"input_tokens"`
-		OutputTokens int `json:"output_tokens"`
-		// The cache counters sit beside InputTokens rather than inside it:
-		// this dialect reports only the uncached remainder as input.
-		CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
-		CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-	} `json:"usage"`
+	Usage      anthUsage     `json:"usage"`
+}
+
+type anthUsage struct {
+	InputTokens  int `json:"input_tokens"`
+	OutputTokens int `json:"output_tokens"`
+	// The cache counters sit beside InputTokens rather than inside it:
+	// this dialect reports only the uncached remainder as input.
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+}
+
+// merge takes the counters a later event reports over the ones an earlier
+// one did. A stream reports input at the start and output at the end, and
+// newer API versions repeat the input counts at the end as well; a zero is
+// "not reported here", never "none".
+func (u *anthUsage) merge(o anthUsage) {
+	if o.InputTokens > 0 {
+		u.InputTokens = o.InputTokens
+	}
+	if o.OutputTokens > 0 {
+		u.OutputTokens = o.OutputTokens
+	}
+	if o.CacheCreationInputTokens > 0 {
+		u.CacheCreationInputTokens = o.CacheCreationInputTokens
+	}
+	if o.CacheReadInputTokens > 0 {
+		u.CacheReadInputTokens = o.CacheReadInputTokens
+	}
 }
 
 // cacheSite is where a breakpoint landed, kept as indices because the blocks
@@ -243,44 +283,69 @@ func (p *Anthropic) Chat(ctx context.Context, req *Request) (*Response, error) {
 		p.applyThinking(&body)
 	}
 
+	body.Stream = !p.noStream
+
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.apiBase+"/v1/messages", bytes.NewReader(raw))
+	reqCtx, watch := watchStall(ctx, p.stall)
+	defer watch.stop()
+	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, p.apiBase+"/v1/messages", bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("x-api-key", p.apiKey)
 	httpReq.Header.Set("anthropic-version", "2023-06-01")
+	if body.Stream {
+		httpReq.Header.Set("Accept", "text/event-stream")
+	}
 	Identify(httpReq.Header)
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
-		return nil, ClassifyTransport(p.Name(), err)
+		return nil, streamError(p.Name(), reqCtx, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return nil, ClassifyResponse(p.Name(), resp.StatusCode, resp.Header, string(data))
+	}
+	if isEventStream(resp.Header.Get("Content-Type")) {
+		return p.readStream(reqCtx, resp.Body, req, watch)
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 	if err != nil {
-		return nil, ClassifyTransport(p.Name(), err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, ClassifyStatus(p.Name(), resp.StatusCode, string(data))
+		return nil, streamError(p.Name(), reqCtx, err)
 	}
 
 	var parsed anthResponse
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		return nil, &APIError{Provider: p.Name(), Reason: ReasonFormat, Err: fmt.Errorf("decode response: %w", err)}
 	}
+	out := p.response(parsed.StopReason, parsed.Usage)
+	for _, block := range parsed.Content {
+		switch block.Type {
+		case "text":
+			out.Content += block.Text
+		case "tool_use":
+			out.ToolCalls = append(out.ToolCalls, ToolCall{ID: block.ID, Name: block.Name, Args: block.Input})
+		}
+	}
+	// A server that ignored the stream flag still owes the caller its text.
+	req.emit(out.Content)
+	return out, nil
+}
 
-	// InputTokens here is only what was not served from or written to the
-	// cache, so the whole input is the three added together. Reporting it any
-	// other way would make a well-cached turn look like it read almost
-	// nothing, and the meter would price it that way too.
-	u := parsed.Usage
-	out := &Response{
-		FinishReason: parsed.StopReason,
+// response builds the neutral reply's envelope. InputTokens here is only
+// what was not served from or written to the cache, so the whole input is
+// the three added together. Reporting it any other way would make a
+// well-cached turn look like it read almost nothing, and the meter would
+// price it that way too.
+func (p *Anthropic) response(stopReason string, u anthUsage) *Response {
+	return &Response{
+		FinishReason: stopReason,
 		Usage: Usage{
 			PromptTokens:     u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens,
 			CompletionTokens: u.OutputTokens,
@@ -289,12 +354,140 @@ func (p *Anthropic) Chat(ctx context.Context, req *Request) (*Response, error) {
 		},
 		Model: p.model,
 	}
-	for _, block := range parsed.Content {
-		switch block.Type {
+}
+
+// anthEvent is one event of a streamed message. Which fields are set depends
+// on its type.
+type anthEvent struct {
+	Type    string `json:"type"`
+	Message struct {
+		Usage anthUsage `json:"usage"`
+	} `json:"message"`
+	Index        int         `json:"index"`
+	ContentBlock anthContent `json:"content_block"`
+	Delta        struct {
+		Type        string `json:"type"`
+		Text        string `json:"text"`
+		PartialJSON string `json:"partial_json"`
+		Thinking    string `json:"thinking"`
+		StopReason  string `json:"stop_reason"`
+	} `json:"delta"`
+	Usage anthUsage `json:"usage"`
+	Error struct {
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// anthErrorStatus maps a streamed error's type to the status the same
+// failure would have carried had it come back as a response, so it is
+// classified — and failed over or not — the same way.
+var anthErrorStatus = map[string]int{
+	"invalid_request_error": 400,
+	"authentication_error":  401,
+	"permission_error":      403,
+	"not_found_error":       404,
+	"request_too_large":     413,
+	"rate_limit_error":      429,
+	"api_error":             500,
+	"overloaded_error":      529,
+}
+
+// readStream assembles a streamed message, passing its text on as it comes.
+// Content arrives as blocks opened, filled by deltas and closed, each keyed
+// by index; a tool call's input arrives as fragments of JSON that only parse
+// once the block is closed.
+func (p *Anthropic) readStream(ctx context.Context, body io.Reader, req *Request, watch *stallWatch) (*Response, error) {
+	type block struct {
+		kind  string
+		text  strings.Builder
+		id    string
+		name  string
+		input strings.Builder
+	}
+	var (
+		blocks  []*block
+		byIndex = map[int]*block{}
+		usage   anthUsage
+		stop    string
+		ended   bool
+		failure error
+	)
+	err := readSSE(body, func(_, data string) error {
+		var ev anthEvent
+		if err := json.Unmarshal([]byte(data), &ev); err != nil {
+			return nil
+		}
+		switch ev.Type {
+		case "message_start":
+			usage.merge(ev.Message.Usage)
+		case "content_block_start":
+			b := &block{kind: ev.ContentBlock.Type, id: ev.ContentBlock.ID, name: ev.ContentBlock.Name}
+			if b.kind == "text" && ev.ContentBlock.Text != "" {
+				b.text.WriteString(ev.ContentBlock.Text)
+				req.emit(ev.ContentBlock.Text)
+			}
+			byIndex[ev.Index] = b
+			blocks = append(blocks, b)
+		case "content_block_delta":
+			watch.touch()
+			b := byIndex[ev.Index]
+			if b == nil {
+				return nil
+			}
+			switch ev.Delta.Type {
+			case "text_delta":
+				b.text.WriteString(ev.Delta.Text)
+				req.emit(ev.Delta.Text)
+			case "input_json_delta":
+				b.input.WriteString(ev.Delta.PartialJSON)
+			}
+		case "message_delta":
+			watch.touch()
+			if ev.Delta.StopReason != "" {
+				stop = ev.Delta.StopReason
+			}
+			usage.merge(ev.Usage)
+		case "message_stop":
+			ended = true
+			return errStopStream
+		case "error":
+			status := anthErrorStatus[ev.Error.Type]
+			if status == 0 {
+				status = 500
+			}
+			failure = ClassifyStatus(p.Name(), status, data)
+			return errStopStream
+		}
+		return nil
+	})
+	if failure != nil {
+		return nil, failure
+	}
+	if err != nil && !errors.Is(err, errStopStream) {
+		return nil, streamError(p.Name(), ctx, err)
+	}
+	if !ended {
+		return nil, &APIError{Provider: p.Name(), Reason: ReasonNetwork, Err: errTruncated}
+	}
+	out := p.response(stop, usage)
+	for _, b := range blocks {
+		switch b.kind {
 		case "text":
-			out.Content += block.Text
+			out.Content += b.text.String()
 		case "tool_use":
-			out.ToolCalls = append(out.ToolCalls, ToolCall{ID: block.ID, Name: block.Name, Args: block.Input})
+			args := map[string]any{}
+			malformed := false
+			if in := strings.TrimSpace(b.input.String()); in != "" {
+				// Kept as a call even when it does not decode, for the reason
+				// the OpenAI dialect gives: a tool_use with no result beside it
+				// is a request the next turn rejects.
+				if json.Unmarshal([]byte(in), &args) != nil {
+					args = map[string]any{}
+					malformed = true
+				}
+			}
+			out.ToolCalls = append(out.ToolCalls, ToolCall{ID: b.id, Name: b.name, Args: args, Malformed: malformed})
 		}
 	}
 	return out, nil

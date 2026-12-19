@@ -64,6 +64,16 @@ type Request struct {
 	// endpoint that refuses to switch reasoning off is asked for the least
 	// of it instead, and remembered as such (see OpenAI.reasoningMandatory).
 	NoReasoning bool
+
+	// Stream, when set, is handed the reply's text as the model writes it,
+	// ahead of the Response that carries all of it. Only text the user
+	// would read is passed — never reasoning — and a reply that turns out to
+	// call tools has still had its words streamed, since what a model says
+	// beside a tool call is it saying what it is about to do. The chain
+	// stamps each delta with the provider call it came from (see
+	// TextDelta.Attempt). It is called from the goroutine running Chat and
+	// must not block.
+	Stream func(TextDelta) `json:"-"`
 }
 
 // Usage is one call's token traffic, normalized across dialects that disagree
