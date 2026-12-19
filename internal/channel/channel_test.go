@@ -189,3 +189,18 @@ func TestValidateNamesTheSectionAConnectorRefuses(t *testing.T) {
 		t.Errorf("a disabled section was validated anyway: %v", err)
 	}
 }
+
+type silentSpeech struct{}
+
+func (silentSpeech) Say(string) {}
+func (silentSpeech) Pause()     {}
+func (silentSpeech) Delivered() {}
+
+func TestSpeechRidesTheContext(t *testing.T) {
+	if SpeechFrom(context.Background()) != nil {
+		t.Error("no Speech was installed")
+	}
+	if SpeechFrom(WithSpeech(context.Background(), silentSpeech{})) == nil {
+		t.Error("the installed Speech was lost")
+	}
+}

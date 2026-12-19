@@ -978,7 +978,9 @@ func (v *Voice) runTurn(parent context.Context, text string, who speakerIdentity
 			notes.Done()
 		}
 	}
-	reply, err := v.runner(ctx, text, sessionFor(who, st.Shared), who.attributed(), st.audience(), notice)
+	// And what the model writes is spoken while it writes it. See liveSpeech.
+	live := v.newLiveSpeech(ctx, held)
+	reply, err := v.runner(channel.WithSpeech(ctx, live), text, sessionFor(who, st.Shared), who.attributed(), st.audience(), notice)
 	// The turn has its answer; anything the channel adds now arrives after
 	// the user has stopped waiting.
 	held.stop()
@@ -990,6 +992,10 @@ func (v *Voice) runTurn(parent context.Context, text string, who speakerIdentity
 	// between a sentence and half of one. A barge-in has already cancelled
 	// the speaking, so this returns at once where it should.
 	notes.Wait()
+	// Likewise the stream: the answer it carried is heard out before the
+	// turn is over, and if it carried the whole answer nothing is left to
+	// say.
+	delivered := live.finish(err == nil)
 	if ctx.Err() != nil {
 		// Barged in on — the next utterance owns the conversation — or cut
 		// short by the room filling up, which the caller reads off the flag.
@@ -999,7 +1005,7 @@ func (v *Voice) runTurn(parent context.Context, text string, who speakerIdentity
 		slog.Error("voice turn failed", "error", err)
 		reply = spokenFailure(v.cfg.Language)
 	}
-	if strings.TrimSpace(reply) == "" {
+	if delivered || strings.TrimSpace(reply) == "" {
 		return
 	}
 	v.speak(ctx, reply)
@@ -1058,6 +1064,18 @@ var (
 // speakHeard is speak for a caller that has to know how it went: nil once
 // every word reached the speakers.
 func (v *Voice) speakHeard(ctx context.Context, text string) error {
+	return v.onFloor(ctx, func(client *speechClient) error {
+		text = spokenText(text, v.cfg.Language)
+		if text == "" {
+			return nil
+		}
+		return v.playChunks(ctx, client, text)
+	})
+}
+
+// onFloor runs play holding the speakers: one voice in the room, the music
+// down while it talks, the follow-up window opening as it ends.
+func (v *Voice) onFloor(ctx context.Context, play func(*speechClient) error) error {
 	client := v.speechClient()
 	if client == nil {
 		return errNoSpeech
@@ -1076,54 +1094,76 @@ func (v *Voice) speakHeard(ctx context.Context, text string) error {
 	// However this reply ends — heard out, or cut off by a barge partway —
 	// what reached the speakers settles on the same delay. See echoSettle.
 	defer v.echo.expire(v.echoSettle())
-	text = spokenText(text, v.cfg.Language)
-	if text == "" {
-		return nil
-	}
-	return v.playChunks(ctx, client, text)
+	return play(client)
 }
 
 // playChunks renders text a sentence at a time, each piece while the one
 // before it plays, and returns once the last has been heard out.
 func (v *Voice) playChunks(ctx context.Context, client *speechClient, text string) error {
+	chunks := speechChunks(text, ttsChunkChars)
+	return v.playStream(ctx, client, func(context.Context) (string, bool) {
+		if len(chunks) == 0 {
+			return "", false
+		}
+		next := chunks[0]
+		chunks = chunks[1:]
+		return next, true
+	})
+}
+
+// playStream plays the pieces next hands it, in order, rendering each while
+// the one before it plays, and returns once next has no more and the last
+// has been heard out. next may wait for a piece that has not been written
+// yet — a streamed reply — and must give up when its context ends. One
+// synthesis request is in flight at most: a barge cancels it with the reply,
+// and anything rendered past it would be paid for and thrown away.
+func (v *Voice) playStream(ctx context.Context, client *speechClient, next func(context.Context) (string, bool)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type rendered struct {
-		pcm []byte
-		err error
+		chunk string
+		pcm   []byte
+		err   error
 	}
-	render := func(chunk string) <-chan rendered {
-		out := make(chan rendered, 1)
-		go func() {
+	// Unbuffered, so the renderer holds the piece it finished until the
+	// player takes it: the piece after it is not started until then.
+	out := make(chan rendered)
+	go func() {
+		defer close(out)
+		for {
+			chunk, ok := next(ctx)
+			if !ok {
+				return
+			}
 			pcm, err := client.synthesize(ctx, chunk)
-			out <- rendered{pcm, err}
-		}()
-		return out
-	}
-	chunks := speechChunks(text, ttsChunkChars)
-	ahead := render(chunks[0])
-	for i, chunk := range chunks {
-		next := <-ahead
-		if i+1 < len(chunks) {
-			ahead = render(chunks[i+1])
+			select {
+			case out <- rendered{chunk, pcm, err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
 		}
-		if next.err != nil {
+	}()
+	for r := range out {
+		if r.err != nil {
 			if ctx.Err() != nil {
 				return errCutOff
 			}
-			err := v.redact(next.err)
+			err := v.redact(r.err)
 			slog.Warn("speech synthesis failed", "error", err)
 			return fmt.Errorf("speech synthesis failed: %w", err)
 		}
-		if len(next.pcm) == 0 {
+		if len(r.pcm) == 0 {
 			continue
 		}
 		if v.cfg.clearVoice() {
-			clearSpeech(next.pcm)
+			clearSpeech(r.pcm)
 		}
-		scalePCM(next.pcm, v.cfg.OutputVolume)
-		v.echo.record(chunk)
-		done := v.player.play(ctx, next.pcm)
+		scalePCM(r.pcm, v.cfg.OutputVolume)
+		v.echo.record(r.chunk)
+		done := v.player.play(ctx, r.pcm)
 		select {
 		case <-ctx.Done():
 			return errCutOff
@@ -1132,6 +1172,9 @@ func (v *Voice) playChunks(ctx context.Context, client *speechClient, text strin
 				return errCutOff
 			}
 		}
+	}
+	if ctx.Err() != nil {
+		return errCutOff
 	}
 	return nil
 }
