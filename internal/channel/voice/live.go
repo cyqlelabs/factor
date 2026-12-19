@@ -105,13 +105,16 @@ func (s *liveSpeech) Delivered() {
 // heard out, or cut off. A turn that failed or was cancelled drops the
 // sentence it was halfway through rather than saying half of it. It reports
 // whether the turn's reply was among what was said, so the caller does not
-// say it twice.
+// say it twice. A turn that ended well has the end of what it wrote said even
+// if nothing closed the stretch: the stream is the answer, and an answer whose
+// last sentence went unsaid because nobody paused after it is half of one.
 func (s *liveSpeech) finish(ok bool) bool {
 	s.mu.Lock()
-	s.closed = true
-	if !ok {
-		s.buf = ""
+	if ok && !s.closed {
+		s.pushLocked(s.buf)
 	}
+	s.closed = true
+	s.buf = ""
 	started := s.started
 	delivered := s.delivered && ok
 	s.signalLocked()

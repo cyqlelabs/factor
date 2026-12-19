@@ -28,7 +28,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/tools"
 )
 
-func freePort(t *testing.T) int {
+func freePort(t testing.TB) int {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -106,7 +106,7 @@ type turnCall struct {
 // voiceHarness wires a Voice to a scripted machine: a fake microphone, a
 // recording speaker, a fake speech API, and a scripted agent loop.
 type voiceHarness struct {
-	t       *testing.T
+	t       testing.TB
 	v       *Voice
 	bus     *bus.MessageBus
 	api     *fakeSpeechAPI
@@ -121,7 +121,7 @@ type voiceHarness struct {
 	notice string // said on the way to the answer, as before a tool call
 }
 
-func newVoiceHarness(t *testing.T, mutate func(*Config)) *voiceHarness {
+func newVoiceHarness(t testing.TB, mutate func(*Config)) *voiceHarness {
 	t.Helper()
 	t.Setenv("FACTOR_HOME", t.TempDir())
 	h := &voiceHarness{

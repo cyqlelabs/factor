@@ -405,7 +405,7 @@ func TestDeclaringCompanyMidTurnRunsTheTurnAgainUnderTheSharedRoom(t *testing.T)
 	if st.Shared {
 		t.Fatal("the room did not start private")
 	}
-	h.v.turn(context.Background(), "what is my passport number", speakerIdentity{}, st)
+	h.v.turn(context.Background(), "what is my passport number", speakerIdentity{}, st, time.Time{})
 
 	first := <-calls
 	if first.audience != "" || first.session != sessionKey {
@@ -455,7 +455,7 @@ func TestDeclaringCompanyInASharedTurnDoesNotReRunIt(t *testing.T) {
 	if !st.Shared {
 		t.Fatal("the room is not shared")
 	}
-	h.v.turn(context.Background(), "hello", speakerIdentity{}, st)
+	h.v.turn(context.Background(), "hello", speakerIdentity{}, st, time.Time{})
 
 	if len(calls) != 1 {
 		t.Errorf("%d turns ran, want the one", len(calls))
@@ -559,7 +559,7 @@ func TestABargeBeatsAPendingRescope(t *testing.T) {
 	})
 
 	st := h.v.room.assess(time.Now())
-	h.v.turn(context.Background(), "what is my passport number", speakerIdentity{}, st)
+	h.v.turn(context.Background(), "what is my passport number", speakerIdentity{}, st, time.Time{})
 
 	if len(calls) != 1 {
 		t.Errorf("%d turns ran, want only the one the barge cut off", len(calls))
