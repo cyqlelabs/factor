@@ -137,6 +137,8 @@ type Voice struct {
 	micSilent atomic.Bool
 	// lastTurn is the newest spoken turn's clock, for /health. See turnClock.
 	lastTurn atomic.Pointer[turnLatency]
+	// warming opens the model's connections as a sentence begins. See warm.go.
+	warming warmer
 
 	// speakMu keeps one voice in the room: a note from a turn still working,
 	// the answer that follows it, and a proactive message all reach for the
@@ -624,6 +626,7 @@ func (v *Voice) captureLoop(ctx context.Context) error {
 			// against when transcription finishes: a long sentence must not
 			// outlive the window it was begun in.
 			utterStart = time.Now()
+			v.warmup(ctx)
 		}
 		if started && speaking {
 			// A barge-in: hold the reply while the utterance is heard out,

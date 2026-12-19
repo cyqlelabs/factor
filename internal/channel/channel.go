@@ -124,6 +124,17 @@ type Hearing interface {
 	BindSound(Sound)
 }
 
+// Warming is the optional capability of a connector that knows a turn is
+// coming before it can ask for one: the microphone hears a sentence begin
+// seconds before the sentence can be transcribed. warm opens the model's
+// connections in that time, so the request that follows does not pay for a
+// DNS lookup and a TLS handshake on top of everything else the user is
+// waiting on. It must be cheap, safe to call often, and bounded by ctx.
+// Bound before Start.
+type Warming interface {
+	BindWarmup(warm func(ctx context.Context))
+}
+
 // Guarded is the optional capability of a connector that reads or writes
 // files itself — sending a chat a local file, saving one it received — and so
 // must obey the same path rules as every file tool. Bound before Start.
