@@ -316,6 +316,29 @@ func (c *linuxController) grab(ctx context.Context, r image.Rectangle) (*image.R
 	return c.env.Grab(ctx, r)
 }
 
+// pointerAt reads where the pointer is now. A Wayland session has no pointer
+// an outside client may read, and a rootless Xwayland answers with its own
+// idea of it — the one a warp moves and the user's hand, over a Wayland
+// window, does not — so neither is read, and nothing is detected there.
+func (c *linuxController) pointerAt(ctx context.Context) (Point, error) {
+	if c.wayland() || c.composited() {
+		return Point{}, errNoPointer
+	}
+	if c.env.Pointer != nil {
+		if p, err := c.env.Pointer(ctx); err == nil {
+			return p, nil
+		}
+	}
+	if !c.env.has("xdotool") {
+		return Point{}, errNoPointer
+	}
+	out, err := c.env.Run(ctx, "", "xdotool", "getmouselocation")
+	if err != nil {
+		return Point{}, err
+	}
+	return parseMouseLocation(out)
+}
+
 func (c *linuxController) MoveMouse(ctx context.Context, x, y int) error {
 	if !c.env.has("xdotool") {
 		return missingHelper("moving the mouse", "xdotool")

@@ -28,18 +28,9 @@ const focusBound = time.Second
 const elementArgDoc = "A control from the latest screen_view's accessibility list, e.g. e3 (or f7:e3 to say which look it came from). " +
 	"It is checked against the live window before anything is sent, and refused if it has gone or changed"
 
-// elementPointer is how the mouse tool's pointer actions are spelled for the
-// controller: button and click count.
-var elementPointer = map[string]struct {
-	button string
-	count  int
-}{
-	"click": {"left", 1}, "double_click": {"left", 2}, "right_click": {"right", 1},
-	"middle_click": {"middle", 1}, "scroll_up": {"scroll_up", 1}, "scroll_down": {"scroll_down", 1},
-}
-
-// actOnElement is the mouse tool on a listed control.
-func (d *deps) actOnElement(ctx context.Context, action, ref string) *tools.Result {
+// actOnElement is the mouse tool on a listed control. force is the mouse
+// tool's, and only matters if the pointer ends up doing it.
+func (d *deps) actOnElement(ctx context.Context, action, ref string, force bool) *tools.Result {
 	el, tree, err := d.vision.forCtx(ctx).element(ref)
 	if err != nil {
 		return tools.Errorf("%v", err)
@@ -64,12 +55,15 @@ func (d *deps) actOnElement(ctx context.Context, action, ref string) *tools.Resu
 		}
 		// Refused: nothing was delivered, so the pointer may try.
 	}
-	return d.pointerOnElement(ctx, action, el, tree, label)
+	return d.pointerOnElement(ctx, action, el, tree, label, force)
 }
 
 // pointerOnElement does with the pointer what the application would not do
-// itself, at the control's position as the application reports it now.
-func (d *deps) pointerOnElement(ctx context.Context, action string, el Element, tree *Tree, label string) *tools.Result {
+// itself, at the control's position as the application reports it now. It
+// waits for a hand on the mouse to let go, as everything that moves the
+// pointer does; a press or a write through the application never touches the
+// pointer, and so never waits for it.
+func (d *deps) pointerOnElement(ctx context.Context, action string, el Element, tree *Tree, label string, force bool) *tools.Result {
 	fresh, err := d.access.Refresh(ctx, el)
 	if errors.Is(err, ErrStale) {
 		return staleResult(label, err)
@@ -83,6 +77,9 @@ func (d *deps) pointerOnElement(ctx context.Context, action string, el Element, 
 	if !tree.Positioned || !fresh.HasBounds() {
 		return tools.Errorf("%s has no position on screen this session can use (Wayland does not tell an application where its window is), and the application offers no direct action for %s; nothing was sent. Point at it with the grid instead", label, action)
 	}
+	if err := d.yieldToUser(ctx, force); err != nil {
+		return tools.Errorf("%v", err)
+	}
 	if tree.WindowID != "" {
 		// Pointer input lands on whatever window is on top at that spot, so
 		// the control's own window is brought forward first.
@@ -95,15 +92,17 @@ func (d *deps) pointerOnElement(ctx context.Context, action string, el Element, 
 		if err := d.ctl.MoveMouse(ctx, p.X, p.Y); err != nil {
 			return tools.Errorf("%v", err)
 		}
+		d.moved(&Point{X: p.X, Y: p.Y})
 		return tools.Textf("Moved the pointer onto %s at %d,%d.", label, p.X, p.Y)
 	}
-	how, ok := elementPointer[action]
+	how, ok := pointerButtons[action]
 	if !ok {
 		return tools.Errorf("unknown action %q", action)
 	}
 	if err := d.ctl.Click(ctx, how.button, how.count, &Point{X: p.X, Y: p.Y}); err != nil {
 		return tools.Errorf("%v", err)
 	}
+	d.moved(&Point{X: p.X, Y: p.Y})
 	why := ""
 	if action == "click" {
 		why = " (the application offers no direct action for it, so the pointer did it)"
@@ -143,8 +142,9 @@ func afterNote(was Element, out Outcome) string {
 	return " It is now " + strings.Join(parts, " and ") + "."
 }
 
-// typeIntoElement replaces a listed field's contents with text.
-func (d *deps) typeIntoElement(ctx context.Context, ref, text string, delay int) *tools.Result {
+// typeIntoElement replaces a listed field's contents with text. force is the
+// type_text tool's, and only matters if the text has to go in by keystroke.
+func (d *deps) typeIntoElement(ctx context.Context, ref, text string, delay int, force bool) *tools.Result {
 	el, tree, err := d.vision.forCtx(ctx).element(ref)
 	if err != nil {
 		return tools.Errorf("%v", err)
@@ -172,15 +172,22 @@ func (d *deps) typeIntoElement(ctx context.Context, ref, text string, delay int)
 	if r, ok := controlRune(text); ok {
 		return tools.Errorf("%s does not accept a direct write, and text containing %s cannot be typed safely: a keystroke sends it as a key. Type each line separately and press_key between them", label, runeName(r))
 	}
+	// Keystrokes go wherever the focus is, and a hand on the mouse is how
+	// the focus moves, so they wait for it like a click would. Checked once
+	// here, before the focus is touched, rather than again by the click
+	// below that gives the field the focus.
+	if err := d.yieldToUser(ctx, force); err != nil {
+		return tools.Errorf("%v", err)
+	}
 	if el.Can(ActFocus) {
 		if _, err := d.access.Do(ctx, el, Act{Kind: ActFocus}); errors.Is(err, ErrStale) {
 			return staleResult(label, err)
 		} else if err != nil {
-			if res := d.pointerOnElement(ctx, "click", el, tree, label); res.IsError {
+			if res := d.pointerOnElement(ctx, "click", el, tree, label, true); res.IsError {
 				return res
 			}
 		}
-	} else if res := d.pointerOnElement(ctx, "click", el, tree, label); res.IsError {
+	} else if res := d.pointerOnElement(ctx, "click", el, tree, label, true); res.IsError {
 		return res
 	}
 	selectAll := "ctrl+a"

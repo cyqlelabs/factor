@@ -33,7 +33,8 @@ func NewTools(env Env, guard *tools.PathGuard, screenshotDir string, opts ...Opt
 // newToolsWith builds the tools over a given controller and accessibility
 // backend, which is the seam a test scripts both through.
 func newToolsWith(env Env, c Controller, access Accessor, guard *tools.PathGuard, screenshotDir string, opts ...Option) []tools.Tool {
-	d := &deps{env: env, ctl: c, guard: guard, shotDir: screenshotDir, vision: newVisionStore(), access: access}
+	d := &deps{env: env, ctl: c, guard: guard, shotDir: screenshotDir, vision: newVisionStore(), access: access,
+		lease: newInputLease(env.InputLock)}
 	for _, o := range opts {
 		o(d)
 	}
@@ -71,6 +72,12 @@ type deps struct {
 	// decider and text drive desktop_run; nil leaves it unmounted.
 	decider *decision.Decider
 	text    TextWriter
+	// lease is which conversation may send input to the screen; every tool
+	// that changes something on it claims it first.
+	lease *inputLease
+	// trail is where Factor last left the pointer, which is how a hand on
+	// the mouse is noticed before acting under it.
+	trail pointerTrail
 }
 
 // resolveWindow turns a tool argument into a window: "active", a window id,
@@ -130,6 +137,7 @@ func (t *windowListTool) Parameters() map[string]any {
 }
 
 func (t *windowListTool) Execute(ctx context.Context, args map[string]any) *tools.Result {
+	t.looking(ctx)
 	wins, err := t.ctl.ListWindows(ctx)
 	if err != nil {
 		return tools.Errorf("%v", err)
@@ -177,6 +185,11 @@ func (t *windowControlTool) Parameters() map[string]any {
 
 func (t *windowControlTool) Execute(ctx context.Context, args map[string]any) *tools.Result {
 	action := tools.StringArg(args, "action")
+	// Every action here moves the focus or the window under it, which is
+	// where another conversation's next keystroke or click would land.
+	if err := t.claim(ctx); err != nil {
+		return tools.Errorf("%v", err)
+	}
 	w, err := t.resolveWindow(ctx, tools.StringArg(args, "window"))
 	if err != nil {
 		return tools.Errorf("%v", err)
@@ -237,6 +250,7 @@ func (t *screenshotTool) Parameters() map[string]any {
 }
 
 func (t *screenshotTool) Execute(ctx context.Context, args map[string]any) *tools.Result {
+	t.looking(ctx)
 	mode := tools.StringArg(args, "target")
 	if mode == "" {
 		mode = "screen"
@@ -395,6 +409,7 @@ func (t *mouseTool) Parameters() map[string]any {
 		"cell":   map[string]any{"type": "string", "description": "Grid cell on the latest screen_view or screen_zoom image, e.g. D4 (or f7:D4 to name which image); acts at the cell's center. Zoom first for small targets"},
 		"x":      map[string]any{"type": "integer", "description": "Absolute screen pixels from the left edge; omit cell and x/y to act where the pointer already is"},
 		"y":      map[string]any{"type": "integer", "description": "Absolute screen pixels from the top edge; omit cell and x/y to act where the pointer already is"},
+		"force":  map[string]any{"type": "boolean", "description": forceArgDoc},
 	}
 	if t.access != nil {
 		props["element"] = map[string]any{"type": "string", "description": elementArgDoc}
@@ -406,15 +421,32 @@ func (t *mouseTool) Parameters() map[string]any {
 	}
 }
 
+// forceArgDoc is the override for a user who is using the mouse, which every
+// tool that sends input under the pointer takes.
+const forceArgDoc = "Act even though the user is moving the mouse right now; only when they asked you to go ahead regardless"
+
+// pointerButtons spells each click action as a button and a click count.
+var pointerButtons = map[string]struct {
+	button string
+	count  int
+}{
+	"click": {"left", 1}, "double_click": {"left", 2}, "right_click": {"right", 1},
+	"middle_click": {"middle", 1}, "scroll_up": {"scroll_up", 1}, "scroll_down": {"scroll_down", 1},
+}
+
 func (t *mouseTool) Execute(ctx context.Context, args map[string]any) *tools.Result {
 	action := tools.StringArg(args, "action")
+	force := tools.BoolArg(args, "force", false)
 	_, hasX := args["x"]
 	_, hasY := args["y"]
+	if err := t.claim(ctx); err != nil {
+		return tools.Errorf("%v", err)
+	}
 	if ref := strings.TrimSpace(tools.StringArg(args, "element")); ref != "" {
 		if hasX || hasY || strings.TrimSpace(tools.StringArg(args, "cell")) != "" {
 			return tools.Errorf("give element, cell or x/y — one target, not several")
 		}
-		return t.actOnElement(ctx, action, ref)
+		return t.actOnElement(ctx, action, ref, force)
 	}
 	var at *Point
 	var resolved string
@@ -423,53 +455,53 @@ func (t *mouseTool) Execute(ctx context.Context, args map[string]any) *tools.Res
 	} else if hasX != hasY {
 		return tools.Errorf("x and y must be given together")
 	}
-	if cell := strings.TrimSpace(tools.StringArg(args, "cell")); cell != "" {
+	cell := strings.TrimSpace(tools.StringArg(args, "cell"))
+	var area image.Rectangle
+	var state *visionState
+	if cell != "" {
 		if at != nil {
 			return tools.Errorf("give either cell or x/y, not both")
 		}
-		state := t.vision.forCtx(ctx)
-		p, area, view, err := state.resolveCell(cell)
+		state = t.vision.forCtx(ctx)
+		p, a, view, err := state.resolveCell(cell)
 		if err != nil {
 			return tools.Errorf("%v", err)
 		}
-		if action != "move" {
-			if err := state.checkSpot(ctx, t.ctl, cell, area); err != nil {
-				return tools.Errorf("%v", err)
-			}
-		}
-		at = &Point{X: p.X, Y: p.Y}
+		at, area = &Point{X: p.X, Y: p.Y}, a
 		resolved = fmt.Sprintf(" (%s %s → %d,%d)", view, strings.ToUpper(cell), p.X, p.Y)
+	}
+	how, ok := pointerButtons[action]
+	switch {
+	case action == "move" && at == nil:
+		return tools.Errorf("move needs cell or x and y")
+	case action != "move" && !ok:
+		return tools.Errorf("unknown action %q", action)
+	}
+	// The user's hand first: a spot they are hovering over has changed for
+	// them, and is better reported as that than as a screen that moved.
+	if err := t.yieldToUser(ctx, force); err != nil {
+		return tools.Errorf("%v", err)
+	}
+	if cell != "" && action != "move" {
+		if err := state.checkSpot(ctx, t.ctl, cell, area); err != nil {
+			return tools.Errorf("%v", err)
+		}
 	}
 
 	if action == "move" {
-		if at == nil {
-			return tools.Errorf("move needs cell or x and y")
-		}
 		if err := t.ctl.MoveMouse(ctx, at.X, at.Y); err != nil {
 			return tools.Errorf("%v", err)
 		}
+		t.moved(at)
 		t.vision.forCtx(ctx).notePointer(*at)
 		return tools.Textf("Moved the pointer to %d,%d%s.", at.X, at.Y, resolved)
 	}
 
-	button, count := "left", 1
-	switch action {
-	case "click":
-	case "double_click":
-		count = 2
-	case "right_click":
-		button = "right"
-	case "middle_click":
-		button = "middle"
-	case "scroll_up", "scroll_down":
-		button = action
-	default:
-		return tools.Errorf("unknown action %q", action)
-	}
 	before := watchable(ctx, t.ctl)
-	if err := t.ctl.Click(ctx, button, count, at); err != nil {
+	if err := t.ctl.Click(ctx, how.button, how.count, at); err != nil {
 		return tools.Errorf("%v", err)
 	}
+	t.moved(at)
 	if at != nil {
 		t.vision.forCtx(ctx).notePointer(*at)
 	}
@@ -496,6 +528,7 @@ func (t *typeTextTool) Parameters() map[string]any {
 	props := map[string]any{
 		"text":     map[string]any{"type": "string", "description": "Literal text to type; this types characters, it does not send shortcuts (use press_key for those)"},
 		"delay_ms": map[string]any{"type": "integer", "description": "Per-keystroke delay (default 12)"},
+		"force":    map[string]any{"type": "boolean", "description": forceArgDoc},
 	}
 	if t.access != nil {
 		props["element"] = map[string]any{"type": "string", "description": "A field to fill: " + elementArgDoc}
@@ -521,13 +554,22 @@ func (t *typeTextTool) Execute(ctx context.Context, args map[string]any) *tools.
 	if delay < 0 || delay > 1000 {
 		delay = 12
 	}
+	force := tools.BoolArg(args, "force", false)
+	if err := t.claim(ctx); err != nil {
+		return tools.Errorf("%v", err)
+	}
 	if ref := strings.TrimSpace(tools.StringArg(args, "element")); ref != "" {
 		// A field written directly takes newlines safely: no key is pressed.
-		return t.typeIntoElement(ctx, ref, text, delay)
+		return t.typeIntoElement(ctx, ref, text, delay, force)
 	}
 	if r, ok := controlRune(text); ok {
 		return tools.Errorf("text contains %s, which a keystroke sends as a key — Return submits the form it lands in and Tab moves to another field, so the rest of the text would go somewhere else. "+
 			"Type each line separately and press_key the key you mean between them.", runeName(r))
+	}
+	// Keystrokes go wherever the focus is, and a hand on the mouse is how
+	// the focus moves.
+	if err := t.yieldToUser(ctx, force); err != nil {
+		return tools.Errorf("%v", err)
 	}
 	if err := t.ctl.TypeText(ctx, text, delay); err != nil {
 		return tools.Errorf("%v", err)
@@ -540,7 +582,8 @@ type pressKeyTool struct{ *deps }
 func (t *pressKeyTool) Name() string { return "press_key" }
 func (t *pressKeyTool) Description() string {
 	return `Press a key or key combination in the focused window, e.g. "Return", "ctrl+s", "Escape", "ctrl+shift+t". Modifiers: ctrl, alt, shift, super/cmd. ` +
-		`Shortcuts that act on the session rather than the window — switching windows, locking the screen, closing the window in front, opening a terminal — are refused unless force is true.`
+		`Shortcuts that act on the session rather than the window — switching windows, locking the screen, closing the window in front, opening a terminal — are refused unless force is true, ` +
+		`and so is any key while the user is moving the mouse.`
 }
 func (t *pressKeyTool) Parameters() map[string]any {
 	return map[string]any{
@@ -548,7 +591,7 @@ func (t *pressKeyTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"keys":   map[string]any{"type": "string", "description": `Key or combination, e.g. "ctrl+shift+t"`},
 			"repeat": map[string]any{"type": "integer", "description": "How many times (default 1)"},
-			"force":  map[string]any{"type": "boolean", "description": "Send a refused session shortcut anyway; only when the user asked for exactly that key"},
+			"force":  map[string]any{"type": "boolean", "description": "Send anyway — a refused session shortcut, or a key while the user is moving the mouse; only when the user asked for exactly that"},
 		},
 		"required": []any{"keys"},
 	}
@@ -566,9 +609,16 @@ func (t *pressKeyTool) Execute(ctx context.Context, args map[string]any) *tools.
 	if repeat > 100 {
 		return tools.Errorf("repeat is capped at 100")
 	}
-	if combo, why := blockedCombo(keys); combo != "" && !tools.BoolArg(args, "force", false) {
+	force := tools.BoolArg(args, "force", false)
+	if combo, why := blockedCombo(keys); combo != "" && !force {
 		return tools.Errorf("refused %s: it %s, so every key after it would land somewhere else. Nothing was sent. "+
 			"To change windows use window_control action=focus; pass force=true only if the user asked for exactly this key.", combo, why)
+	}
+	if err := t.claim(ctx); err != nil {
+		return tools.Errorf("%v", err)
+	}
+	if err := t.yieldToUser(ctx, force); err != nil {
+		return tools.Errorf("%v", err)
 	}
 	if err := t.ctl.PressKey(ctx, keys, repeat); err != nil {
 		return tools.Errorf("%v", err)
@@ -623,6 +673,13 @@ func (t *clipboardTool) Execute(ctx context.Context, args map[string]any) *tools
 		if !ok {
 			return tools.Errorf("action=set needs text")
 		}
+		// Writing the clipboard is not input, but it is half of a paste:
+		// a conversation that sets it and then presses ctrl+v gets whatever
+		// another set in between, so it waits for the desktop like a key.
+		// Reading takes nothing from anyone.
+		if err := t.claim(ctx); err != nil {
+			return tools.Errorf("%v", err)
+		}
 		if err := t.ctl.ClipboardSet(ctx, text); err != nil {
 			return tools.Errorf("%v", err)
 		}
@@ -651,6 +708,11 @@ func (t *notifyTool) Parameters() map[string]any {
 	}
 }
 
+// Execute shows the notification without claiming the desktop. A notification
+// takes no focus and moves nothing under anyone's input on any desktop Factor
+// drives, and it is how a conversation that has been refused the screen —
+// a background job, a scheduled task — can still reach the user, so making it
+// wait for the screen would silence exactly the message that matters.
 func (t *notifyTool) Execute(ctx context.Context, args map[string]any) *tools.Result {
 	title := tools.StringArg(args, "title")
 	if title == "" {
@@ -697,6 +759,11 @@ func (t *openTool) Execute(ctx context.Context, args map[string]any) *tools.Resu
 			return tools.Errorf("%v", err)
 		}
 		target = resolved
+	}
+	// Opening something brings a window up and gives it the focus, so the
+	// next keystroke another conversation sends would land in it.
+	if err := t.claim(ctx); err != nil {
+		return tools.Errorf("%v", err)
 	}
 	if err := t.ctl.Open(ctx, target); err != nil {
 		return tools.Errorf("%v", err)

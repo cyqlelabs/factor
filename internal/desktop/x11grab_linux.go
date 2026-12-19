@@ -47,20 +47,11 @@ var platformGrab = func(ctx context.Context, r image.Rectangle) (*image.RGBA, er
 // machine; anything the pixel layout does not allow is an error, and the
 // caller falls back to the helper programs.
 func x11Grab(ctx context.Context, r image.Rectangle) (*image.RGBA, error) {
-	conn, err := xgb.NewConn()
+	conn, release, err := dialX(ctx)
 	if err != nil {
 		return nil, err
 	}
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			conn.Close() // unblocks a pending reply
-		case <-done:
-			conn.Close()
-		}
-	}()
+	defer release()
 
 	setup := xproto.Setup(conn)
 	screen := setup.DefaultScreen(conn)
@@ -81,6 +72,57 @@ func x11Grab(ctx context.Context, r image.Rectangle) (*image.RGBA, error) {
 		return nil, ctx.Err()
 	}
 	return img, err
+}
+
+// dialX connects to the display in DISPLAY for one request. The connection is
+// closed when ctx ends, which unblocks a pending reply, or when the returned
+// func is called.
+func dialX(ctx context.Context) (*xgb.Conn, func(), error) {
+	conn, err := xgb.NewConn()
+	if err != nil {
+		return nil, nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-done:
+		}
+		conn.Close()
+	}()
+	return conn, func() { close(done) }, nil
+}
+
+// platformPointer is what DefaultEnv reads the pointer with, over the same
+// kind of connection the screen is read on: a reply in about a millisecond,
+// where xdotool costs a process.
+var platformPointer = func(ctx context.Context) (Point, error) {
+	ScreenReady()
+	return x11Pointer(ctx)
+}
+
+// x11Pointer asks the X server where the pointer is on the root window, in
+// the coordinates xdotool moves it in.
+func x11Pointer(ctx context.Context) (Point, error) {
+	conn, release, err := dialX(ctx)
+	if err != nil {
+		return Point{}, err
+	}
+	defer release()
+	root := xproto.Setup(conn).DefaultScreen(conn).Root
+	reply, err := xproto.QueryPointer(conn, root).Reply()
+	if err != nil {
+		if ctx.Err() != nil {
+			return Point{}, ctx.Err()
+		}
+		return Point{}, err
+	}
+	if !reply.SameScreen {
+		// Its coordinates are on another screen's root, which is not where
+		// any action here would aim.
+		return Point{}, errors.New("the pointer is on another X screen")
+	}
+	return Point{X: int(reply.RootX), Y: int(reply.RootY)}, nil
 }
 
 // checkPixelLayout accepts the one layout every desktop X server serves: a

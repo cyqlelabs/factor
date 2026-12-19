@@ -5,6 +5,8 @@ package desktop
 import (
 	"bytes"
 	"image"
+	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -84,5 +86,25 @@ func TestLivePlainReadMatchesSharedMemory(t *testing.T) {
 	}
 	if _, err := x11Grab(t.Context(), image.Rect(1e5, 1e5, 1e5+10, 1e5+10)); err == nil || !strings.Contains(err.Error(), "off the") {
 		t.Errorf("a region off the screen: %v", err)
+	}
+}
+
+// The pointer read over the X protocol agrees with xdotool, which is what
+// moves it, everywhere on the screen.
+func TestLivePointerReadsWhereTheWarpLeftIt(t *testing.T) {
+	startLiveDesktop(t)
+	for _, p := range []Point{{123, 234}, {0, 0}, {liveScreenW - 1, liveScreenH - 1}} {
+		if out, err := exec.Command("xdotool", "mousemove", strconv.Itoa(p.X), strconv.Itoa(p.Y)).CombinedOutput(); err != nil {
+			t.Fatalf("xdotool mousemove: %v %s", err, out)
+		}
+		got, err := platformPointer(t.Context())
+		if err != nil || got != p {
+			t.Errorf("after a warp to %v the pointer reads %v (%v)", p, got, err)
+		}
+		// The controller reads it the same way, ahead of xdotool.
+		ctl := NewController(DefaultEnv()).(*linuxController)
+		if got, err := ctl.pointerAt(t.Context()); err != nil || got != p {
+			t.Errorf("the controller reads %v (%v), want %v", got, err, p)
+		}
 	}
 }

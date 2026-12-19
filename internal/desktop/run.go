@@ -153,6 +153,12 @@ func (t *runTool) Execute(ctx context.Context, args map[string]any) *tools.Resul
 	if goal == "" {
 		return tools.Errorf("desktop_run needs a goal")
 	}
+	// The run acts through the application rather than the pointer, so it
+	// does not wait for the user's hand; but every press and write still
+	// changes the window another conversation may be working in.
+	if err := t.claim(ctx); err != nil {
+		return tools.Errorf("%v", err)
+	}
 	r := &desktopRun{tool: t, goal: goal, budget: runDefaultSteps, allowSubmit: tools.BoolArg(args, "allow_submit", false)}
 	if n := tools.IntArg(args, "max_steps", runDefaultSteps); n > 0 {
 		r.budget = min(n, runMaxSteps)
@@ -366,7 +372,7 @@ func (r *desktopRun) request(o *observation, op string) *decision.Request {
 func targetQuestion(op string) string { return strings.ToLower(op) + "_target" }
 
 type stop struct {
-	how  string // done | blocked | stalled | unsure | budget | paused | unavailable | missing_value | error | nothing
+	how  string // done | blocked | stalled | unsure | budget | paused | busy | unavailable | missing_value | error | nothing
 	note string
 }
 
@@ -391,6 +397,12 @@ func (r *desktopRun) execute(ctx context.Context) *tools.Result {
 			continue
 		case len(r.history) >= r.budget:
 			end = stop{how: "budget", note: fmt.Sprintf("%d actions taken without reaching the goal", r.budget)}
+			continue
+		}
+		// Renewed every step, since a run can outlast the lease: thirty
+		// steps of decisions and field text are minutes, not seconds.
+		if err := r.tool.claim(ctx); err != nil {
+			end = stop{how: "busy", note: err.Error()}
 			continue
 		}
 		resp, err := r.tool.decider.Decide(ctx, decision.KindOperation, r.request(o, ""))
@@ -613,6 +625,8 @@ func (r *desktopRun) summary(ctx context.Context, o *observation, end stop) *too
 		b.WriteString("desktop_run stopped: " + end.note + ". Ask, or fill it with type_text element= and call again.\n")
 	case "nothing":
 		b.WriteString("desktop_run did nothing: " + end.note + ". Use screen_view and the grid.\n")
+	case "busy":
+		b.WriteString("desktop_run stopped: " + end.note + "\n")
 	default:
 		b.WriteString("desktop_run stopped: " + end.note + " — run screen_view to see what the last action did before going on.\n")
 	}

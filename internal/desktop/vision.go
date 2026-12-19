@@ -503,6 +503,7 @@ func (t *screenViewTool) Parameters() map[string]any {
 }
 
 func (t *screenViewTool) Execute(ctx context.Context, args map[string]any) *tools.Result {
+	t.looking(ctx)
 	trees := t.readTree(ctx, tools.StringArg(args, "window"))
 	raw, source, err := captureFrame(ctx, t.ctl)
 	if err != nil {
@@ -638,6 +639,7 @@ func (t *screenZoomTool) Parameters() map[string]any {
 }
 
 func (t *screenZoomTool) Execute(ctx context.Context, args map[string]any) *tools.Result {
+	t.looking(ctx)
 	state := t.vision.forCtx(ctx)
 	raw, viewScale, grid, ok := state.snapshot()
 	if !ok {

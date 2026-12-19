@@ -24,6 +24,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/cyqlelabs/factor/internal/config"
 )
 
 // Runner executes one helper program with optional stdin and returns its
@@ -53,6 +55,17 @@ type Env struct {
 	// which is the only way to see a Wayland session from outside its
 	// compositor. Nil in the zero Env; DefaultEnv sets it on Linux.
 	Portal func(ctx context.Context) (*image.RGBA, error)
+	// Pointer reads where the X11 pointer is in-process, which is how the
+	// tools notice the user's hand on the mouse before acting. Nil, as in
+	// the zero Env, leaves it to xdotool where that is installed; DefaultEnv
+	// sets it on Linux.
+	Pointer func(ctx context.Context) (Point, error)
+	// InputLock is the file whose lock keeps every other Factor process off
+	// the screen while a conversation in this one is driving it. Empty, as
+	// in the zero Env, keeps the lease within this process, so a scripted
+	// machine in a test never contends with a Factor running on the box;
+	// DefaultEnv points it at ~/.factor/desktop.lock.
+	InputLock string
 }
 
 // defaultRunnerTimeout bounds one helper invocation; desktop helpers are
@@ -72,6 +85,8 @@ func DefaultEnv() Env {
 		Accessibility: true,
 		Grab:          platformGrab,
 		Portal:        platformPortal,
+		Pointer:       platformPointer,
+		InputLock:     filepath.Join(config.Home(), "desktop.lock"),
 	}
 }
 
