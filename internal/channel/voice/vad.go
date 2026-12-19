@@ -49,6 +49,21 @@ const (
 	// has to last before absorb takes its level as the room's floor
 	// outright; shorter sounds move the floor in proportion.
 	noiseLearnSeconds = 10.0
+
+	// A steady sound well under the voice that opened a segment is the room,
+	// not the speaker: a fan that came on, a television in the next room,
+	// rain. It clears the threshold the floor set before it started, so
+	// without this it never counts as silence and every utterance runs on to
+	// the thirty-second cap — half a minute between the user's last word and
+	// the agent hearing it. noiseQuietRatio is how far under the segment's
+	// loudest speech a frame must sit to be a candidate (10 dB), and
+	// noiseBandRatio how little a run of them may vary (6 dB): speech
+	// swings far wider than that from one syllable to the next, so a run
+	// that holds inside the band for noiseSteadyMs is a noise and counts as
+	// silence.
+	noiseQuietRatio = 0.316
+	noiseBandRatio  = 1.995
+	noiseSteadyMs   = 750
 )
 
 // segmenter turns a stream of PCM frames into utterances.
@@ -66,6 +81,14 @@ type segmenter struct {
 	speechFrames int     // frames of actual speech in the open segment
 	buf          []byte
 	preroll      [][]byte
+
+	// The open segment's loudest speech frame, and the run of steady sound
+	// well under it that is the room rather than the speaker. See
+	// noiseQuietRatio.
+	peak                 float64
+	steady               int
+	steadyMin, steadyMax float64
+	steadySum            float64
 }
 
 func newSegmenter(ratio, bargeRatio float64, silenceMs int) *segmenter {
@@ -115,6 +138,7 @@ func (s *segmenter) push(frame []byte, playing bool, bar float64) (started bool,
 		}
 		s.inSpeech, s.silence, s.speechFrames = true, 0, s.run
 		s.opened = s.runLevel / float64(s.run)
+		s.peak, s.steady = s.opened, 0
 		s.run, s.runLevel = 0, 0
 		s.buf = s.buf[:0]
 		for _, kept := range s.preroll {
@@ -131,10 +155,52 @@ func (s *segmenter) push(frame []byte, playing bool, bar float64) (started bool,
 	} else {
 		s.silence++
 	}
-	if s.silence*frameMs >= s.silenceMs || len(s.buf) >= maxUtteranceSeconds*captureRate*2 {
+	quiet := s.silence
+	if noise := s.noteSteady(level, speech); noise > quiet {
+		quiet = noise
+	}
+	if quiet*frameMs >= s.silenceMs {
+		if quiet > s.silence {
+			// The room got louder while the user spoke. Its new level is
+			// the floor now, or the next segment opens on it at once.
+			s.floor = math.Max(s.floor, s.steadySum/float64(s.steady))
+		}
+		return false, true, s.take()
+	}
+	if len(s.buf) >= maxUtteranceSeconds*captureRate*2 {
 		return false, true, s.take()
 	}
 	return false, false, nil
+}
+
+// noteSteady follows the run of steady sound well under the segment's
+// loudest speech, and returns how many frames of it count as silence: none
+// until it has held for noiseSteadyMs, all of it once it has.
+func (s *segmenter) noteSteady(level float64, speech bool) int {
+	if speech && level > s.peak {
+		s.peak = level
+	}
+	if level > s.peak*noiseQuietRatio {
+		s.steady = 0
+		return 0
+	}
+	switch {
+	case s.steady == 0:
+		s.steady, s.steadyMin, s.steadyMax, s.steadySum = 1, level, level, level
+	case math.Max(s.steadyMax, level) > noiseBandRatio*math.Min(s.steadyMin, level):
+		// Out of the band: whatever this is, it is not one steady sound, and
+		// the run starts again from here.
+		s.steady, s.steadyMin, s.steadyMax, s.steadySum = 1, level, level, level
+	default:
+		s.steady++
+		s.steadyMin = math.Min(s.steadyMin, level)
+		s.steadyMax = math.Max(s.steadyMax, level)
+		s.steadySum += level
+	}
+	if s.steady*frameMs < noiseSteadyMs {
+		return 0
+	}
+	return s.steady
 }
 
 // absorb learns the floor from a segment the transcriber found no one in.

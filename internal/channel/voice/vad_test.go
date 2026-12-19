@@ -248,3 +248,77 @@ func TestSegmenterLearnsTheFloorFromASoundNobodySpokeIn(t *testing.T) {
 		t.Errorf("half a second of a door moved the floor to %v", seg.floor)
 	}
 }
+
+// speechLike alternates loud and soft frames the way syllables do: far wider
+// than the noise band from one frame to the next.
+func speechLike(n int) [][]byte {
+	frames := make([][]byte, n)
+	for i := range frames {
+		if i%3 == 2 {
+			frames[i] = toneFrame(1200)
+		} else {
+			frames[i] = toneFrame(8000)
+		}
+	}
+	return frames
+}
+
+// endsAfter feeds frames and reports after how many the segment closed, or -1.
+func endsAfter(seg *segmenter, frames [][]byte) int {
+	for i, frame := range frames {
+		if _, ended, _ := seg.push(frame, false, 0); ended {
+			return i + 1
+		}
+	}
+	return -1
+}
+
+// A fan that comes on while the user is talking clears the threshold the old
+// floor set, so it never read as silence and every utterance ran to the
+// thirty-second cap. A steady sound well under the voice counts as silence.
+func TestSegmenterClosesOnASteadyNoiseUnderTheVoice(t *testing.T) {
+	seg := newSegmenter(defaultVADRatio, defaultBargeRatio, defaultSilenceMs)
+	feed(seg, repeat(silenceFrame(), 20), false)
+	feed(seg, speechLike(40), false)
+	if !seg.inSpeech {
+		t.Fatal("speech did not open a segment")
+	}
+	fan := toneFrame(1500) // ~15 dB under the voice, and far over the old floor
+	n := endsAfter(seg, repeat(fan, maxUtteranceSeconds*1000/frameMs))
+	if n < 0 {
+		t.Fatal("the segment never closed")
+	}
+	// It is still patient: the noise is silence, not an end of its own.
+	if ms := n * frameMs; ms < defaultSilenceMs || ms > defaultSilenceMs+2*frameMs {
+		t.Errorf("closed after %d ms of noise, want silence_ms", ms)
+	}
+	// The room is louder now, and the next segment must not open on it.
+	if seg.floor < rms(fan)*0.99 {
+		t.Errorf("floor %.0f was not raised to the noise at %.0f", seg.floor, rms(fan))
+	}
+	if started, _ := feed(seg, repeat(fan, 50), false); started != 0 {
+		t.Error("the noise opened a new segment")
+	}
+}
+
+func TestSegmenterDoesNotMistakeSpeechForNoise(t *testing.T) {
+	seg := newSegmenter(defaultVADRatio, defaultBargeRatio, defaultSilenceMs)
+	feed(seg, repeat(silenceFrame(), 20), false)
+	feed(seg, speechLike(10), false)
+	// Ten seconds of syllables: soft ones sit well under the loud, but they
+	// never hold steady.
+	if n := endsAfter(seg, speechLike(10*1000/frameMs)); n >= 0 {
+		t.Errorf("speech was cut after %d ms", n*frameMs)
+	}
+}
+
+func TestSegmenterNoiseLouderThanTheVoiceIsNotTheRoom(t *testing.T) {
+	seg := newSegmenter(defaultVADRatio, defaultBargeRatio, defaultSilenceMs)
+	feed(seg, repeat(silenceFrame(), 20), false)
+	feed(seg, repeat(toneFrame(3000), 10), false)
+	// Something as loud as the speaker is not well under them, however
+	// steady: it runs to silence or the cap as before.
+	if n := endsAfter(seg, repeat(toneFrame(2000), 5*1000/frameMs)); n >= 0 {
+		t.Errorf("closed after %d ms on a sound within 10 dB of the voice", n*frameMs)
+	}
+}
