@@ -162,10 +162,14 @@ type scriptedProvider struct {
 	name  string
 	calls int
 	fn    func(call int) (*Response, error)
+	onReq func(*Request)
 }
 
-func (s *scriptedProvider) Chat(_ context.Context, _ *Request) (*Response, error) {
+func (s *scriptedProvider) Chat(_ context.Context, req *Request) (*Response, error) {
 	s.calls++
+	if s.onReq != nil {
+		s.onReq(req)
+	}
 	return s.fn(s.calls)
 }
 func (s *scriptedProvider) Model() string { return s.name }

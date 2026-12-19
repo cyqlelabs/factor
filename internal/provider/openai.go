@@ -28,7 +28,25 @@ type OpenAI struct {
 	// reasoning off, so every later housekeeping call is sent the smallest
 	// effort instead of the off switch and the 400 is paid once per process.
 	reasoningMandatory atomic.Bool
+
+	// noStream turns streaming off (provider.stream: false), for a server
+	// that cannot do it and does not say so in a way the fallbacks catch.
+	noStream bool
+	// streamOptionsRefused is set once the endpoint has rejected
+	// stream_options, which is how usage is asked for in a stream: a few
+	// older OpenAI-compatible servers refuse fields they do not know rather
+	// than ignoring them. Later calls stream without it and are priced by
+	// whatever usage the server volunteers.
+	streamOptionsRefused atomic.Bool
+	// stall is how long a stream that has started may go quiet.
+	stall time.Duration
 }
+
+// SetStreaming turns streaming on or off for this provider.
+func (p *OpenAI) SetStreaming(on bool) { p.noStream = !on }
+
+// Warm opens the connection the next call will ride. See warm.
+func (p *OpenAI) Warm(ctx context.Context) { warm(ctx, p.client, p.apiBase) }
 
 // WithReasoning attaches reasoning parameters in the dialect the given
 // provider type understands. It returns the receiver for chaining.
@@ -38,11 +56,16 @@ func (p *OpenAI) WithReasoning(r *Reasoning, providerType string) *OpenAI {
 }
 
 func NewOpenAI(apiBase, apiKey, model string) *OpenAI {
+	stall := stallAfter
+	if loopbackBase(apiBase) {
+		stall = stallAfterLocal
+	}
 	return &OpenAI{
 		apiBase: apiBase,
 		apiKey:  apiKey,
 		model:   model,
-		client:  &http.Client{Timeout: 10 * time.Minute},
+		client:  newHTTPClient(),
+		stall:   stall,
 	}
 }
 
@@ -89,13 +112,21 @@ type oaFunction struct {
 }
 
 type oaRequest struct {
-	Model           string         `json:"model"`
-	Messages        []oaMessage    `json:"messages"`
-	MaxTokens       int            `json:"max_tokens,omitempty"`
-	Temperature     *float64       `json:"temperature,omitempty"`
-	Tools           []oaTool       `json:"tools,omitempty"`
-	Reasoning       map[string]any `json:"reasoning,omitempty"`
-	ReasoningEffort string         `json:"reasoning_effort,omitempty"`
+	Model           string           `json:"model"`
+	Messages        []oaMessage      `json:"messages"`
+	MaxTokens       int              `json:"max_tokens,omitempty"`
+	Temperature     *float64         `json:"temperature,omitempty"`
+	Tools           []oaTool         `json:"tools,omitempty"`
+	Reasoning       map[string]any   `json:"reasoning,omitempty"`
+	ReasoningEffort string           `json:"reasoning_effort,omitempty"`
+	Stream          bool             `json:"stream,omitempty"`
+	StreamOptions   *oaStreamOptions `json:"stream_options,omitempty"`
+}
+
+// oaStreamOptions asks for the usage counters a stream otherwise leaves out.
+// Without them a streamed call would be priced at nothing.
+type oaStreamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
 }
 
 type oaTool struct {
@@ -123,20 +154,24 @@ type oaResponse struct {
 		Message      oaRespMessage `json:"message"`
 		FinishReason string        `json:"finish_reason"`
 	} `json:"choices"`
-	Usage struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
-		// Caching on these dialects is implicit — the endpoint decides, and
-		// PromptTokens already includes what it served from cache. There is
-		// no write counter because there is no write premium to report.
-		PromptTokensDetails struct {
-			CachedTokens int `json:"cached_tokens"`
-		} `json:"prompt_tokens_details"`
-	} `json:"usage"`
+	Usage oaUsage `json:"usage"`
 	// OpenRouter commits to 200 as soon as an upstream accepts the request, so
 	// an upstream that fails after that — a rate limit, an overload, every
 	// fallback provider down — is reported here, in a successful response.
 	Error json.RawMessage `json:"error"`
+}
+
+// oaUsage is the token count a reply reports, read whole or at the end of a
+// stream.
+type oaUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	// Caching on these dialects is implicit — the endpoint decides, and
+	// PromptTokens already includes what it served from cache. There is
+	// no write counter because there is no write premium to report.
+	PromptTokensDetails struct {
+		CachedTokens int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
 }
 
 // errorCode reads the status an endpoint put in its error object. OpenRouter
@@ -295,41 +330,74 @@ func (p *OpenAI) Chat(ctx context.Context, req *Request) (*Response, error) {
 		body.Tools = append(body.Tools, ot)
 	}
 
-	resp, err := p.send(ctx, body)
+	resp, err := p.send(ctx, body, req)
 	if err != nil && disabled && reasoningRefused(err) {
 		// The endpoint has said it cannot stop thinking, so it is asked to
 		// think as little as it can instead, and remembered as such.
 		p.reasoningMandatory.Store(true)
-		return p.send(ctx, withMandatoryReasoning(body, req.MaxTokens))
+		return p.send(ctx, withMandatoryReasoning(body, req.MaxTokens), req)
 	}
 	return resp, err
 }
 
-func (p *OpenAI) send(ctx context.Context, body oaRequest) (*Response, error) {
+// streamOptionsRefusal reports a 400 that names stream_options: the server
+// does not know the field and would rather fail the request than skip it.
+func streamOptionsRefusal(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Status == 400 &&
+		strings.Contains(strings.ToLower(apiErr.Body), "stream_options")
+}
+
+func (p *OpenAI) send(ctx context.Context, body oaRequest, req *Request) (*Response, error) {
+	if !p.noStream {
+		body.Stream = true
+		if !p.streamOptionsRefused.Load() {
+			body.StreamOptions = &oaStreamOptions{IncludeUsage: true}
+		}
+	}
+	resp, err := p.post(ctx, body, req)
+	if err != nil && body.StreamOptions != nil && streamOptionsRefusal(err) {
+		p.streamOptionsRefused.Store(true)
+		body.StreamOptions = nil
+		return p.post(ctx, body, req)
+	}
+	return resp, err
+}
+
+func (p *OpenAI) post(ctx context.Context, body oaRequest, req *Request) (*Response, error) {
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.apiBase+"/chat/completions", bytes.NewReader(raw))
+	reqCtx, watch := watchStall(ctx, p.stall)
+	defer watch.stop()
+	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, p.apiBase+"/chat/completions", bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	if body.Stream {
+		httpReq.Header.Set("Accept", "text/event-stream")
+	}
 	Identify(httpReq.Header)
 	if p.apiKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 	}
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
-		return nil, ClassifyTransport(p.Name(), err)
+		return nil, streamError(p.Name(), reqCtx, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return nil, ClassifyResponse(p.Name(), resp.StatusCode, resp.Header, string(data))
+	}
+	if isEventStream(resp.Header.Get("Content-Type")) {
+		return p.readStream(reqCtx, resp.Body, req, watch)
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 	if err != nil {
-		return nil, ClassifyTransport(p.Name(), err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, ClassifyStatus(p.Name(), resp.StatusCode, string(data))
+		return nil, streamError(p.Name(), reqCtx, err)
 	}
 
 	var parsed oaResponse
@@ -342,19 +410,26 @@ func (p *OpenAI) send(ctx context.Context, body oaRequest) (*Response, error) {
 	if len(parsed.Choices) == 0 {
 		return nil, &APIError{Provider: p.Name(), Reason: ReasonFormat, Body: string(data), Err: fmt.Errorf("no choices in response")}
 	}
-
 	choice := parsed.Choices[0]
+	out := p.response(choice.Message, choice.FinishReason, parsed.Usage)
+	// A server that ignored the stream flag still owes the caller its text.
+	req.emit(out.Content)
+	return out, nil
+}
+
+// response builds the neutral reply from one choice, read whole or streamed.
+func (p *OpenAI) response(msg oaRespMessage, finishReason string, usage oaUsage) *Response {
 	out := &Response{
-		Content:      answerOf(choice.Message, choice.FinishReason),
-		FinishReason: choice.FinishReason,
+		Content:      answerOf(msg, finishReason),
+		FinishReason: finishReason,
 		Usage: Usage{
-			PromptTokens:     parsed.Usage.PromptTokens,
-			CompletionTokens: parsed.Usage.CompletionTokens,
-			CacheReadTokens:  parsed.Usage.PromptTokensDetails.CachedTokens,
+			PromptTokens:     usage.PromptTokens,
+			CompletionTokens: usage.CompletionTokens,
+			CacheReadTokens:  usage.PromptTokensDetails.CachedTokens,
 		},
 		Model: p.model,
 	}
-	for _, tc := range choice.Message.ToolCalls {
+	for _, tc := range msg.ToolCalls {
 		args := map[string]any{}
 		malformed := false
 		if tc.Function.Arguments != "" {
@@ -369,5 +444,114 @@ func (p *OpenAI) send(ctx context.Context, body oaRequest) (*Response, error) {
 		}
 		out.ToolCalls = append(out.ToolCalls, ToolCall{ID: tc.ID, Name: tc.Function.Name, Args: args, Malformed: malformed})
 	}
-	return out, nil
+	return out
+}
+
+// oaChunk is one event of a streamed completion.
+type oaChunk struct {
+	Choices []struct {
+		Delta struct {
+			Content string `json:"content"`
+			// Reasoning arrives under either name depending on who serves
+			// the model; neither is passed on, but both are kept for the
+			// same reason the whole-reply path reads it — see answerOf.
+			Reasoning        string `json:"reasoning"`
+			ReasoningContent string `json:"reasoning_content"`
+			ToolCalls        []struct {
+				Index    int    `json:"index"`
+				ID       string `json:"id"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"delta"`
+		FinishReason string `json:"finish_reason"`
+	} `json:"choices"`
+	Usage *oaUsage        `json:"usage"`
+	Error json.RawMessage `json:"error"`
+}
+
+// readStream assembles a streamed completion, passing its text on as it
+// comes. Tool calls arrive in pieces keyed by index — the id and name first,
+// the arguments in fragments after — and are put back together here.
+func (p *OpenAI) readStream(ctx context.Context, body io.Reader, req *Request, watch *stallWatch) (*Response, error) {
+	var (
+		content, reasoning strings.Builder
+		finish             string
+		usage              oaUsage
+		calls              []oaToolCall
+		slot               = map[int]int{}
+		filter             thinkFilter
+		failure            error
+	)
+	err := readSSE(body, func(_, data string) error {
+		if data == "[DONE]" {
+			return errStopStream
+		}
+		var chunk oaChunk
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			// One unreadable event is skipped rather than failing a reply
+			// that is otherwise arriving: some servers interleave events of
+			// their own that are not completion chunks.
+			return nil
+		}
+		if hasError(chunk.Error) {
+			// OpenRouter reports an upstream that failed after the stream
+			// began here, mid-reply; it is the same failure the whole-reply
+			// path reads out of a 200, and is classified the same way.
+			failure = ClassifyStatus(p.Name(), errorCode(chunk.Error), data)
+			return errStopStream
+		}
+		if chunk.Usage != nil {
+			usage = *chunk.Usage
+		}
+		for _, c := range chunk.Choices {
+			d := c.Delta
+			if d.Content != "" || d.Reasoning != "" || d.ReasoningContent != "" || len(d.ToolCalls) > 0 {
+				watch.touch()
+			}
+			if d.Content != "" {
+				content.WriteString(d.Content)
+				req.emit(filter.feed(d.Content))
+			}
+			reasoning.WriteString(d.Reasoning)
+			reasoning.WriteString(d.ReasoningContent)
+			for _, tc := range d.ToolCalls {
+				i, ok := slot[tc.Index]
+				if !ok {
+					i = len(calls)
+					slot[tc.Index] = i
+					calls = append(calls, oaToolCall{Type: "function"})
+				}
+				if tc.ID != "" {
+					calls[i].ID = tc.ID
+				}
+				if tc.Function.Name != "" {
+					calls[i].Function.Name += tc.Function.Name
+				}
+				calls[i].Function.Arguments += tc.Function.Arguments
+			}
+			if c.FinishReason != "" {
+				finish = c.FinishReason
+			}
+		}
+		return nil
+	})
+	if failure != nil {
+		return nil, failure
+	}
+	if err != nil && !errors.Is(err, errStopStream) {
+		return nil, streamError(p.Name(), ctx, err)
+	}
+	if err == nil && finish == "" {
+		// The body ended without [DONE] and without any choice saying it
+		// was finished: the connection was cut, not the reply.
+		return nil, &APIError{Provider: p.Name(), Reason: ReasonNetwork, Err: errTruncated}
+	}
+	if finish == "error" {
+		return nil, &APIError{Provider: p.Name(), Reason: ReasonUnknown, Err: errors.New("the model reported an error mid-reply")}
+	}
+	msg := oaRespMessage{Content: content.String(), Reasoning: reasoning.String(), ToolCalls: calls}
+	return p.response(msg, finish, usage), nil
 }

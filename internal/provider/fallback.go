@@ -20,6 +20,10 @@ type Chain struct {
 	mu       sync.Mutex
 	cooldown map[string]time.Time
 	fails    map[string]int
+	// retryAt is when a server said a candidate may be asked again — the
+	// part of a cooldown that is a fact rather than the chain's own guess,
+	// and so the one a retry has to wait out instead of overriding.
+	retryAt map[string]time.Time
 
 	now   func() time.Time
 	sleep func(ctx context.Context, d time.Duration) error
@@ -47,6 +51,7 @@ func NewChain(providers []Provider, maxRetries int, backoff time.Duration) *Chai
 		backoff:    backoff,
 		cooldown:   map[string]time.Time{},
 		fails:      map[string]int{},
+		retryAt:    map[string]time.Time{},
 		now:        time.Now,
 		sleep:      sleepCtx,
 	}
@@ -63,6 +68,27 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// Warm opens the connection the next call will most likely ride: the first
+// candidate that is not cooling down, which is the one tryAll will ask
+// first. It is cheap and best-effort, and the caller decides when a call is
+// coming — the voice channel does, the moment somebody starts to speak.
+func (c *Chain) Warm(ctx context.Context) {
+	c.mu.Lock()
+	now := c.now()
+	var target Provider
+	for _, p := range c.providers {
+		if until, cooling := c.cooldown[p.Name()]; cooling && now.Before(until) {
+			continue
+		}
+		target = p
+		break
+	}
+	c.mu.Unlock()
+	if w, ok := target.(Warmer); ok {
+		w.Warm(ctx)
+	}
+}
+
 // Primary returns the first candidate (used for auxiliary calls like summarization).
 func (c *Chain) Primary() Provider {
 	if len(c.providers) == 0 {
@@ -74,6 +100,12 @@ func (c *Chain) Primary() Provider {
 const (
 	hardFailCooldown = 10 * time.Minute
 	maxSoftCooldown  = 5 * time.Minute
+	// maxServerWait is the longest a retry waits for a server that asked
+	// for time. A turn somebody is waiting on can afford a few seconds of
+	// rate limit, which is what most of them are; past this, every
+	// candidate is refusing for longer than the user will sit through, and
+	// saying so now beats saying so after the wait.
+	maxServerWait = 20 * time.Second
 )
 
 func (c *Chain) softCooldown(name string) time.Duration {
@@ -91,17 +123,29 @@ func (c *Chain) Chat(ctx context.Context, req *Request) (*Response, error) {
 		return nil, errors.New("no providers configured")
 	}
 	var lastErr error
+	calls := 0
 	for attempt := 0; attempt <= c.maxRetries; attempt++ {
 		if attempt > 0 {
-			if err := c.sleep(ctx, c.backoff*time.Duration(attempt)); err != nil {
+			wait := c.backoff * time.Duration(attempt)
+			// Every candidate refusing until a time it named is a wait the
+			// chain cannot shorten: asking sooner spends the attempt on an
+			// announced refusal, and some limits count it against the
+			// caller. One that asked for longer than anybody waits on a turn
+			// ends the retries here.
+			if server := c.serverWait(); server > maxServerWait {
+				break
+			} else if server > wait {
+				wait = server
+			}
+			if err := c.sleep(ctx, wait); err != nil {
 				return nil, err
 			}
 		}
-		resp, err, aborted := c.tryAll(ctx, req, attempt == c.maxRetries)
+		resp, err, aborted := c.tryAll(ctx, req, attempt == c.maxRetries, &calls)
 		if errors.Is(err, errAllCoolingDown) && !aborted {
 			// Every candidate was skipped; sleeping without trying anything
 			// is pure waste, so retry immediately ignoring cooldowns.
-			resp, err, aborted = c.tryAll(ctx, req, true)
+			resp, err, aborted = c.tryAll(ctx, req, true, &calls)
 		}
 		if err == nil {
 			return resp, nil
@@ -114,9 +158,30 @@ func (c *Chain) Chat(ctx context.Context, req *Request) (*Response, error) {
 	return nil, lastErr
 }
 
+// serverWait is how long until some candidate's server will take a request
+// again: zero when any candidate is free of a server-stated wait.
+func (c *Chain) serverWait() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	shortest := time.Duration(-1)
+	for _, p := range c.providers {
+		left := c.retryAt[p.Name()].Sub(now)
+		if left <= 0 {
+			return 0
+		}
+		if shortest < 0 || left < shortest {
+			shortest = left
+		}
+	}
+	return max(shortest, 0)
+}
+
 // tryAll walks every candidate once. On the final attempt, cooldowns are
-// ignored so the chain can never deadlock itself.
-func (c *Chain) tryAll(ctx context.Context, req *Request, ignoreCooldown bool) (resp *Response, lastErr error, aborted bool) {
+// ignored so the chain can never deadlock itself. calls counts the provider
+// calls this Chat has made, so a streamed reply can tell a fresh start from
+// the one it was already reading.
+func (c *Chain) tryAll(ctx context.Context, req *Request, ignoreCooldown bool, calls *int) (resp *Response, lastErr error, aborted bool) {
 	for _, p := range c.providers {
 		if ctx.Err() != nil {
 			return nil, ctx.Err(), true
@@ -129,11 +194,13 @@ func (c *Chain) tryAll(ctx context.Context, req *Request, ignoreCooldown bool) (
 			continue
 		}
 
-		resp, err := p.Chat(ctx, req)
+		resp, err := p.Chat(ctx, req.attempt(*calls))
+		*calls++
 		if err == nil {
 			c.mu.Lock()
 			delete(c.cooldown, name)
 			delete(c.fails, name)
+			delete(c.retryAt, name)
 			c.mu.Unlock()
 			return resp, nil, false
 		}
@@ -148,13 +215,22 @@ func (c *Chain) tryAll(ctx context.Context, req *Request, ignoreCooldown bool) (
 				return nil, err, true // caller must compact; retrying is futile
 			}
 			c.mu.Lock()
+			now := c.now()
 			if apiErr.Retriable() {
-				c.cooldown[name] = c.now().Add(c.softCooldown(name))
+				c.cooldown[name] = now.Add(max(c.softCooldown(name), apiErr.RetryAfter))
 			} else {
-				c.cooldown[name] = c.now().Add(hardFailCooldown)
+				c.cooldown[name] = now.Add(hardFailCooldown)
+			}
+			if apiErr.RetryAfter > 0 {
+				c.retryAt[name] = now.Add(apiErr.RetryAfter)
 			}
 			c.mu.Unlock()
-			slog.Warn("provider failed, trying next candidate", "provider", name, "reason", apiErr.Reason)
+			if apiErr.RetryAfter > 0 {
+				slog.Warn("provider failed, trying next candidate", "provider", name, "reason", apiErr.Reason,
+					"retry_after", apiErr.RetryAfter.Round(time.Millisecond))
+			} else {
+				slog.Warn("provider failed, trying next candidate", "provider", name, "reason", apiErr.Reason)
+			}
 			if c.onFailover != nil {
 				c.onFailover(ctx, name, string(apiErr.Reason))
 			}

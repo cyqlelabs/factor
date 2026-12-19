@@ -401,3 +401,13 @@ func TestTheMemoryCeilingFollowsTheMachine(t *testing.T) {
 		t.Errorf("bounds = [%d, %d]", MinMemoryMaxRSSMB, MaxMemoryMaxRSSMB)
 	}
 }
+
+func TestProviderStreamsUnlessSwitchedOff(t *testing.T) {
+	off := false
+	if !(ProviderConfig{}).Streams() {
+		t.Error("streaming is the default")
+	}
+	if (ProviderConfig{Stream: &off}).Streams() {
+		t.Error("stream: false must switch it off")
+	}
+}

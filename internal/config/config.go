@@ -125,6 +125,12 @@ type ProviderConfig struct {
 	Fallbacks        []Candidate `json:"fallbacks,omitempty"`
 	MaxRetries       int         `json:"max_retries"`
 	RetryBackoffSecs int         `json:"retry_backoff_secs"`
+	// Stream reads replies as the model writes them (nil means on). That is
+	// what lets a spoken answer start on its first sentence and a reply that
+	// stops arriving mid-stream be abandoned for the next candidate; false is
+	// for a server that mishandles streaming in a way the adapters cannot
+	// detect, and costs both.
+	Stream *bool `json:"stream,omitempty"`
 	// Utility is the chain for the calls the user never sees: the compaction
 	// summary and the skill-induction verdict. Both are work the top of a
 	// model range is not for — one summarizes text the model has already
@@ -659,6 +665,9 @@ func (d DecisionConfig) On() bool { return d.Mode == "active" || d.Mode == "shad
 func (d DecisionConfig) Active() bool { return d.Mode == "active" }
 
 func enabled(b *bool) bool { return b == nil || *b }
+
+// Streams reports whether replies are read as they are written.
+func (p ProviderConfig) Streams() bool { return enabled(p.Stream) }
 
 // BrowserOn, DesktopOn, VerifyOn, RecoverOn and InduceOn are the
 // per-scenario switches read against the mode: a scenario is on when

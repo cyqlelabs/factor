@@ -66,6 +66,9 @@ func buildChain(cands []config.Candidate, retries int, cfg config.ProviderConfig
 			}
 			return nil, err
 		}
+		if s, ok := p.(interface{ SetStreaming(bool) }); ok {
+			s.SetStreaming(cfg.Streams())
+		}
 		providers = append(providers, p)
 	}
 	backoff := time.Duration(cfg.RetryBackoffSecs) * time.Second
