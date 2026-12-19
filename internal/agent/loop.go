@@ -802,7 +802,8 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 		// claim the check may send back for rework cannot already have been
 		// said out loud.
 		var live *liveCall
-		if speech != nil && !(l.verifies() && toolCalls > 0 && !verified) {
+		checked := l.verifies() && toolCalls > 0 && !verified
+		if speech != nil && !checked {
 			live = newLiveCall(speech, fill.spoke)
 			req.Stream = live.delta
 		}
