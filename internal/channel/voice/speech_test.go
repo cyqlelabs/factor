@@ -41,8 +41,10 @@ type fakeSpeechAPI struct {
 	// spoken is how much of the last one was not silence.
 	embedded []int
 	spoken   float64
-	status   int
-	hold     chan struct{} // when non-nil, every handler waits here first
+	// transcribed is how many bytes each transcription request uploaded.
+	transcribed []int
+	status      int
+	hold        chan struct{} // when non-nil, every handler waits here first
 }
 
 // stall makes every request wait until release, like a speech server still
@@ -89,8 +91,10 @@ func newFakeSpeechAPI(t *testing.T) *fakeSpeechAPI {
 			for key, values := range r.MultipartForm.Value {
 				form[key] = values[0]
 			}
-			if _, header, err := r.FormFile("file"); err == nil {
+			if file, header, err := r.FormFile("file"); err == nil {
 				form["file"] = header.Filename
+				audio, _ := io.ReadAll(file)
+				f.transcribed = append(f.transcribed, len(audio))
 			}
 			f.forms = append(f.forms, form)
 		case strings.HasSuffix(r.URL.Path, "/audio/voices"):
