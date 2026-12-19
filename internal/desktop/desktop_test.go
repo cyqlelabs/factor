@@ -34,6 +34,9 @@ type fakeMachine struct {
 	grab func(ctx context.Context, r image.Rectangle) (*image.RGBA, error)
 	// portal stands in for the desktop's screenshot portal; nil has none.
 	portal func(ctx context.Context) (*image.RGBA, error)
+	// pointer stands in for the in-process pointer read; nil leaves it to
+	// a scripted xdotool, as on a machine without one.
+	pointer func(ctx context.Context) (Point, error)
 	// procs stands in for /proc: pid → command line. Nil leaves Glob and
 	// ReadFile unset, as on a machine whose processes cannot be read.
 	procs map[string][]string
@@ -101,11 +104,12 @@ func (m *fakeMachine) Env() Env {
 
 func (m *fakeMachine) baseEnv() Env {
 	return Env{
-		GOOS:   m.goos,
-		Grab:   m.grab,
-		Portal: m.portal,
-		Has:    func(bin string) bool { return m.installed[bin] },
-		Getenv: func(k string) string { return m.env[k] },
+		GOOS:    m.goos,
+		Grab:    m.grab,
+		Portal:  m.portal,
+		Pointer: m.pointer,
+		Has:     func(bin string) bool { return m.installed[bin] },
+		Getenv:  func(k string) string { return m.env[k] },
 		Run: func(_ context.Context, stdin string, argv ...string) (string, error) {
 			m.mu.Lock()
 			defer m.mu.Unlock()

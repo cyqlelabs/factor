@@ -250,7 +250,9 @@ func liveA11yTools(t *testing.T) map[string]tools.Tool {
 	t.Helper()
 	ws := t.TempDir()
 	byName := map[string]tools.Tool{}
-	for _, tool := range NewTools(DefaultEnv(), tools.NewPathGuard(ws, true, false, nil), filepath.Join(ws, "screenshots")) {
+	env := DefaultEnv()
+	env.InputLock = filepath.Join(ws, "desktop.lock") // not the real one: see liveTools
+	for _, tool := range NewTools(env, tools.NewPathGuard(ws, true, false, nil), filepath.Join(ws, "screenshots")) {
 		byName[tool.Name()] = tool
 	}
 	return byName

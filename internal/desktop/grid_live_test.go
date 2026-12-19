@@ -235,6 +235,9 @@ func liveTools(t *testing.T) map[string]tools.Tool {
 	// this private screen. The accessibility tests bring their own bus.
 	env := DefaultEnv()
 	env.Accessibility = false
+	// A lock of the test's own: the real one would keep a Factor running on
+	// this machine off its screen, or this test off the private one.
+	env.InputLock = filepath.Join(ws, "desktop.lock")
 	for _, tool := range NewTools(env, tools.NewPathGuard(ws, true, false, nil),
 		filepath.Join(ws, "screenshots")) {
 		byName[tool.Name()] = tool
@@ -757,6 +760,52 @@ func TestLiveClickAfterHoveringIsNotRefused(t *testing.T) {
 	coverTarget(t)
 	if res := run(t, byName["mouse"], map[string]any{"action": "click", "cell": cell}); res.IsError {
 		t.Fatalf("a click on the spot under this pointer was refused: %s", res.ForLLM)
+	}
+	if got := pointerAt(t); !got.In(bigTarget()) {
+		t.Errorf("the click landed at %v, outside %v", got, bigTarget())
+	}
+}
+
+// TestLiveYieldsToAHandOnTheMouse moves the real pointer the way a hand does —
+// a little, often, from outside Factor — and clicks: the click must be
+// withheld while the pointer is moving, and go ahead and land once it stops.
+func TestLiveYieldsToAHandOnTheMouse(t *testing.T) {
+	startLiveDesktop(t)
+	byName := liveTools(t)
+	// Factor puts the pointer somewhere first, so it knows where it left it.
+	if res := run(t, byName["mouse"], map[string]any{"action": "move", "x": 10, "y": 10}); res.IsError {
+		t.Fatal(res.ForLLM)
+	}
+
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_ = exec.Command("xdotool", "mousemove", strconv.Itoa(40+(i%150)*3), "40").Run()
+			time.Sleep(15 * time.Millisecond)
+		}
+	}()
+	waitFor(t, "the hand to take the pointer", func() bool { return pointerAt(t) != image.Pt(10, 10) })
+	center := centerOf(bigTarget())
+	res := run(t, byName["mouse"], map[string]any{"action": "click", "x": center.X, "y": center.Y})
+	close(stop)
+	<-done
+	if !res.IsError || !strings.Contains(res.ForLLM, "using the mouse right now") {
+		t.Fatalf("a click while the pointer was moving: %s", res.ForLLM)
+	}
+	if got := pointerAt(t); got.In(bigTarget()) {
+		t.Errorf("the withheld click still moved the pointer onto the target: %v", got)
+	}
+
+	// The hand has let go: the click goes ahead where it was aimed.
+	res = run(t, byName["mouse"], map[string]any{"action": "click", "x": center.X, "y": center.Y})
+	if res.IsError {
+		t.Fatalf("a click after the hand let go: %s", res.ForLLM)
 	}
 	if got := pointerAt(t); !got.In(bigTarget()) {
 		t.Errorf("the click landed at %v, outside %v", got, bigTarget())

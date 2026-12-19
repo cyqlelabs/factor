@@ -501,6 +501,8 @@ func TestVisionIsPerSession(t *testing.T) {
 	if !m.ranWith("xdotool mousemove 336 336") {
 		t.Errorf("session B clicked on session A's zoom: %v", m.calls)
 	}
+	// B's click took the desktop; a minute of quiet from it hands it back.
+	freeDesktop(byName)
 	// A qualified cell resolves on its own frame's grid even with a zoom up:
 	// f1 is A's full view, f3 its zoom.
 	m.calls = nil
