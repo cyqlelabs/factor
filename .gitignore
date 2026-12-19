@@ -7,3 +7,6 @@ coverage.out
 coverage.html
 /factor-tiny
 /cmd/factor/rsrc_windows_amd64.syso
+# The offline release key, by the name signrelease keygen gives it. Whoever
+# holds it can ship a binary every build pinning it installs.
+factor-release*.key

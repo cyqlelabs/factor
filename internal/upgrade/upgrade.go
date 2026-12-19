@@ -5,7 +5,9 @@
 // GOOS/GOARCH, plus a SHA256SUMS covering them all — so an upgrade is a
 // download, a checksum, and a rename, with no package manager involved. Those
 // names are fixed, which is what lets every URL here be built rather than
-// looked up in GitHub's rate-limited API.
+// looked up in GitHub's rate-limited API. A build that pins a release key
+// (keys.go) also requires SHA256SUMS.sig, a signature over that list made
+// offline, before it trusts a line of it.
 package upgrade
 
 import (
@@ -13,6 +15,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -92,6 +95,10 @@ type Release struct {
 	URL     string // where to download it
 	Sum     string // the SHA256 the release publishes for Asset
 	Notes   string // the release page
+	// Signer is the id of the pinned key whose signature over the release's
+	// SHA256SUMS held. Empty in a build that pins no key, where nothing was
+	// asked of the release beyond its checksum.
+	Signer string
 }
 
 // AssetName is what the release workflow calls this machine's binary.
@@ -122,7 +129,17 @@ func Latest(ctx context.Context) (Release, error) {
 		URL:     releasesURL + "/download/" + tag + "/" + AssetName(),
 		Notes:   releasesURL + "/tag/" + tag,
 	}
-	if rel.Sum, err = publishedSum(ctx, releasesURL, tag, "SHA256SUMS", rel.Asset); err != nil {
+	sums, err := fetchSums(ctx, releasesURL, tag, sumsName)
+	if err != nil {
+		return Release{}, err
+	}
+	// The signature is checked before the list is read for a digest. A
+	// refusal here also keeps the watcher from announcing the release at
+	// all: a version this build will not install is not news to the user.
+	if rel.Signer, err = verifySums(ctx, releasesURL, tag, sums); err != nil {
+		return Release{}, err
+	}
+	if rel.Sum, err = sumFor(sums, tag, rel.Asset); err != nil {
 		return Release{}, err
 	}
 	saveReleaseCache(releaseCache{Checked: time.Now(), Release: rel})
@@ -199,15 +216,38 @@ func latestTag(ctx context.Context, project, releases string) (string, error) {
 // answers "is there a build for this machine" also answers "what must it hash
 // to", and a name missing from it is never downloaded at all.
 func publishedSum(ctx context.Context, releases, tag, sums, asset string) (string, error) {
+	data, err := fetchSums(ctx, releases, tag, sums)
+	if err != nil {
+		return "", err
+	}
+	return sumFor(data, tag, asset)
+}
+
+// maxSums bounds a checksum index. Factor's is a few hundred bytes; a
+// megabyte is room for any project's and still something to hold in memory.
+const maxSums = 1 << 20
+
+// fetchSums downloads a release's checksum index. A body past the bound is
+// refused rather than cut to it: a truncated list reads as a release that
+// publishes fewer files, and as a list that no longer matches its signature.
+func fetchSums(ctx context.Context, releases, tag, sums string) ([]byte, error) {
 	resp, err := fetch(ctx, releases+"/download/"+tag+"/"+sums)
 	if err != nil {
-		return "", fmt.Errorf("fetching the %s of release %s: %w", sums, tag, err)
+		return nil, fmt.Errorf("fetching the %s of release %s: %w", sums, tag, err)
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSums+1))
 	if err != nil {
-		return "", fmt.Errorf("reading the %s of release %s: %w", sums, tag, err)
+		return nil, fmt.Errorf("reading the %s of release %s: %w", sums, tag, err)
 	}
+	if len(data) > maxSums {
+		return nil, fmt.Errorf("the %s of release %s is larger than %d bytes, more than any checksum list needs", sums, tag, maxSums)
+	}
+	return data, nil
+}
+
+// sumFor reads the digest of asset out of a checksum index.
+func sumFor(data []byte, tag, asset string) (string, error) {
 	for _, line := range strings.Split(string(data), "\n") {
 		// "<sha>  <name>", with a leading * on the name in binary mode.
 		if f := strings.Fields(line); len(f) == 2 && strings.TrimPrefix(f[1], "*") == asset {
@@ -245,8 +285,8 @@ func releaseCachePath() string { return filepath.Join(config.Home(), "release-ch
 // loadReleaseCache reports a usable cache: one holding a release resolved for
 // the binary this machine runs. Anything else — no file, a rewritten home, a
 // cache carried to another architecture, a clock that moved backwards, one
-// written before a release carried its checksum — is no cache, and the check
-// asks GitHub.
+// written before a release carried its checksum or its signer — is no cache,
+// and the check asks GitHub.
 func loadReleaseCache() (releaseCache, bool) {
 	raw, err := os.ReadFile(releaseCachePath())
 	if err != nil {
@@ -257,6 +297,11 @@ func loadReleaseCache() (releaseCache, bool) {
 		return releaseCache{}, false
 	}
 	if c.Release.Version == "" || c.Release.Sum == "" || c.Release.Asset != AssetName() || c.Checked.After(time.Now()) {
+		return releaseCache{}, false
+	}
+	// A cache written before this build pinned a key, or under a key it no
+	// longer pins, names a release nobody checked the way this build would.
+	if vouched(c.Release) != nil {
 		return releaseCache{}, false
 	}
 	return c, true
@@ -354,6 +399,12 @@ func Apply(ctx context.Context, rel Release, progress Progress) (string, error) 
 	// checksum is one this code did not resolve.
 	if rel.Sum == "" {
 		return "", fmt.Errorf("release %s carries no published checksum", rel.Version)
+	}
+	if err := vouched(rel); err != nil {
+		return "", err
+	}
+	if rel.Signer != "" {
+		progress("factor %s is signed with Factor's release key %s", rel.Version, rel.Signer)
 	}
 
 	// Staged beside the binary: the swap is a rename, and a rename only
@@ -459,10 +510,21 @@ func fetch(ctx context.Context, url string) (*http.Response, error) {
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, fmt.Errorf("%s", describeStatus(resp))
+		return nil, &statusError{code: resp.StatusCode, text: describeStatus(resp)}
 	}
 	return resp, nil
 }
+
+// statusError is a response that was not the file asked for. It reads as
+// describeStatus says, and keeps the code so a caller can tell an asset the
+// release does not have from a refusal to serve it — the difference between
+// an unsigned release and a rate limit.
+type statusError struct {
+	code int
+	text string
+}
+
+func (e *statusError) Error() string { return e.text }
 
 // progressReader reports every 10% so a slow link still shows movement
 // without flooding the terminal.
@@ -500,6 +562,15 @@ func Watch(ctx context.Context, every time.Duration, current string, notify func
 		rel, err := latestNoOlderThan(callCtx, fresh)
 		cancel()
 		if err != nil {
+			// A refused signature is the one failure worth more than a debug
+			// line: it is either a release the maintainer has not signed yet
+			// or one somebody else published, and the log is the only place
+			// the watcher can say which version it would not announce.
+			var refused *SignatureError
+			if errors.As(err, &refused) {
+				slog.Warn("refused a release not signed by Factor's release key", "version", refused.Tag, "error", refused.Err)
+				return
+			}
 			slogDebug("release check failed", err)
 			return
 		}

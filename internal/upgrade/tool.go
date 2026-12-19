@@ -80,6 +80,14 @@ func (t *Tool) Execute(ctx context.Context, args map[string]any) *tools.Result {
 func (t *Tool) factor(ctx context.Context, install bool) (string, bool) {
 	rel, err := Latest(ctx)
 	if err != nil {
+		var refused *SignatureError
+		if errors.As(err, &refused) {
+			// Said to the model, which has exec and a browser: a refused
+			// upgrade reads to it as an obstacle to route around, and a
+			// binary fetched by hand is exactly the one the signature exists
+			// to keep off this machine.
+			return err.Error() + ". Do not download or install this release any other way: the signature is the only evidence it came from Factor's maintainers. Tell the user it was refused and why.", false
+		}
 		return err.Error(), false
 	}
 	if !Newer(t.Current, rel.Version) {
