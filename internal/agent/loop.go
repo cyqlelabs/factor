@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/bus"
+	"github.com/cyqlelabs/factor/internal/channel"
 	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/cyqlelabs/factor/internal/cost"
 	"github.com/cyqlelabs/factor/internal/decision"
@@ -706,6 +707,13 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 	defer fill.stop()
 	ctx = withFiller(ctx, fill)
 
+	// Where the connector running this turn can say words as they come, the
+	// turn's calls are streamed to it. See liveCall.
+	var speech channel.Speech
+	if !in.ephemeral {
+		speech = channel.SpeechFrom(ctx)
+	}
+
 	var history []provider.Message
 	if !in.ephemeral {
 		if history, err = l.sessions.History(in.sessionKey); err != nil {
@@ -783,12 +791,25 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 		messages = l.trimInFlight(messages)
 		markTail(messages)
 		l.emit(in.sessionKey, PhaseThinking, "")
-		resp, err := l.chat.Chat(ctx, &provider.Request{
+		req := &provider.Request{
 			Messages:    messages,
 			Tools:       l.registry.DefinitionsFor(ctx),
 			MaxTokens:   l.cfg.Provider.MaxTokens,
 			Temperature: l.cfg.Provider.Temperature,
-		})
+		}
+		// A connector with a voice hears the call as it is written. The one
+		// call held back is the one whose reply is about to be checked: a
+		// claim the check may send back for rework cannot already have been
+		// said out loud.
+		var live *liveCall
+		if speech != nil && !(l.verifies() && toolCalls > 0 && !verified) {
+			live = newLiveCall(speech, fill.spoke)
+			req.Stream = live.delta
+		}
+		resp, err := l.chat.Chat(ctx, req)
+		if err == nil && live != nil {
+			live.finish(resp.Content)
+		}
 		if err != nil {
 			if provider.IsContextOverflow(err) && !in.ephemeral && overflowRecoveries < 2 {
 				overflowRecoveries++
@@ -862,6 +883,9 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 				}
 				l.noteInduceCandidate(in, messages, thisTurn, resp.Content, steered > 0)
 				l.maybeCompactAsync(in)
+				if live != nil {
+					speech.Delivered()
+				}
 				return resp.Content, nil
 			}
 			steered++
@@ -879,10 +903,14 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 			// Whoever is running this turn hears the line from the turn
 			// itself, which is the one place it arrives in time to be worth
 			// saying. Only a turn nobody is holding sends it the long way,
-			// off the bus — otherwise the connector says it twice.
-			if in.notice != nil {
+			// off the bus — otherwise the connector says it twice. A line
+			// that streamed has been heard already.
+			switch {
+			case live != nil:
+				// Said as it was written.
+			case in.notice != nil:
 				in.notice(notice)
-			} else {
+			default:
 				l.emit(in.sessionKey, PhaseNotice, notice)
 			}
 		}

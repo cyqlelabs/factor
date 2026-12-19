@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/cyqlelabs/factor/internal/bus"
+	"github.com/cyqlelabs/factor/internal/channel"
 )
 
 // unauthorizedServer answers every request with a 401: a server that is
@@ -728,5 +729,67 @@ func TestSSEStreamRefusesNotesAfterTheAnswer(t *testing.T) {
 
 	if strings.Contains(rec.Body.String(), "still looking that up") {
 		t.Errorf("a note was written after the stream closed:\n%s", rec.Body.String())
+	}
+}
+
+// A streamed answer goes down the wire as it is written, and is not sent a
+// second time when the turn returns it.
+func TestBridgeStreamsTheAnswerAsItIsWritten(t *testing.T) {
+	heard := make(chan struct{})
+	tb := newTestBridge(t, func(ctx context.Context, _, _, _, _ string, _ func(string)) (string, error) {
+		speech := channel.SpeechFrom(ctx)
+		if speech == nil {
+			return "", fmt.Errorf("a streamed request must hand the turn a Speech")
+		}
+		speech.Say("Let me check.")
+		speech.Pause()
+		speech.Say("It is ")
+		select {
+		case <-heard:
+		case <-time.After(10 * time.Second):
+			return "", fmt.Errorf("the first words never reached the caller during the turn")
+		}
+		speech.Say("on Thursday.")
+		speech.Pause()
+		speech.Delivered()
+		return "It is on Thursday.", nil
+	})
+	tb.startCall(t, "CA11", "CA11", "+15550001111")
+
+	resp := tb.post(t, "/v1/chat/completions", chatBody("when is my meeting", true),
+		map[string]string{"X-Factor-Call-Id": sessionIDPrefix + "CA11"})
+	var text strings.Builder
+	scanner := bufio.NewScanner(resp.Body)
+	for scanner.Scan() {
+		payload, found := strings.CutPrefix(strings.TrimSpace(scanner.Text()), "data: ")
+		if !found || payload == "[DONE]" {
+			continue
+		}
+		var chunk chatResponse
+		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+			t.Fatalf("chunk %q is not JSON: %v", payload, err)
+		}
+		text.WriteString(chunk.Choices[0].Delta.Content)
+		if strings.Contains(text.String(), "It is") {
+			select {
+			case <-heard:
+			default:
+				close(heard)
+			}
+		}
+	}
+	if got := text.String(); got != "Let me check. It is on Thursday." {
+		t.Errorf("the caller heard %q", got)
+	}
+}
+
+func TestSSEStreamIgnoresSpeechAfterTheAnswer(t *testing.T) {
+	rec := httptest.NewRecorder()
+	stream := &sseStream{w: rec, id: "chatcmpl-x", created: 1}
+	stream.Say("")
+	stream.finish("the answer")
+	stream.Say("late words")
+	if strings.Contains(rec.Body.String(), "late words") {
+		t.Errorf("speech was written after the stream closed:\n%s", rec.Body.String())
 	}
 }

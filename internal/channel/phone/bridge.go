@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/bus"
+	"github.com/cyqlelabs/factor/internal/channel"
 )
 
 // The bridge is the agent's half of the voice link: an OpenAI-compatible
@@ -251,16 +252,21 @@ func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 	// moment it says it, as an ordinary content delta — the caller hears
 	// "let me look that up" while the looking up happens.
 	notice := func(string) {}
+	ctx := r.Context()
 	var stream *sseStream
 	if req.Stream {
 		stream = &sseStream{w: w, id: completionID(callID), created: time.Now().Unix()}
 		notice = stream.say
+		// And the answer itself goes down the wire as the model writes it,
+		// so the shell starts speaking its first sentence while the rest is
+		// still being written.
+		ctx = channel.WithSpeech(ctx, stream)
 	}
 
 	// A call is one line and one caller as far as Factor can tell: who
 	// else is in the room at the other end is not something the carrier
 	// reports, so the audience stays private rather than guessed at.
-	reply, err := run(r.Context(), content, "phone:"+caller, "", "", notice)
+	reply, err := run(ctx, content, "phone:"+caller, "", "", notice)
 	if r.Context().Err() != nil {
 		// Barge-in or hang-up: the shell already abandoned this request.
 		return
@@ -388,11 +394,12 @@ func lastUserMessage(messages []chatMessage) string {
 	return ""
 }
 
-// sseStream emits one turn as a spec-shaped chat-completion stream. Factor's
-// provider layer is not streaming, so the answer still arrives as a single
-// delta — the framing is what the voice shell needs, not the token cadence.
-// What streaming buys here is time: a note the agent makes mid-turn is a
-// delta of its own, sent while the turn is still running.
+// sseStream emits one turn as a spec-shaped chat-completion stream. The
+// answer goes out as the model writes it (sseStream is the turn's
+// channel.Speech), and a note the agent makes mid-turn is a delta of its own,
+// sent while the turn is still running — both are time the caller would
+// otherwise spend listening to a silent line. A reply that could not stream
+// still arrives as a single delta at the end.
 //
 // The header is written on the first delta rather than up front, so a turn
 // that never says anything until it answers puts exactly the same bytes on
@@ -411,6 +418,46 @@ type sseStream struct {
 	open   bool
 	sealed bool
 	notes  int
+	// gap says a stretch of streamed speech has ended, so the next one
+	// starts on a space rather than running into its last word.
+	gap bool
+	// delivered says the answer has already gone out as it was written.
+	delivered bool
+}
+
+var _ channel.Speech = (*sseStream)(nil)
+
+// Say implements channel.Speech: a fragment of the answer, as written.
+func (s *sseStream) Say(text string) {
+	if text == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sealed {
+		return
+	}
+	if s.gap && strings.TrimLeft(text, " \t\r\n") == text {
+		text = " " + text
+	}
+	s.gap = false
+	s.beginLocked()
+	s.notes++
+	s.chunkLocked(chatMessage{Content: text}, nil)
+}
+
+// Pause implements channel.Speech.
+func (s *sseStream) Pause() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gap = s.notes > 0
+}
+
+// Delivered implements channel.Speech.
+func (s *sseStream) Delivered() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.delivered = true
 }
 
 // beginLocked opens the stream. Every caller already holds mu.
@@ -483,7 +530,7 @@ func (s *sseStream) finish(reply string) {
 	defer s.mu.Unlock()
 	s.sealed = true
 	s.beginLocked()
-	if reply != "" {
+	if reply != "" && !s.delivered {
 		s.chunkLocked(chatMessage{Content: reply}, nil)
 	}
 	s.chunkLocked(chatMessage{}, finish("stop"))
