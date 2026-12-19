@@ -25,7 +25,7 @@ export CGO_ENABLED=0
 
 COVER_MIN := 90
 
-.PHONY: build build-all build-tiny install test test-race cover vet fmt lint check hooks diagrams og site clean version version-next win-setup test-windows test-windows-race
+.PHONY: build build-all build-tiny install test test-race cover vet fmt lint check hooks diagrams og site clean version version-next win-setup test-windows test-windows-race sign-release
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/factor
@@ -139,6 +139,30 @@ version:
 # too, so one landed since the last tag moves the version at least a patch.
 version-next:
 	@if git log "$$($(SVU) current)..HEAD" --format=%s | grep -qE '^perf(\([^)]*\))?!?:'; then $(SVU) next --always; else $(SVU) next; fi
+
+# Sign a release with the offline release key: fetch its SHA256SUMS, sign it,
+# check the signature against the keys this checkout pins in
+# internal/upgrade/keys.go — so a signature no build would accept is never
+# uploaded — attach it as SHA256SUMS.sig, and publish the release if the
+# workflow left it a draft to wait for this (RELEASE_SIGNING=offline). The key
+# stays on this machine and the workflow never sees it, which is the point.
+# KEY may name two files while rotating keys:
+#   make sign-release TAG=v1.2.3 KEY=~/keys/factor-release.key
+#   make sign-release TAG=v1.2.3 KEY="old.key new.key"
+# The files are kept under .cache/sign-release/<tag> to be looked at, and
+# signing is deterministic, so running it again uploads the same signature.
+RELEASE_REPO ?= cyqlelabs/factor
+SIGNRELEASE  := go run ./internal/upgrade/cmd/signrelease
+SIGN_DIR      = .cache/sign-release/$(TAG)
+
+sign-release:
+	@[ -n "$(TAG)" ] && [ -n "$(KEY)" ] || { echo "usage: make sign-release TAG=vX.Y.Z KEY=path/to/factor-release.key" >&2; exit 2; }
+	mkdir -p "$(SIGN_DIR)"
+	gh release download "$(TAG)" --repo "$(RELEASE_REPO)" --pattern SHA256SUMS --dir "$(SIGN_DIR)" --clobber
+	$(SIGNRELEASE) sign $(foreach k,$(KEY),-key $(k)) -tag "$(TAG)" "$(SIGN_DIR)/SHA256SUMS"
+	$(SIGNRELEASE) verify -tag "$(TAG)" "$(SIGN_DIR)/SHA256SUMS"
+	gh release upload "$(TAG)" --repo "$(RELEASE_REPO)" --clobber "$(SIGN_DIR)/SHA256SUMS.sig"
+	gh release edit "$(TAG)" --repo "$(RELEASE_REPO)" --draft=false
 
 clean:
 	rm -rf dist $(BINARY) $(BINARY)-tiny $(WINRES_SYSO)

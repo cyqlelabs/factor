@@ -147,3 +147,25 @@ jobs:
           tag_name: ${{ inputs.version || github.ref_name }}
           files: dist/*
           generate_release_notes: true
+          # A build that pins a release key (internal/upgrade/keys.go)
+          # refuses a release without SHA256SUMS.sig, and the signature is
+          # made offline, by a key this workflow never holds — so it cannot
+          # be here yet. Left as a draft, the release is not what
+          # /releases/latest points at until `make sign-release` signs and
+          # publishes it: no pinned build is offered a version it would
+          # refuse, and the site's download links keep serving the last
+          # signed one. RELEASE_SIGNING=offline (a repository variable) turns
+          # this on, in the same change that pins the first key.
+          draft: ${{ vars.RELEASE_SIGNING == 'offline' }}
+      # The one thing a release still needs after this job, said where the
+      # maintainer reads the run. It fails nothing: the workflow cannot sign,
+      # so failing here would only mark every release red for something
+      # nobody could have fixed in it.
+      - name: ask for the offline signature
+        if: vars.RELEASE_SIGNING == 'offline'
+        env:
+          TAG: ${{ inputs.version || github.ref_name }}
+        run: |
+          msg="$TAG is a draft until it is signed: make sign-release TAG=$TAG KEY=<the release key>"
+          echo "::notice title=Release waiting for its signature::$msg"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"

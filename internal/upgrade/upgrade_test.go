@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -70,6 +71,10 @@ type release struct {
 	binary []byte
 	assets []string // binaries to publish; nil means just this machine's
 	sums   string   // SHA256SUMS body; empty means one generated for assets
+	sig    string   // SHA256SUMS.sig body; empty answers 404, as an unsigned release does
+
+	// Counted when set, so a test can say what was never asked for.
+	sigAsked, binAsked *atomic.Int32
 }
 
 // start publishes the release the way GitHub's own pages do — /latest
@@ -101,7 +106,20 @@ func (r release) start(t *testing.T) (string, *http.ServeMux) {
 	mux.HandleFunc("/releases/download/"+r.tag+"/SHA256SUMS", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, sums)
 	})
+	mux.HandleFunc("/releases/download/"+r.tag+"/"+sigName, func(w http.ResponseWriter, req *http.Request) {
+		if r.sigAsked != nil {
+			r.sigAsked.Add(1)
+		}
+		if r.sig == "" {
+			http.NotFound(w, req)
+			return
+		}
+		fmt.Fprint(w, r.sig)
+	})
 	mux.HandleFunc("/releases/download/"+r.tag+"/", func(w http.ResponseWriter, _ *http.Request) {
+		if r.binAsked != nil {
+			r.binAsked.Add(1)
+		}
 		// GitHub serves assets with a length, which is what the progress
 		// reporting now reads instead of a size out of the release index.
 		w.Header().Set("Content-Length", strconv.Itoa(len(r.binary)))
