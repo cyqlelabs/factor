@@ -135,6 +135,8 @@ type Voice struct {
 	micLevel  atomic.Uint64 // float64 bits
 	micFloor  atomic.Uint64 // float64 bits
 	micSilent atomic.Bool
+	// lastTurn is the newest spoken turn's clock, for /health. See turnClock.
+	lastTurn atomic.Pointer[turnLatency]
 
 	// speakMu keeps one voice in the room: a note from a turn still working,
 	// the answer that follows it, and a proactive message all reach for the
@@ -858,7 +860,7 @@ func (v *Voice) handleUtterance(ctx context.Context, utterance capturedUtterance
 			v.player.stop()
 			v.cancelTurn()
 			st := v.room.assess(time.Now())
-			v.spawn(func() { v.turn(ctx, dec.text, who, st) })
+			v.spawn(func() { v.turn(ctx, dec.text, who, st, utterance.closed) })
 		})
 	case dec.accept:
 		v.noteUtterance(text)
@@ -866,7 +868,7 @@ func (v *Voice) handleUtterance(ctx context.Context, utterance capturedUtterance
 		// and a turn still thinking answers a question nobody is waiting on.
 		v.player.stop()
 		v.cancelTurn()
-		v.spawn(func() { v.turn(ctx, dec.text, who, st) })
+		v.spawn(func() { v.turn(ctx, dec.text, who, st, utterance.closed) })
 	case dec.acknowledge:
 		v.player.stop()
 		v.spawn(func() { v.speak(ctx, ackLine(v.cfg.Language)) })
@@ -968,9 +970,12 @@ func (v *Voice) followUp() time.Duration {
 // ends this turn and the same utterance is asked again under the shared
 // session, which is the only version of "only shared memory is recalled" that
 // is true when it is said.
-func (v *Voice) turn(parent context.Context, text string, who speakerIdentity, st roomState) {
+//
+// asked is when the utterance closed, which every latency the turn logs is
+// measured from; zero means now.
+func (v *Voice) turn(parent context.Context, text string, who speakerIdentity, st roomState, asked time.Time) {
 	for {
-		rescope := v.runTurn(parent, text, who, st)
+		rescope := v.runTurn(parent, text, who, st, asked)
 		if !rescope || parent.Err() != nil {
 			return
 		}
@@ -984,9 +989,13 @@ func (v *Voice) turn(parent context.Context, text string, who speakerIdentity, s
 // runTurn runs one utterance to a spoken answer, and reports whether the room
 // filled up while it ran — in which case nothing was said and the caller asks
 // again under the shared scope.
-func (v *Voice) runTurn(parent context.Context, text string, who speakerIdentity, st roomState) (rescope bool) {
+func (v *Voice) runTurn(parent context.Context, text string, who speakerIdentity, st roomState, asked time.Time) (rescope bool) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
+	clock := newTurnClock(asked)
+	ctx = withClock(ctx, clock)
+	outcome := outcomeCut
+	defer func() { v.noteAnswered(clock, outcome) }()
 	v.mu.Lock()
 	v.turnID++
 	id := v.turnID
@@ -1029,6 +1038,7 @@ func (v *Voice) runTurn(parent context.Context, text string, who speakerIdentity
 	// And what the model writes is spoken while it writes it. See liveSpeech.
 	live := v.newLiveSpeech(ctx, held)
 	reply, err := v.runner(channel.WithSpeech(ctx, live), text, sessionFor(who, st.Shared), who.attributed(), st.audience(), notice)
+	clock.replied = time.Now()
 	// The turn has its answer; anything the channel adds now arrives after
 	// the user has stopped waiting.
 	held.stop()
@@ -1049,14 +1059,24 @@ func (v *Voice) runTurn(parent context.Context, text string, who speakerIdentity
 		// short by the room filling up, which the caller reads off the flag.
 		return
 	}
-	if err != nil {
+	switch {
+	case err != nil:
 		slog.Error("voice turn failed", "error", err)
 		reply = spokenFailure(v.cfg.Language)
-	}
-	if delivered || strings.TrimSpace(reply) == "" {
+		outcome = outcomeFailed
+	case delivered:
+		outcome = outcomeStreamed
 		return
+	case strings.TrimSpace(reply) == "":
+		outcome = outcomeSilent
+		return
+	default:
+		outcome = outcomeSpoken
 	}
 	v.speak(ctx, reply)
+	if ctx.Err() != nil {
+		outcome = outcomeCut
+	}
 	return
 }
 
@@ -1211,6 +1231,7 @@ func (v *Voice) playStream(ctx context.Context, client *speechClient, next func(
 		}
 		scalePCM(r.pcm, v.cfg.OutputVolume)
 		v.echo.record(r.chunk)
+		soundStarted(ctx)
 		done := v.player.play(ctx, r.pcm)
 		select {
 		case <-ctx.Done():
@@ -1347,6 +1368,9 @@ func (v *Voice) controlHandler() http.Handler {
 			// empty room from one nothing is watching.
 			"room":         v.roomLabel(),
 			"room_present": v.roomPresent(),
+			// How long the newest spoken turn took to be heard, and to end,
+			// from the close of the utterance that asked it. See turnClock.
+			"last_turn": v.lastLatency(),
 		})
 	})
 	mux.HandleFunc("POST /ptt", func(w http.ResponseWriter, _ *http.Request) {

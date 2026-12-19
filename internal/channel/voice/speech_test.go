@@ -64,7 +64,7 @@ func (f *fakeSpeechAPI) release() {
 	f.mu.Unlock()
 }
 
-func newFakeSpeechAPI(t *testing.T) *fakeSpeechAPI {
+func newFakeSpeechAPI(t testing.TB) *fakeSpeechAPI {
 	t.Helper()
 	f := &fakeSpeechAPI{text: "hello there", pcm: []byte("pcm-audio"),
 		model: "fake-embedding-model", status: http.StatusOK}
@@ -385,7 +385,7 @@ func TestResolveAudioTierKeepsAReachableLocalServer(t *testing.T) {
 }
 
 // portOf digs the TCP port out of an httptest URL.
-func portOf(t *testing.T, url string) int {
+func portOf(t testing.TB, url string) int {
 	t.Helper()
 	var port int
 	if _, err := fmt.Sscanf(url[strings.LastIndex(url, ":"):], ":%d", &port); err != nil {

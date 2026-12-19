@@ -177,3 +177,23 @@ func TestReadyCut(t *testing.T) {
 		t.Errorf("a run past the synthesis cap with no clause is cut at its last space: %d", got)
 	}
 }
+
+// A stream whose writer never paused after its last sentence still has that
+// sentence said: the stream was the answer, and the turn is not asked to
+// repeat it.
+func TestVoiceSaysTheTailOfAStreamNobodyPausedAfter(t *testing.T) {
+	h := newVoiceHarness(t, nil)
+	h.streamingRunner(func(s channel.Speech) (string, error) {
+		s.Say("Done.")
+		s.Delivered()
+		return "Done.", nil
+	})
+	h.start()
+	h.say()
+	h.turn(10 * time.Second)
+	waitUntil(t, func() bool { return h.spoke("Done.") })
+	h.waitQuiet()
+	if n := strings.Count(strings.Join(h.synthesized(), "|"), "Done."); n != 1 {
+		t.Errorf("the answer was said %d times, want once", n)
+	}
+}
