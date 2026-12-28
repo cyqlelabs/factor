@@ -118,7 +118,7 @@ window.FACTOR_DICT = {
   "foot.source": "Código-fonte",
   "foot.releases": "Versões",
   "foot.phone": "Configurar telefone",
-  "foot.legal": "MIT © CyqleLabs · sem cookies nem análise de uso",
+  "foot.legal": "sem cookies nem análise de uso",
   "reach.t.p": "Rode <code>factor</code> para um chat em que você pode editar sua mensagem enquanto ele trabalha, ou <code>factor -m</code> para uma pergunta só.",
   "hands.after": "As mesmas mãos controlam <b>um navegador de verdade</b>: Chromium via DevTools quando há tela, ou Camofox, uma versão do Firefox com impressão digital simulada, para sites que bloqueiam navegadores sem interface. Cálculos de imagem em Go puro. Sem OCR nem OpenCV.",
   "work.f1": "<b>Conta o que está fazendo.</b> Uma linha de progresso enquanto as ferramentas rodam, sem um minuto de silêncio.",

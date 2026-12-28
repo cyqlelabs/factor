@@ -118,7 +118,7 @@ window.FACTOR_DICT = {
   "foot.source": "源码",
   "foot.releases": "发布版本",
   "foot.phone": "电话设置",
-  "foot.legal": "MIT © CyqleLabs · 无 Cookie，无访问分析",
+  "foot.legal": "无 Cookie，无访问分析",
   "reach.t.p": "运行 <code>factor</code> 开始聊天，它工作时你仍能编辑输入；只问一个问题就用 <code>factor -m</code>。",
   "hands.after": "同一套操作也能驱动<b>真正的浏览器</b>：有屏幕时，通过 DevTools 操作 Chromium；遇到拒绝无头浏览器的网站，就用 Camofox，这是一个伪装了浏览器指纹的 Firefox 版本。图像计算只用纯 Go，不用 OCR，也不用 OpenCV。",
   "work.f1": "<b>边做边说。</b>工具运行时显示进度，不会悄无声息地过上一分钟。",

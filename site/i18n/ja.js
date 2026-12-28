@@ -118,7 +118,7 @@ window.FACTOR_DICT = {
   "foot.source": "ソースコード",
   "foot.releases": "リリース",
   "foot.phone": "電話の設定",
-  "foot.legal": "MIT © CyqleLabs · Cookieもアクセス解析もなし",
+  "foot.legal": "Cookieもアクセス解析もなし",
   "reach.t.p": "<code>factor</code>を実行すると、作業中も入力を書き換えられるチャットが開きます。質問ひとつなら<code>factor -m</code>を使います。",
   "hands.after": "同じ操作の仕組みで<b>本物のブラウザ</b>も動かします。画面がある環境ではDevTools経由でChromiumを使います。ヘッドレスブラウザを拒むサイトには、フィンガープリントを偽装したFirefoxビルドのCamofoxを使います。画像の計算は純粋なGoだけ。OCRもOpenCVも使いません。",
   "work.f1": "<b>何をしているか伝えます。</b>ツールの実行中も進捗を表示し、1分も黙ったままにしません。",

@@ -675,6 +675,8 @@ section { position: relative; overflow-x: clip; }
 .foot-links a { text-decoration: none; padding: 8px 0; }
 .foot-links a:hover { color: var(--on-dark); text-decoration: underline; text-underline-offset: 4px; }
 .foot-legal { margin-left: auto; font-size: 0.7rem; }
+.foot-legal a { display: inline-block; padding: 8px 0; text-underline-offset: 4px; }
+.foot-legal a:hover { color: var(--on-dark); }
 @media (max-width: 700px) { .foot-legal { margin-left: 0; width: 100%; } }
 
 /* ---- motion gates ---------------------------------------------------------- */
