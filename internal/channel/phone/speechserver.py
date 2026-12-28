@@ -179,11 +179,15 @@ PARAKEET_MIN_RAM_GB = 4.0
 #
 # The embedding model turns a stretch of one person's speech into a vector
 # Factor matches voice profiles against. The catalogue is the sherpa-onnx
-# release's, keyed by its own file name so the config value names exactly what
+# project's, keyed by its own file name so the config value names exactly what
 # gets downloaded; the digests are pinned because "the download finished" and
-# "the model is the one this code was written for" are different claims. The
-# release tag's spelling ("recongition") is the project's own — do not correct
-# it, the corrected URL does not exist.
+# "the model is the one this code was written for" are different claims.
+#
+# The files come from the project's Hugging Face mirror at a fixed commit, not
+# from its GitHub release: on 2026-11-19 the release's copies of the two
+# 3dspeaker models were replaced in place, under the same names, and every new
+# install died on the digest. The commit below still holds the files these
+# digests were taken from.
 # Only models that have been checked against known same-speaker and
 # different-speaker recordings belong here. The two WeSpeaker exports this
 # server used to ship — plain CAM++ and its large-margin variant — do not:
@@ -212,8 +216,9 @@ SPEAKER_MODELS = {
         "ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e",
 }
 DEFAULT_SPEAKER_MODEL = "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced"
-SPEAKER_RELEASE = (
-    "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/"
+SPEAKER_SOURCE = (
+    "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/"
+    "8be2a75c9ed7a590538b268e46fbb65e1aa9d208/"
 )
 
 # Which engines this process serves. A tier that keeps one half in the cloud
@@ -226,7 +231,7 @@ SPEAKER_MODEL = CFG.get("speaker_model") or DEFAULT_SPEAKER_MODEL
 if NEED_SPEAKER and SPEAKER_MODEL not in SPEAKER_MODELS:
     die(f"unknown speaker_model {SPEAKER_MODEL!r} (want one of {', '.join(SPEAKER_MODELS)})")
 SPEAKER_MODEL_FILE = f"{SPEAKER_MODEL}.onnx"
-SPEAKER_MODEL_URL = SPEAKER_RELEASE + urllib.parse.quote(SPEAKER_MODEL_FILE)
+SPEAKER_MODEL_URL = SPEAKER_SOURCE + urllib.parse.quote(SPEAKER_MODEL_FILE)
 SPEAKER_MODEL_SHA256 = SPEAKER_MODELS.get(SPEAKER_MODEL, "")
 
 # The segmentation half: pyannote's segmentation-3.0, exported to ONNX by the

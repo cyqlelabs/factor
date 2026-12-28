@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -754,9 +755,6 @@ func TestEmbeddedSpeechServerKnowsTheSpeakerModel(t *testing.T) {
 		`DEFAULT_SPEAKER_MODEL = "` + defaultSpeakerModel + `"`,
 		`SEGMENT_MODEL_DIR = "` + segmentationModelDir + `"`,
 		"SEGMENT_MODEL_SHA256",
-		// The release tag's misspelling is the project's own; a well-meant
-		// correction would point at a URL that does not exist.
-		"speaker-recongition-models",
 		// The download is only trusted against its pinned digest.
 		"SPEAKER_MODEL_SHA256",
 	} {
@@ -1022,5 +1020,47 @@ print(answer, mod._stt.audio, mod._stt.language)
 	want := `{'text': 'hola'} ['samples of', b'wav'] ja`
 	if got := strings.TrimSpace(out); got != want {
 		t.Errorf("transcriptions:\n got %s\nwant %s", got, want)
+	}
+}
+
+// Weights are named by an address and checked against a digest, and the two
+// have to be about the same file for good. A GitHub release is not such an
+// address: its assets can be replaced under the same name, which is what
+// happened to the speaker models and stopped every new install at the
+// checksum. A repository at a commit is.
+func TestEmbeddedSpeechServerFetchesWeightsFromAFixedCommit(t *testing.T) {
+	out := runSpeechSnippet(t, `
+print(mod.SPEAKER_MODEL_URL)
+`)
+	atCommit := regexp.MustCompile(`^https://huggingface\.co/[^/]+/[^/]+/resolve/[0-9a-f]{40}/`)
+	url := strings.TrimSpace(out)
+	if !atCommit.MatchString(url) {
+		t.Errorf("%s can change under its digest; name a commit", url)
+	}
+	if !strings.HasSuffix(url, "/"+defaultSpeakerModel+".onnx") {
+		t.Errorf("the speaker model comes from %s, want %s.onnx", url, defaultSpeakerModel)
+	}
+}
+
+// What does not match its digest is not installed, and is not left where the
+// next start would take it for a finished download.
+func TestEmbeddedSpeechServerRefusesTheWrongBytes(t *testing.T) {
+	out := runSpeechSnippet(t, `
+import hashlib, pathlib
+source = mod.DATA_DIR / "source.onnx"
+source.parent.mkdir(parents=True)
+source.write_bytes(b"weights")
+right, wrong = mod.DATA_DIR / "a" / "right.onnx", mod.DATA_DIR / "b" / "wrong.onnx"
+mod.fetch_pinned(source.as_uri(), right, hashlib.sha256(b"weights").hexdigest(), "model")
+try:
+    mod.fetch_pinned(source.as_uri(), wrong, "0" * 64, "model")
+    refused = False
+except SystemExit:
+    refused = True
+print(right.read_bytes() == b"weights", refused, list(wrong.parent.iterdir()))
+`)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if got := lines[len(lines)-1]; got != "True True []" {
+		t.Errorf("fetch_pinned = %q, want the match kept, the mismatch refused, and nothing left behind", got)
 	}
 }

@@ -113,12 +113,11 @@ type SpeechConfig struct {
 	SpeechSpeed float64 `json:"speech_speed,omitempty"`
 
 	// SpeakerModel names the voice-embedding model behind /v1/audio/voices,
-	// by its file name in sherpa-onnx's speaker-recognition release — one of
-	// wespeaker_en_voxceleb_CAM++_LM (the default), wespeaker_en_voxceleb_CAM++,
-	// wespeaker_en_voxceleb_resnet293_LM (four times the size and the most
-	// discriminating), or 3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced
-	// (trained bilingually rather than on English alone). Changing it clears
-	// the enrolled voice profiles, which cannot be compared across models.
+	// by its file name in sherpa-onnx's catalogue — one of
+	// 3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced (the default),
+	// 3dspeaker_speech_eres2net_sv_en_voxceleb_16k or nemo_en_titanet_small,
+	// the three speechserver.py knows. Changing it clears the enrolled voice
+	// profiles, which cannot be compared across models.
 	SpeakerModel string `json:"speaker_model,omitempty"`
 
 	// DataDir holds the downloaded weights. Blank means ~/.factor/speech.
