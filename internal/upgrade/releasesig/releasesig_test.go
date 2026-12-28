@@ -260,7 +260,7 @@ func TestParseKeyring(t *testing.T) {
 	}{
 		{"not base64", PublicKey{ID: good.ID, Key: "%%%"}, "not base64"},
 		{"too short", PublicKey{ID: good.ID, Key: base64.StdEncoding.EncodeToString([]byte("short"))}, "not an Ed25519"},
-		{"a character lost in the paste", PublicKey{ID: good.ID[:15] + "0", Key: good.Key}, "hashes to"},
+		{"a character lost in the paste", PublicKey{ID: good.ID[:15], Key: good.Key}, "hashes to"},
 	} {
 		if _, err := ParseKeyring([]PublicKey{c.key}); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", c.what, err, c.want)
