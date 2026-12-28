@@ -996,3 +996,31 @@ print(heard())
 		t.Errorf("transcribe_parakeet:\n got %q\nwant %q", got, want)
 	}
 }
+
+// Whisper is handed samples, never the file. Given a file, faster-whisper
+// decodes it through PyAV at whatever version pip resolved, and PyAV 19
+// dropped an argument it passes: every transcription on a new install was an
+// HTTP 500, behind a health check that said ok.
+func TestEmbeddedSpeechServerDecodesTheAudioItself(t *testing.T) {
+	out := runSpeechSnippetWith(t, map[string]any{"stt_engine": "whisper", "language": "ja"}, `
+import io, types
+
+class Seg:
+    text, no_speech_prob, avg_logprob, compression_ratio = " hola", 0.1, -0.2, 1.4
+
+class Whisper:
+    def transcribe(self, audio, **kw):
+        self.audio, self.language = audio, kw["language"]
+        return [Seg()], types.SimpleNamespace()
+
+mod._stt = Whisper()
+mod.wav_to_float32 = lambda raw: ["samples of", raw]
+mod.wav_duration = lambda raw: 1.0
+answer = mod.transcriptions(file=types.SimpleNamespace(file=io.BytesIO(b"wav")), language="", response_format="json", authorization=None)
+print(answer, mod._stt.audio, mod._stt.language)
+`)
+	want := `{'text': 'hola'} ['samples of', b'wav'] ja`
+	if got := strings.TrimSpace(out); got != want {
+		t.Errorf("transcriptions:\n got %s\nwant %s", got, want)
+	}
+}

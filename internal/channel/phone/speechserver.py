@@ -502,9 +502,15 @@ def transcriptions(
             }],
         }
 
+    # Handed samples rather than the file: given a file, faster-whisper decodes
+    # it through PyAV, whose version it leaves open, and PyAV 19 dropped an
+    # argument it passes — every transcription failed on a new install, behind
+    # a health check that said ok. What arrives here is always a WAV, which
+    # this server reads for itself.
+    waveform = wav_to_float32(raw)
     with _stt_lock:
         segments, info = _stt.transcribe(
-            io.BytesIO(raw),
+            waveform,
             language=(language or LANGUAGE) or None,
             # The same defence one layer down: drop anything that is not
             # speech before the decoder gets a chance to imagine words for it.
