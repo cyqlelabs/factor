@@ -491,7 +491,7 @@ func TestSpeechSupervisorSpeakerModelNeedsPrepare(t *testing.T) {
 // venv was built, so it is backfilled rather than treated as a broken
 // install: a venv from before the feature existed is still a working speech
 // venv, and reinstalling the lot to add one wheel costs a gigabyte.
-func TestEnsureSpeakerEngineBackfillsSherpaOnnx(t *testing.T) {
+func TestEnsureSherpaBackfillsForSpeakers(t *testing.T) {
 	home := t.TempDir()
 	python := speechVenvPython(home)
 	restore := runCmd
@@ -504,13 +504,13 @@ func TestEnsureSpeakerEngineBackfillsSherpaOnnx(t *testing.T) {
 		return "", nil
 	}
 	off := newSpeechSupervisor(SpeechConfig{}, home, "es", "tok", true, true, false)
-	if err := off.ensureSpeakerEngine(context.Background(), python); err != nil || len(calls) != 0 {
+	if err := off.ensureSherpa(context.Background(), python); err != nil || len(calls) != 0 {
 		t.Fatalf("err = %v, calls = %v; want it left alone", err, calls)
 	}
 
 	// Wanted and already there: probed once, installed never.
 	on := newSpeechSupervisor(SpeechConfig{}, home, "es", "tok", true, true, true)
-	if err := on.ensureSpeakerEngine(context.Background(), python); err != nil {
+	if err := on.ensureSherpa(context.Background(), python); err != nil {
 		t.Fatal(err)
 	}
 	if len(calls) != 1 || !strings.Contains(calls[0], "sherpa-onnx") {
@@ -527,7 +527,7 @@ func TestEnsureSpeakerEngineBackfillsSherpaOnnx(t *testing.T) {
 		return "", nil
 	}
 	backfill := newSpeechSupervisor(SpeechConfig{}, home, "es", "tok", true, true, true)
-	if err := backfill.ensureSpeakerEngine(context.Background(), python); err != nil {
+	if err := backfill.ensureSherpa(context.Background(), python); err != nil {
 		t.Fatal(err)
 	}
 	if len(calls) != 2 || !strings.Contains(calls[1], "install") || !strings.Contains(calls[1], sherpaOnnxSpec) {
@@ -547,11 +547,11 @@ func TestEnsureSpeakerEngineBackfillsSherpaOnnx(t *testing.T) {
 		return "error: no matching distribution", errors.New("exit status 1")
 	}
 	failing := newSpeechSupervisor(SpeechConfig{}, home, "es", "tok", true, true, true)
-	err := failing.ensureSpeakerEngine(context.Background(), python)
+	err := failing.ensureSherpa(context.Background(), python)
 	if err == nil || !strings.Contains(err.Error(), "no matching distribution") {
 		t.Fatalf("err = %v, want what pip said", err)
 	}
-	again := failing.ensureSpeakerEngine(context.Background(), python)
+	again := failing.ensureSherpa(context.Background(), python)
 	if again == nil || !strings.Contains(again.Error(), "already failed") {
 		t.Errorf("second call = %v, want it to stop trying", again)
 	}
@@ -559,7 +559,7 @@ func TestEnsureSpeakerEngineBackfillsSherpaOnnx(t *testing.T) {
 
 // With installing switched off, a missing engine is a sentence naming what
 // to install rather than a silent download.
-func TestEnsureSpeakerEngineRespectsAutoInstallOff(t *testing.T) {
+func TestEnsureSherpaRespectsAutoInstallOff(t *testing.T) {
 	home := t.TempDir()
 	restore := runCmd
 	t.Cleanup(func() { runCmd = restore })
@@ -567,8 +567,49 @@ func TestEnsureSpeakerEngineRespectsAutoInstallOff(t *testing.T) {
 
 	no := false
 	s := newSpeechSupervisor(SpeechConfig{AutoInstall: &no}, home, "es", "tok", true, true, true)
-	err := s.ensureSpeakerEngine(context.Background(), speechVenvPython(home))
+	err := s.ensureSherpa(context.Background(), speechVenvPython(home))
 	if err == nil || !strings.Contains(err.Error(), sherpaOnnxSpec) || !strings.Contains(err.Error(), "auto_install") {
 		t.Fatalf("err = %v, want the package and the setting named", err)
+	}
+}
+
+// SenseVoice arrives in virtualenvs built before it was an option. Asked for
+// by name it has to be there; merely better for the language, it is not worth
+// losing transcription over, since Whisper still speaks it.
+func TestEnsureSherpaForSenseVoice(t *testing.T) {
+	python := speechVenvPython(t.TempDir())
+	restore := runCmd
+	t.Cleanup(func() { runCmd = restore })
+
+	installs := 0
+	runCmd = func(_ context.Context, argv []string) (string, error) {
+		if strings.Contains(strings.Join(argv, " "), "importlib") {
+			return "", errors.New("PackageNotFoundError")
+		}
+		installs++
+		return "error: no matching distribution", errors.New("exit status 1")
+	}
+	for _, c := range []struct {
+		name     string
+		cfg      SpeechConfig
+		language string
+		needSTT  bool
+		installs int
+		fails    bool
+	}{
+		{"better for the language", SpeechConfig{}, "ja", true, 1, false},
+		{"asked for by name", SpeechConfig{SttEngine: "sensevoice"}, "ja", true, 1, true},
+		{"already settled on whisper", SpeechConfig{WhisperModel: "base"}, "ja", true, 0, false},
+		{"parakeet's language", SpeechConfig{}, "es", true, 0, false},
+		{"transcription in the cloud", SpeechConfig{}, "ja", false, 0, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			installs = 0
+			s := newSpeechSupervisor(c.cfg, t.TempDir(), c.language, "tok", c.needSTT, true, false)
+			err := s.ensureSherpa(context.Background(), python)
+			if (err != nil) != c.fails || installs != c.installs {
+				t.Errorf("err = %v after %d installs, want failing %v after %d", err, installs, c.fails, c.installs)
+			}
+		})
 	}
 }

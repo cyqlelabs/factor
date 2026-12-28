@@ -30,13 +30,14 @@ people, so one vector over it belongs to neither of them. Diarization splits
 the clip first. The route is served only when need_speaker is set, off two
 sherpa-onnx models the phone tiers never load.
 
-Speech-to-text is one of two engines, chosen by prepare() for the machine and
+Speech-to-text is one of three engines, chosen by prepare() for the machine and
 the language: Parakeet TDT (a transducer — it encodes the audio it was given
 rather than a fixed window, which is what makes accuracy affordable on a CPU)
-where its 25 languages reach, faster-whisper everywhere else (multilingual, so
-every language Whisper knows). Text-to-speech is Piper (49 language families,
-and its wheel carries its own espeak-ng, so no system package has to be
-installed for any of them).
+where its 25 languages reach, SenseVoice for Chinese, Cantonese, Japanese and
+Korean, which Parakeet does not speak, and faster-whisper everywhere else
+(multilingual, so every language Whisper knows). Text-to-speech is Piper (49
+language families, and its wheel carries its own espeak-ng, so no system
+package has to be installed for any of them).
 """
 
 from __future__ import annotations
@@ -174,6 +175,38 @@ PARAKEET_LANGUAGES = {
 # machine that could serve whisper base cannot serve this; measured on the
 # int8 export at prepare time. Below the bar, whisper base stays the answer.
 PARAKEET_MIN_RAM_GB = 4.0
+
+# The CPU transcriber for the East Asian languages Parakeet does not cover:
+# FunAudioLLM's SenseVoiceSmall, int8, served by sherpa-onnx. Without it those
+# languages fall to Whisper base, the size a CPU can keep up with, which hears
+# them badly. Measured on FLEURS, 50 clips a language on a four-core CPU,
+# character error rate against whisper base's: Chinese 4.4% to 15.7%, Japanese
+# 8.5% to 22.2%, Korean 6.0% to 10.7%, at about a seventh of the time and the
+# same half-gigabyte of memory. Cantonese is 6.5%, where Whisper base has no
+# token for the language at all and answers with one word on repeat. A GPU
+# keeps large-v3-turbo, which hears Japanese and Korean better still.
+#
+# It runs here rather than through FunASR, the toolkit it comes from: that one
+# carries torch, and needs 2.3 GB for the same answers.
+SENSEVOICE_MODEL = "sense-voice-small-2024-07-17"
+SENSEVOICE_MIN_RAM_GB = 2.0
+
+# What the installer picks it for. The weights know English too, which Parakeet
+# serves better; outside these five languages they answer in gibberish.
+SENSEVOICE_LANGUAGES = {"zh", "yue", "ja", "ko"}
+SENSEVOICE_TRAINED = SENSEVOICE_LANGUAGES | {"en"}
+
+# sherpa-onnx's own export, at a fixed commit so the bytes behind the address
+# cannot change under the digests.
+SENSEVOICE_SOURCE = (
+    "https://huggingface.co/csukuangfj/"
+    "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/"
+    "2365baeacb507f821a0c8120fcee3d484dba7a07/"
+)
+SENSEVOICE_FILES = {
+    "model.int8.onnx": "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+    "tokens.txt": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
+}
 
 # The models behind /v1/audio/voices, both served by sherpa-onnx.
 #
@@ -323,6 +356,10 @@ def load_stt():
         # first utterance of the day does not pay for its session.
         get_vad_model()
         return stt
+    if STT_ENGINE == "sensevoice":
+        stt = load_sensevoice()
+        get_vad_model()
+        return stt
     from faster_whisper import WhisperModel
 
     log("loading speech-to-text", model=WHISPER_MODEL, device=WHISPER_DEVICE, compute=WHISPER_COMPUTE)
@@ -374,6 +411,8 @@ def load_diarizer(embedding_model: Path):
 def stt_name() -> str:
     if STT_ENGINE == "parakeet":
         return STT_MODEL or PARAKEET_MODEL
+    if STT_ENGINE == "sensevoice":
+        return SENSEVOICE_MODEL
     return WHISPER_MODEL
 
 
@@ -403,6 +442,31 @@ def load_parakeet(model: str):
         log("the transducer on disk is incomplete; downloading it again", model=model)
         shutil.rmtree(target)
         return onnx_asr.load_model(model, str(target), quantization=PARAKEET_QUANTIZATION).with_timestamps()
+
+
+def load_sensevoice():
+    """Load (downloading if needed) SenseVoice, ready to transcribe.
+
+    The language is told rather than detected, since this server is configured
+    for one."""
+    import sherpa_onnx
+
+    log("loading speech-to-text", engine="sensevoice", model=SENSEVOICE_MODEL)
+    if LANGUAGE not in SENSEVOICE_TRAINED:
+        log("sensevoice is not trained on this language; expect nonsense", language=LANGUAGE)
+    target = DATA_DIR / "sensevoice" / SENSEVOICE_MODEL
+    for name, digest in SENSEVOICE_FILES.items():
+        if not (target / name).exists():
+            fetch_pinned(SENSEVOICE_SOURCE + name, target / name, digest, "transcription model")
+    return sherpa_onnx.OfflineRecognizer.from_sense_voice(
+        model=str(target / "model.int8.onnx"),
+        tokens=str(target / "tokens.txt"),
+        language=LANGUAGE if LANGUAGE in SENSEVOICE_TRAINED else "auto",
+        # Numbers as digits and sentences with punctuation, as Whisper and
+        # Parakeet write them.
+        use_itn=True,
+        num_threads=min(4, os.cpu_count() or 1),
+    )
 
 
 @asynccontextmanager
@@ -442,7 +506,7 @@ def models() -> dict:
     """The catalogue Factor's startup probe reads to tell that we are alive."""
     listed = []
     if NEED_STT:
-        owner = "onnx-asr" if STT_ENGINE == "parakeet" else "faster-whisper"
+        owner = {"parakeet": "onnx-asr", "sensevoice": "sherpa-onnx"}.get(STT_ENGINE, "faster-whisper")
         listed.append({"id": stt_name(), "object": "model", "owned_by": owner})
     if NEED_TTS:
         listed.append({"id": PIPER_VOICE, "object": "model", "owned_by": "piper"})
@@ -480,30 +544,34 @@ def transcriptions(
 
     # The model name on the wire is Patter's ("whisper-1"): it names the
     # protocol, not the weights, which are whichever ones Factor installed.
-    if STT_ENGINE == "parakeet":
+    if STT_ENGINE in ("parakeet", "sensevoice"):
+        decode = transcribe_parakeet if STT_ENGINE == "parakeet" else transcribe_sensevoice
         with _stt_lock:
-            text, avg_logprob = transcribe_parakeet(raw)
+            text, avg_logprob = decode(raw)
         if response_format != "verbose_json":
             return {"text": text}
+        # SenseVoice scores nothing, and a segment without the field is one
+        # Patter takes at its word: better than a number nobody computed.
+        scored = {} if avg_logprob is None else {"avg_logprob": avg_logprob}
         return {
             "task": "transcribe",
             "language": language or LANGUAGE,
             "duration": duration,
             "text": text,
-            # One segment for the whole utterance: a transducer decodes the
-            # chunk it was given, and Patter only reads the fields back out
-            # per upload anyway. avg_logprob is real — the mean of the
-            # decoder's own token log-probabilities — and no_speech_prob is
-            # the one Whisper-ism with no transducer equivalent: silence
-            # comes back as no tokens (an empty list, not a segment), so a
-            # segment that exists was heard.
+            # One segment for the whole utterance: these engines decode the
+            # chunk they were given, and Patter only reads the fields back
+            # out per upload anyway. avg_logprob, where there is one, is real
+            # — the mean of the decoder's own token log-probabilities — and
+            # no_speech_prob is the one Whisper-ism with no equivalent here:
+            # silence comes back as no text (an empty list, not a segment),
+            # so a segment that exists was heard.
             "segments": [] if not text else [{
                 "id": 0,
                 "start": 0.0,
                 "end": duration,
                 "text": text,
-                "avg_logprob": avg_logprob,
                 "no_speech_prob": 0.0,
+                **scored,
             }],
         }
 
@@ -826,6 +894,26 @@ def transcribe_parakeet(raw: bytes) -> tuple[str, float]:
     return result.text.strip(), avg
 
 
+def transcribe_sensevoice(raw: bytes) -> tuple[str, None]:
+    """One buffered chunk through SenseVoice.
+
+    Behind the same speech detector as the transducer, and for the same
+    reason: handed a cough or a door it answers with a word, or with a full
+    stop and nothing else, which is not an utterance either. It also tags what
+    it heard (a cough, a sneeze, a breath), and that tag is not used: a
+    sentence with a cough beside it is tagged as the cough. There is no score
+    to go with the text, so the second half is None."""
+    waveform = wav_to_float32(raw)
+    span = speech_span(waveform)
+    if span is None:
+        return "", None
+    stream = _stt.create_stream()
+    stream.accept_waveform(16000, waveform[span[0]:span[1]])
+    _stt.decode_stream(stream)
+    text = stream.result.text.strip()
+    return text if any(c.isalnum() for c in text) else "", None
+
+
 def synthesize(text: str, speed: float = 1.0) -> tuple[bytes, int, int, int]:
     """Render text through Piper at speed, returning raw PCM and its shape."""
     syn_config = None
@@ -975,8 +1063,9 @@ def pick_whisper(explicit: str) -> tuple[str, str, str]:
         return "large-v3-turbo", device, compute
     # No GPU: accuracy has to give way to keeping up, because a transcriber
     # that falls behind does not produce a late answer, it produces a growing
-    # backlog and a caller talking to nobody. (The languages Parakeet covers
-    # do not land here at all — pick_stt keeps them off Whisper on a CPU.)
+    # backlog and a caller talking to nobody. (The languages Parakeet and
+    # SenseVoice cover do not land here at all — pick_stt keeps them off
+    # Whisper on a CPU.)
     return ("base" if total_ram_gb() >= 2 else "tiny"), device, compute
 
 
@@ -984,26 +1073,45 @@ def pick_stt(explicit_engine: str, explicit_whisper: str, explicit_model: str) -
     """Choose the transcription engine and model for this machine and language.
 
     Returns (engine, model, device, compute); device and compute are
-    Whisper's and echo what a fallback would use when the engine is Parakeet.
+    Whisper's and echo what a fallback would use when the engine is another.
     The ladder: an explicit choice always wins; a GPU runs Whisper
     large-v3-turbo (every language, and the window cost that rules Whisper
     out on a CPU is noise there); a CPU speaking one of Parakeet's languages
-    runs Parakeet, whose accuracy a CPU could never buy from Whisper; the
-    rest keep the Whisper size the machine can afford."""
+    runs Parakeet, whose accuracy a CPU could never buy from Whisper; one
+    speaking Chinese, Cantonese, Japanese or Korean runs SenseVoice for the
+    same reason; the rest keep the Whisper size the machine can afford."""
     device, compute = whisper_device()
 
     if explicit_engine == "parakeet":
         model = explicit_model or PARAKEET_MODEL
         return "parakeet", model, device, compute
+    if explicit_engine == "sensevoice":
+        # There is one export of it, so a stt_model left over from another
+        # engine is not a name to go looking for.
+        return "sensevoice", SENSEVOICE_MODEL, device, compute
     if explicit_engine == "whisper" or explicit_whisper:
         model, device, compute = pick_whisper(explicit_whisper)
         return "whisper", model, device, compute
 
     if device == "cpu" and LANGUAGE in PARAKEET_LANGUAGES and total_ram_gb() >= PARAKEET_MIN_RAM_GB:
         return "parakeet", PARAKEET_MODEL, device, compute
+    if (device == "cpu" and LANGUAGE in SENSEVOICE_LANGUAGES
+            and total_ram_gb() >= SENSEVOICE_MIN_RAM_GB and has_sherpa()):
+        return "sensevoice", SENSEVOICE_MODEL, device, compute
 
     model, device, compute = pick_whisper("")
     return "whisper", model, device, compute
+
+
+def has_sherpa() -> bool:
+    """Whether the runtime SenseVoice needs is in this virtualenv.
+
+    Factor installs it for the languages that want it, but one built before
+    SenseVoice was an option may not have it and may not be allowed to fetch
+    it. Whisper is there either way."""
+    import importlib.util
+
+    return importlib.util.find_spec("sherpa_onnx") is not None
 
 
 def total_ram_gb() -> float:
@@ -1079,17 +1187,19 @@ def prepare() -> None:
         CFG.get("stt_model") or "",
     )
     result["stt_engine"] = engine
-    if engine == "parakeet":
+    if engine in ("parakeet", "sensevoice"):
         result["stt_model"] = model
         # The Whisper keys stay empty on purpose: writing a fallback nobody
         # downloaded would make the config claim weights the disk does not
         # have.
         result["whisper_model"] = ""
-        if LANGUAGE not in PARAKEET_LANGUAGES:
+        label, trained = (("Parakeet", PARAKEET_LANGUAGES) if engine == "parakeet"
+                          else ("SenseVoice", SENSEVOICE_TRAINED))
+        if LANGUAGE not in trained:
             result["warning"] = (
-                f"Parakeet was asked for explicitly, but it is not trained on {LANGUAGE!r} — "
+                f"{label} was asked for explicitly, but it is not trained on {LANGUAGE!r} — "
                 "expect transcription in the wrong language. Unset stt_engine to let "
-                "Factor choose Whisper here."
+                "Factor choose the engine here."
             )
     else:
         result["whisper_model"] = model
@@ -1098,8 +1208,8 @@ def prepare() -> None:
         if CFG.get("need_stt") and device == "cpu":
             # Say it plainly rather than let the user discover it on a call:
             # this machine can run local transcription, but not well. The
-            # languages Parakeet covers never land here — this is the long
-            # tail Whisper serves alone.
+            # languages Parakeet and SenseVoice cover rarely land here — this is
+            # the long tail Whisper serves alone.
             result["warning"] = (
                 f"no GPU here, so transcription runs {model} on the CPU — it keeps up, but it "
                 "mishears more than the cloud does, especially outside English. Cloud "
@@ -1139,6 +1249,8 @@ def prepare() -> None:
         # mid-call.
         if engine == "parakeet":
             load_parakeet(model)
+        elif engine == "sensevoice":
+            load_sensevoice()
         else:
             from faster_whisper import WhisperModel
 
@@ -1158,7 +1270,8 @@ def fetch_pinned(url: str, target: Path, digest: str, what: str) -> None:
     # never leaves a half-model the server would try to load.
     partial = target.with_suffix(target.suffix + ".part")
     urllib.request.urlretrieve(url, partial)
-    got = hashlib.sha256(partial.read_bytes()).hexdigest()
+    with partial.open("rb") as fetched:
+        got = hashlib.file_digest(fetched, "sha256").hexdigest()
     if got != digest:
         partial.unlink()
         die(f"the {what} download does not match its pinned checksum (got {got})")

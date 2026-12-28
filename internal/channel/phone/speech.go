@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -39,7 +40,8 @@ const (
 	onnxAsrSpec = "onnx-asr[cpu,hub]==0.12.0"
 
 	// sherpa-onnx serves the speaker-embedding model behind speaker
-	// identification. Installed only when a channel asks for speakers, so the
+	// identification, and SenseVoice, the transcriber for Chinese, Cantonese,
+	// Japanese and Korean on a CPU. Installed only for those two, so the
 	// common tiers never pay for it.
 	sherpaOnnxSpec = "sherpa-onnx==1.12.40"
 
@@ -80,14 +82,16 @@ type SpeechConfig struct {
 	Port int `json:"port,omitempty"`
 
 	// SttEngine picks the transcription engine: "parakeet" (the TDT
-	// transducer, best accuracy a CPU can afford, 25 languages) or "whisper"
-	// (every language). Blank lets the installer choose for this machine and
-	// language. Setting whisper_model alone also forces Whisper, so a config
+	// transducer, best accuracy a CPU can afford, 25 languages), "sensevoice"
+	// (the same bargain for Chinese, Cantonese, Japanese and Korean) or
+	// "whisper" (every language). Blank lets the installer choose for this
+	// machine and language. Setting whisper_model alone also forces Whisper, so a config
 	// written before engines existed keeps meaning what it meant.
 	SttEngine string `json:"stt_engine,omitempty"`
 
 	// SttModel names the Parakeet model. Blank means the installer's default
-	// (nemo-parakeet-tdt-0.6b-v3).
+	// (nemo-parakeet-tdt-0.6b-v3). SenseVoice has one export, and the
+	// installer records its name here.
 	SttModel string `json:"stt_model,omitempty"`
 
 	// WhisperModel is a faster-whisper size ("tiny", "base", "small", …) or a
@@ -128,6 +132,34 @@ type SpeechConfig struct {
 }
 
 func (s SpeechConfig) autoInstall() bool { return s.AutoInstall == nil || *s.AutoInstall }
+
+// engineSenseVoice is stt_engine's name for it, here and in speechserver.py.
+const engineSenseVoice = "sensevoice"
+
+// senseVoiceLanguages is what the installer picks SenseVoice for: the
+// languages it speaks and Parakeet does not. speechserver.py holds the same
+// set, and decides; this side only has to know whose wheel to install.
+var senseVoiceLanguages = []string{"zh", "yue", "ja", "ko"}
+
+// wantsSenseVoice reports whether transcription here would run SenseVoice: it
+// was asked for by name, or nothing has been settled and the language is one
+// of its own. The machine still has a say — a GPU keeps Whisper — and only
+// the script can see that, so this answers yes a little too often.
+func (s SpeechConfig) wantsSenseVoice(language string) bool {
+	if s.SttEngine != "" {
+		return s.asksForSenseVoice()
+	}
+	if s.WhisperModel != "" {
+		return false
+	}
+	base, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(language)), "-")
+	return slices.Contains(senseVoiceLanguages, base)
+}
+
+// asksForSenseVoice is the explicit half: with it, no other engine will do.
+func (s SpeechConfig) asksForSenseVoice() bool {
+	return strings.EqualFold(s.SttEngine, engineSenseVoice)
+}
 
 // The pace the server will carry, which is OpenAI's documented range for the
 // field. Well outside it the words stop being words, and the server clamps to
@@ -232,11 +264,11 @@ func hasSpeechEngines(python string) bool {
 	return err == nil
 }
 
-// hasSpeakerEngine probes for sherpa-onnx alone. It is deliberately not part
-// of hasSpeechEngines: a venv built before speaker identification existed is
-// still a working speech venv, and must not be reported broken for lacking an
-// engine only the speaker feature needs.
-func hasSpeakerEngine(python string) bool {
+// hasSherpa probes for sherpa-onnx alone. It is deliberately not part of
+// hasSpeechEngines: a venv built without it is still a working speech venv,
+// and must not be reported broken for lacking an engine that only speaker
+// identification and SenseVoice need.
+func hasSherpa(python string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	_, err := runCmd(ctx, []string{python, "-c",
@@ -284,7 +316,7 @@ func InstallSpeech(ctx context.Context, home, language string, cfg SpeechConfig,
 
 	progress.emit("installing the speech engines (a few hundred megabytes)…")
 	packages := speechPackages()
-	if needSpeaker {
+	if needSpeaker || (needSTT && cfg.wantsSenseVoice(language)) {
 		packages = append(packages, sherpaOnnxSpec)
 	}
 	args := append([]string{speechVenvPip(home), "install", "--upgrade"}, packages...)
@@ -360,10 +392,10 @@ func parseSpeechChoices(out string) (SpeechChoices, error) {
 // Summary describes the installed stack in one line, for the wizard and status.
 func (c SpeechChoices) Summary() string {
 	stt := c.WhisperModel
-	if c.SttEngine == "parakeet" {
+	if c.SttEngine == "parakeet" || c.SttEngine == engineSenseVoice {
 		stt = c.SttModel
 		if stt == "" {
-			stt = "parakeet"
+			stt = c.SttEngine
 		}
 	} else if c.WhisperDevice != "" && c.WhisperDevice != "cpu" {
 		stt += " on " + c.WhisperDevice

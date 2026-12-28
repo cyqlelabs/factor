@@ -151,7 +151,7 @@ func (s *speechSupervisor) resolveCommand(ctx context.Context) (string, error) {
 		return resolveInterpreter(s.cfg.Command)
 	}
 	if path, ok := FindSpeechPython(s.home); ok {
-		if err := s.ensureSpeakerEngine(ctx, path); err != nil {
+		if err := s.ensureSherpa(ctx, path); err != nil {
 			return "", err
 		}
 		return path, nil
@@ -202,19 +202,39 @@ func (s *speechSupervisor) adopt(choices SpeechChoices) {
 	}
 }
 
-// ensureSpeakerEngine backfills sherpa-onnx into an already-built virtualenv
-// when speaker identification was turned on after the engines were installed.
-func (s *speechSupervisor) ensureSpeakerEngine(ctx context.Context, python string) error {
-	if !s.needSpeaker || hasSpeakerEngine(python) {
+// ensureSherpa backfills sherpa-onnx into an already-built virtualenv: when
+// speaker identification was turned on after the engines were installed, or
+// when the language is one SenseVoice serves and the virtualenv predates it.
+//
+// Only what was asked for by name is worth failing over. A language that would
+// merely be better served by SenseVoice still has Whisper, which the script
+// falls back to when the wheel is not there.
+func (s *speechSupervisor) ensureSherpa(ctx context.Context, python string) error {
+	senseVoice := s.needSTT && s.cfg.wantsSenseVoice(s.language)
+	if (!s.needSpeaker && !senseVoice) || hasSherpa(python) {
 		return nil
 	}
+	err := s.installSherpa(ctx)
+	if err != nil && !s.needSpeaker && !s.cfg.asksForSenseVoice() {
+		slog.Warn("SenseVoice is not available; transcribing with Whisper instead",
+			"language", s.language, "error", err)
+		return nil
+	}
+	return err
+}
+
+func (s *speechSupervisor) installSherpa(ctx context.Context) error {
+	what := "speaker identification"
+	if !s.needSpeaker {
+		what = "SenseVoice"
+	}
 	if !s.cfg.autoInstall() {
-		return fmt.Errorf("speaker identification needs %s and auto_install is off", sherpaOnnxSpec)
+		return fmt.Errorf("%s needs %s and auto_install is off", what, sherpaOnnxSpec)
 	}
 	if s.installTried.Swap(true) {
-		return fmt.Errorf("the speaker engine is not installed and the automatic install already failed this run")
+		return fmt.Errorf("%s is not installed and the automatic install already failed this run", sherpaOnnxSpec)
 	}
-	slog.Info("installing the speaker-identification engine", "spec", sherpaOnnxSpec)
+	slog.Info("installing the engine behind "+what, "spec", sherpaOnnxSpec)
 	ctx, cancel := context.WithTimeout(ctx, SpeechInstallTimeout)
 	defer cancel()
 	if out, err := runCmd(ctx, []string{speechVenvPip(s.home), "install", sherpaOnnxSpec}); err != nil {
@@ -308,7 +328,7 @@ func (s *speechSupervisor) spawnAndWait(ctx context.Context) error {
 		return err
 	}
 	stt := s.cfg.WhisperModel
-	if s.cfg.SttEngine == "parakeet" {
+	if s.cfg.SttEngine == "parakeet" || s.cfg.asksForSenseVoice() {
 		stt = s.cfg.SttModel
 	}
 	slog.Info("speech server started",

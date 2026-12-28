@@ -182,6 +182,8 @@ func TestSpeechChoicesSummary(t *testing.T) {
 			"nemo-parakeet-tdt-0.6b-v3 · es_ES-davefx-medium"},
 		// A parakeet choice with no model named still says which engine runs.
 		{SpeechChoices{SttEngine: "parakeet"}, "parakeet"},
+		{SpeechChoices{SttEngine: "sensevoice", SttModel: "sense-voice-small-2024-07-17"},
+			"sense-voice-small-2024-07-17"},
 	}
 	for _, c := range cases {
 		if got := c.choices.Summary(); got != c.want {
@@ -447,7 +449,7 @@ func TestRenderSpeechConfigCarriesTheEngine(t *testing.T) {
 
 // The embedded server is where the engine ladder actually lives; these are the
 // load-bearing pieces whose silent loss the Go side would never notice.
-func TestEmbeddedSpeechServerKnowsBothEngines(t *testing.T) {
+func TestEmbeddedSpeechServerKnowsItsEngines(t *testing.T) {
 	script := string(speechServerScript)
 	for _, want := range []string{
 		// The transducer, its pinned default, and the quantization the RAM
@@ -461,6 +463,8 @@ func TestEmbeddedSpeechServerKnowsBothEngines(t *testing.T) {
 		// without it, verbose_json would answer Patter's confidence read-back
 		// with a number nobody computed.
 		".with_timestamps()",
+		// The transcriber for the languages Parakeet does not speak.
+		"OfflineRecognizer.from_sense_voice(",
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("speechserver.py lost %q", want)
@@ -995,6 +999,54 @@ print(heard())
 	}
 }
 
+// Weights are named by an address and checked against a digest, and the two
+// have to be about the same file for good. A GitHub release is not such an
+// address: its assets can be replaced under the same name, which is what
+// happened to the speaker models and stopped every new install at the
+// checksum. A repository at a commit is.
+func TestEmbeddedSpeechServerFetchesWeightsFromAFixedCommit(t *testing.T) {
+	out := runSpeechSnippet(t, `
+print(mod.SPEAKER_MODEL_URL)
+print(mod.SENSEVOICE_SOURCE)
+`)
+	atCommit := regexp.MustCompile(`^https://huggingface\.co/[^/]+/[^/]+/resolve/[0-9a-f]{40}/`)
+	lines := strings.Fields(out)
+	if len(lines) != 2 {
+		t.Fatalf("printed %q, want two addresses", out)
+	}
+	for _, url := range lines {
+		if !atCommit.MatchString(url) {
+			t.Errorf("%s can change under its digest; name a commit", url)
+		}
+	}
+	if !strings.HasSuffix(lines[0], "/"+defaultSpeakerModel+".onnx") {
+		t.Errorf("the speaker model comes from %s, want %s.onnx", lines[0], defaultSpeakerModel)
+	}
+}
+
+// What does not match its digest is not installed, and is not left where the
+// next start would take it for a finished download.
+func TestEmbeddedSpeechServerRefusesTheWrongBytes(t *testing.T) {
+	out := runSpeechSnippet(t, `
+import hashlib, pathlib
+source = mod.DATA_DIR / "source.onnx"
+source.parent.mkdir(parents=True)
+source.write_bytes(b"weights")
+right, wrong = mod.DATA_DIR / "a" / "right.onnx", mod.DATA_DIR / "b" / "wrong.onnx"
+mod.fetch_pinned(source.as_uri(), right, hashlib.sha256(b"weights").hexdigest(), "model")
+try:
+    mod.fetch_pinned(source.as_uri(), wrong, "0" * 64, "model")
+    refused = False
+except SystemExit:
+    refused = True
+print(right.read_bytes() == b"weights", refused, list(wrong.parent.iterdir()))
+`)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if got := lines[len(lines)-1]; got != "True True []" {
+		t.Errorf("fetch_pinned = %q, want the match kept, the mismatch refused, and nothing left behind", got)
+	}
+}
+
 // Whisper is handed samples, never the file. Given a file, faster-whisper
 // decodes it through PyAV at whatever version pip resolved, and PyAV 19
 // dropped an argument it passes: every transcription on a new install was an
@@ -1023,44 +1075,205 @@ print(answer, mod._stt.audio, mod._stt.language)
 	}
 }
 
-// Weights are named by an address and checked against a digest, and the two
-// have to be about the same file for good. A GitHub release is not such an
-// address: its assets can be replaced under the same name, which is what
-// happened to the speaker models and stopped every new install at the
-// checksum. A repository at a commit is.
-func TestEmbeddedSpeechServerFetchesWeightsFromAFixedCommit(t *testing.T) {
-	out := runSpeechSnippet(t, `
-print(mod.SPEAKER_MODEL_URL)
-`)
-	atCommit := regexp.MustCompile(`^https://huggingface\.co/[^/]+/[^/]+/resolve/[0-9a-f]{40}/`)
-	url := strings.TrimSpace(out)
-	if !atCommit.MatchString(url) {
-		t.Errorf("%s can change under its digest; name a commit", url)
-	}
-	if !strings.HasSuffix(url, "/"+defaultSpeakerModel+".onnx") {
-		t.Errorf("the speaker model comes from %s, want %s.onnx", url, defaultSpeakerModel)
+// The ladder, one machine and language at a time. An engine is only a better
+// choice where it speaks the language and the machine can hold it, and a
+// choice somebody made by hand outranks all of it.
+func TestEmbeddedSpeechServerPicksAnEngine(t *testing.T) {
+	const ladder = `
+def pick(ram=16.0, device=("cpu", "int8"), sherpa=True, engine="", whisper="", model=""):
+    mod.total_ram_gb = lambda: ram
+    mod.whisper_device = lambda: device
+    mod.has_sherpa = lambda: sherpa
+    return " ".join(mod.pick_stt(engine, whisper, model)[:2])
+print(eval(os.environ["PICK"]))
+`
+	const senseVoice, parakeet = "sensevoice sense-voice-small-2024-07-17", "parakeet nemo-parakeet-tdt-0.6b-v3"
+	for _, c := range []struct{ name, language, pick, want string }{
+		{"chinese on a cpu", "zh-CN", `pick()`, senseVoice},
+		{"cantonese on a cpu", "yue", `pick()`, senseVoice},
+		{"japanese on a cpu", "ja", `pick()`, senseVoice},
+		{"korean on a small cpu", "ko-KR", `pick(ram=2.5)`, senseVoice},
+		{"korean on a tiny one", "ko", `pick(ram=1.0)`, "whisper tiny"},
+		{"no sherpa-onnx in the virtualenv", "ja", `pick(sherpa=False)`, "whisper base"},
+		{"a gpu keeps whisper", "ja", `pick(device=("cuda", "float16"))`, "whisper large-v3-turbo"},
+		{"spanish is parakeet's", "es-AR", `pick()`, parakeet},
+		{"english is parakeet's", "en", `pick()`, parakeet},
+		{"nobody else's language", "th", `pick()`, "whisper base"},
+		{"a whisper size named by hand", "ja", `pick(whisper="small")`, "whisper small"},
+		{"whisper named by hand", "zh", `pick(engine="whisper")`, "whisper base"},
+		{"sensevoice by hand, over another engine's model", "ja",
+			`pick(engine="sensevoice", model="nemo-parakeet-tdt-0.6b-v3")`, senseVoice},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("PICK", c.pick)
+			out := runSpeechSnippetWith(t, map[string]any{"language": c.language}, ladder)
+			if got := strings.TrimSpace(out); got != c.want {
+				t.Errorf("%s for %s = %q, want %q", c.pick, c.language, got, c.want)
+			}
+		})
 	}
 }
 
-// What does not match its digest is not installed, and is not left where the
-// next start would take it for a finished download.
-func TestEmbeddedSpeechServerRefusesTheWrongBytes(t *testing.T) {
-	out := runSpeechSnippet(t, `
-import hashlib, pathlib
-source = mod.DATA_DIR / "source.onnx"
-source.parent.mkdir(parents=True)
-source.write_bytes(b"weights")
-right, wrong = mod.DATA_DIR / "a" / "right.onnx", mod.DATA_DIR / "b" / "wrong.onnx"
-mod.fetch_pinned(source.as_uri(), right, hashlib.sha256(b"weights").hexdigest(), "model")
-try:
-    mod.fetch_pinned(source.as_uri(), wrong, "0" * 64, "model")
-    refused = False
-except SystemExit:
-    refused = True
-print(right.read_bytes() == b"weights", refused, list(wrong.parent.iterdir()))
+// Both halves hold the list of languages SenseVoice is picked for: the script
+// decides, and Go installs the wheel the decision needs. One without the
+// other is a language that silently stays on Whisper.
+func TestSenseVoiceLanguagesMatchTheScript(t *testing.T) {
+	out := runSpeechSnippet(t, `print(" ".join(sorted(mod.SENSEVOICE_LANGUAGES)))`)
+	want := slices.Clone(senseVoiceLanguages)
+	slices.Sort(want)
+	if got := strings.Fields(out); !slices.Equal(got, want) {
+		t.Errorf("speechserver.py picks SenseVoice for %v, Go installs it for %v", got, want)
+	}
+}
+
+// Loading is also what downloads, so a data directory that was cleared heals
+// itself; what is already there is not fetched twice.
+func TestEmbeddedSpeechServerLoadsSenseVoice(t *testing.T) {
+	out := runSpeechSnippetWith(t, map[string]any{"stt_engine": "sensevoice", "language": "ja-JP"}, `
+import types
+loaded, fetched = {}, []
+class Recognizer:
+    @staticmethod
+    def from_sense_voice(**kw):
+        loaded.update(kw)
+        return "recognizer"
+sys.modules["sherpa_onnx"] = types.SimpleNamespace(OfflineRecognizer=Recognizer)
+def fetch(url, target, digest, what):
+    fetched.append((url.rsplit("/", 1)[1], len(digest)))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"x")
+mod.fetch_pinned = fetch
+mod.get_vad_model = lambda: None
+first, again = mod.load_stt(), mod.load_stt()
+import pathlib
+print(first, again, fetched, pathlib.Path(loaded["model"]).name, loaded["language"], loaded["use_itn"], mod.stt_name())
 `)
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if got := lines[len(lines)-1]; got != "True True []" {
-		t.Errorf("fetch_pinned = %q, want the match kept, the mismatch refused, and nothing left behind", got)
+	want := "recognizer recognizer [('model.int8.onnx', 64), ('tokens.txt', 64)] model.int8.onnx ja True sense-voice-small-2024-07-17"
+	if got := lines[len(lines)-1]; got != want {
+		t.Errorf("load_stt:\n got %s\nwant %s", got, want)
+	}
+}
+
+// SenseVoice sits behind the transducer's speech detector, for the same
+// reason, and reports no score, because it has none: Patter takes a segment
+// without one at its word, where a made-up number would be acted on.
+func TestEmbeddedSpeechServerTranscribesWithSenseVoice(t *testing.T) {
+	out := runSpeechSnippetWith(t, map[string]any{"stt_engine": "sensevoice", "language": "ko", "need_stt": true}, `
+import io, types
+
+span = [None]
+mod.speech_span = lambda waveform: span[0]
+mod.wav_to_float32 = lambda raw: list(range(48000))
+mod.wav_duration = lambda raw: 3.0
+
+class Stream:
+    def accept_waveform(self, rate, waveform):
+        self.heard = (rate, len(waveform))
+
+class Recognizer:
+    decoded = []
+    def create_stream(self):
+        return Stream()
+    def decode_stream(self, stream):
+        self.decoded.append(stream.heard)
+        stream.result = types.SimpleNamespace(text=says[0])
+
+says = [" 안녕 "]
+
+mod._stt = Recognizer()
+def ask(fmt):
+    return mod.transcriptions(file=types.SimpleNamespace(file=io.BytesIO(b"wav")), language="", response_format=fmt, authorization=None)
+
+print(ascii(ask("json")), ask("verbose_json")["segments"], Recognizer.decoded)
+span[0] = (8000, 30000)
+print(ascii(ask("json")), Recognizer.decoded)
+print(sorted(ask("verbose_json")["segments"][0]), mod.models()["data"][0]["owned_by"])
+says[0] = "。"  # what a door is heard as
+print(ask("json"), ask("verbose_json")["segments"])
+`)
+	want := strings.Join([]string{
+		`{'text': ''} [] []`,
+		`{'text': '\uc548\ub155'} [(16000, 22000)]`,
+		`['end', 'id', 'no_speech_prob', 'start', 'text'] sherpa-onnx`,
+		`{'text': ''} []`,
+	}, "\n")
+	if got := strings.TrimSpace(out); got != want {
+		t.Errorf("sensevoice:\n got %s\nwant %s", got, want)
+	}
+}
+
+// Asked for by name in a language it was never trained on, an engine answers
+// in nonsense. The installer does as it is told and says so.
+func TestEmbeddedSpeechServerWarnsAboutAnEngineInTheWrongLanguage(t *testing.T) {
+	out := runSpeechSnippetWith(t, map[string]any{"stt_engine": "sensevoice", "language": "es"}, `mod.prepare()`)
+	choices, err := parseSpeechChoices(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if choices.SttEngine != "sensevoice" || choices.SttModel == "" || choices.WhisperModel != "" {
+		t.Errorf("choices = %+v, want SenseVoice and no Whisper weights claimed", choices)
+	}
+	if !strings.Contains(choices.Warning, "SenseVoice") || !strings.Contains(choices.Warning, "'es'") {
+		t.Errorf("warning = %q, want the engine and the language named", choices.Warning)
+	}
+}
+
+func TestWantsSenseVoice(t *testing.T) {
+	for _, c := range []struct {
+		cfg      SpeechConfig
+		language string
+		want     bool
+	}{
+		{SpeechConfig{}, "zh-CN", true},
+		{SpeechConfig{}, " YUE", true},
+		{SpeechConfig{}, "es", false},
+		{SpeechConfig{}, "", false},
+		{SpeechConfig{SttEngine: "SenseVoice"}, "es", true},
+		{SpeechConfig{SttEngine: "whisper"}, "ja", false},
+		{SpeechConfig{WhisperModel: "base"}, "ja", false},
+	} {
+		if got := c.cfg.wantsSenseVoice(c.language); got != c.want {
+			t.Errorf("%+v in %q: wantsSenseVoice = %v, want %v", c.cfg, c.language, got, c.want)
+		}
+	}
+}
+
+// The wheel follows the language: a Japanese install needs sherpa-onnx for its
+// transcriber, a Spanish one does not pay for it, and neither does a tier
+// that transcribes in the cloud.
+func TestInstallSpeechAddsSherpaForSenseVoice(t *testing.T) {
+	restorePath, restoreCmd, restoreEnv := lookPath, runCmd, runCmdEnv
+	t.Cleanup(func() { lookPath, runCmd, runCmdEnv = restorePath, restoreCmd, restoreEnv })
+	lookPath = func(name string) (string, error) { return "/usr/bin/" + name, nil }
+	runCmdEnv = func(context.Context, []string, []string) (string, error) {
+		return `{"stt_engine":"sensevoice","stt_model":"m"}`, nil
+	}
+	for _, c := range []struct {
+		language string
+		needSTT  bool
+		want     bool
+	}{{"ja", true, true}, {"es", true, false}, {"ja", false, false}} {
+		home := t.TempDir()
+		python := speechVenvPython(home)
+		if err := os.MkdirAll(filepath.Dir(python), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(python, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var installed []string
+		runCmd = func(_ context.Context, argv []string) (string, error) {
+			if len(argv) > 1 && argv[1] == "install" {
+				installed = argv
+			}
+			return "", nil
+		}
+		if _, err := InstallSpeech(context.Background(), home, c.language, SpeechConfig{}, c.needSTT, true, false, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Contains(installed, sherpaOnnxSpec); got != c.want {
+			t.Errorf("%s, local transcription %v: sherpa-onnx installed = %v, want %v", c.language, c.needSTT, got, c.want)
+		}
 	}
 }
