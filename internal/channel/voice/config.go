@@ -142,8 +142,9 @@ type Config struct {
 	IgnoredChime *bool `json:"ignored_chime,omitempty"`
 	// ClearVoice cleans the synthesized voice before it reaches the speakers
 	// — rumble and hiss filtered out, every sentence brought to one loudness
-	// with its peaks held under full scale (clarity.go) — so it is clear over
-	// music and the same on every platform. On unless set to false.
+	// with its peaks held under full scale (internal/clarity) — so it is
+	// clear over music and the same on every platform. On unless set to
+	// false.
 	ClearVoice *bool `json:"clear_voice,omitempty"`
 
 	// VADRatio is how far above the noise floor speech has to rise;

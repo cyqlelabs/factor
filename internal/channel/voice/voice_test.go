@@ -1985,8 +1985,8 @@ func TestSpeakClearsTheVoiceUnlessTurnedOff(t *testing.T) {
 			t.Fatal(err)
 		}
 		waitUntil(t, func() bool { return len(h.speaker.heard()) >= len(quiet) })
-		heard := rmsDB(toFloat(h.speaker.heard()[:len(quiet)]))
-		in := rmsDB(toFloat(quiet))
+		heard := 20 * math.Log10(rms(h.speaker.heard()[:len(quiet)])/32768)
+		in := 20 * math.Log10(rms(quiet)/32768)
 		if clear && heard < in+6 {
 			t.Errorf("clear_voice on: the speakers got %.1f dBFS for a %.1f dBFS synthesis", heard, in)
 		}

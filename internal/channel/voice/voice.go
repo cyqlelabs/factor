@@ -21,6 +21,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/channel"
 	"github.com/cyqlelabs/factor/internal/channel/phone"
+	"github.com/cyqlelabs/factor/internal/clarity"
 	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
@@ -1230,7 +1231,7 @@ func (v *Voice) playStream(ctx context.Context, client *speechClient, next func(
 			continue
 		}
 		if v.cfg.clearVoice() {
-			clearSpeech(r.pcm)
+			clarity.Speech(r.pcm)
 		}
 		scalePCM(r.pcm, v.cfg.OutputVolume)
 		v.echo.record(r.chunk)
