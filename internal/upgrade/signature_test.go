@@ -28,7 +28,16 @@ var shippedKeys = releaseKeys
 
 func TestMain(m *testing.M) {
 	releaseKeys = nil
-	os.Exit(m.Run())
+	// A release check caches its answer under the home. Left at the real one, a
+	// test run told the Factor installed here that v9.9.9 was out.
+	home, err := os.MkdirTemp("", "factor-upgrade-test")
+	if err != nil {
+		panic(err)
+	}
+	_ = os.Setenv("FACTOR_HOME", home)
+	code := m.Run()
+	_ = os.RemoveAll(home)
+	os.Exit(code)
 }
 
 // A malformed key in a shipped build refuses every release, with no signed
