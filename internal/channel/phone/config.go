@@ -329,9 +329,12 @@ func (c Config) localTTS() bool { return c.TTS.Provider == providerLocalOpenAI }
 // managedSpeech reports whether a local tier is served by the speech server
 // Factor runs itself, rather than one the user pointed it at. Only the managed
 // one is installed, supervised, and handed this boot's secret.
-func (c Config) managedSpeech() bool {
-	managed := speechBaseURL(c.SpeechServer)
-	return (c.localSTT() && c.STT.BaseURL == managed) || (c.localTTS() && c.TTS.BaseURL == managed)
+func (c Config) managedSpeech() bool { return c.managed(c.STT) || c.managed(c.TTS) }
+
+// managed is the same question about one tier. The two may point at different
+// servers, and only Factor's own may see the secret.
+func (c Config) managed(e AudioEndpoint) bool {
+	return e.Provider == providerLocalOpenAI && e.BaseURL == speechBaseURL(c.SpeechServer)
 }
 
 // webhookPort is where Patter's own server listens — the port the carrier

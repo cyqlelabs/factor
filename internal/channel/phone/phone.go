@@ -83,7 +83,7 @@ func New(cfg Config, b *bus.MessageBus) (*Phone, error) {
 }
 
 // newBridgeToken mints the shared secret for this boot. It only ever travels
-// from Factor to its own child process, through the environment.
+// from Factor to its own child processes, on their standard input.
 func newBridgeToken() string {
 	buf := make([]byte, 32)
 	// crypto/rand does not fail in practice; a time-derived token is still
@@ -173,7 +173,21 @@ func (p *Phone) shellConfig() (shellConfig, error) {
 	p.mu.Lock()
 	p.effective = effective
 	p.mu.Unlock()
+	p.bridge.bindSpeech(p.speechUpstream(effective))
 	return renderShellConfig(effective, p.bridge.port(), p.token), nil
+}
+
+// speechUpstream is the server the bridge renders a call's sentences on, which
+// is none on the cloud tier: there the shell streams from the provider itself.
+func (p *Phone) speechUpstream(cfg Config) speechUpstream {
+	if !cfg.localTTS() {
+		return speechUpstream{}
+	}
+	up := speechUpstream{baseURL: cfg.TTS.BaseURL}
+	if cfg.managed(cfg.TTS) {
+		up.token = p.token
+	}
+	return up
 }
 
 // Tier reports the speech tier actually in force, which is the configured one

@@ -97,8 +97,11 @@ func TestFindVoiceShellPythonNeedsBothTheVenvAndThePackage(t *testing.T) {
 	if !strings.Contains(shell.commands(), "importlib.metadata") {
 		t.Errorf("the package probe did not query the distribution:\n%s", shell.commands())
 	}
-	if !strings.Contains(shell.commands(), PackageName) {
-		t.Error("the probe did not name the package it needs")
+	// A venv from before the voice detector has Patter and not its runtime.
+	for _, needed := range []string{PackageName, "onnxruntime", "numpy"} {
+		if !strings.Contains(shell.commands(), "'"+needed+"'") {
+			t.Errorf("the probe did not ask for %s", needed)
+		}
 	}
 }
 
@@ -502,32 +505,67 @@ func TestScriptPointsTheTelnyxWebhookAtThisShell(t *testing.T) {
 }
 
 // Patter attaches the number to Factor on Twilio and not on Telnyx, so the
-// shell does it — a number bound to no application rings nowhere.
+// shell does it — a number bound to no application rings nowhere. The carrier
+// here answers the way Telnyx does: a number's settings live under its id, and
+// asking for them by the number itself is a 404.
 func TestScriptBindsTheTelnyxNumberToTheApplication(t *testing.T) {
-	var mu sync.Mutex
-	var seen []carrierCall
-	carrier := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body := map[string]string{}
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		mu.Lock()
-		seen = append(seen, carrierCall{r.Method, r.URL.EscapedPath(), body, r.Header.Get("Authorization")})
-		mu.Unlock()
-		_, _ = w.Write([]byte(`{"data":{}}`))
-	}))
-	defer carrier.Close()
+	const id = "1293384261075731499"
+	for _, tc := range []struct {
+		name, listed, connection string
+		attaches                 bool
+		logged                   string
+	}{
+		{"assigned to nothing", "+15550002222", "", true, "number attached"},
+		{"assigned to another application", "+15550002222", "999", true, "number attached"},
+		{"already ours", "+15550002222", "285123", false, ""},
+		{"not on this account", "+155500022229", "", false, "not on this telnyx account"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var seen []carrierCall
+			carrier := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body := map[string]string{}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				mu.Lock()
+				seen = append(seen, carrierCall{r.Method, r.URL.EscapedPath(), body, r.Header.Get("Authorization")})
+				mu.Unlock()
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/v2/phone_numbers" &&
+					r.URL.Query().Get("filter[phone_number]") == "+15550002222":
+					_, _ = fmt.Fprintf(w, `{"data":[{"id":%q,"phone_number":%q,"connection_id":%q}]}`,
+						id, tc.listed, tc.connection)
+				case r.URL.Path == "/v2/phone_numbers/"+id+"/voice":
+					_, _ = w.Write([]byte(`{"data":{}}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer carrier.Close()
 
-	runShellFunc(t, carrier.URL, "mod.bind_telnyx_number()")
+			out := runShellFunc(t, carrier.URL, "mod.bind_telnyx_number()")
 
-	mu.Lock()
-	defer mu.Unlock()
-	if len(seen) != 1 {
-		t.Fatalf("the carrier saw %d requests, want 1: %+v", len(seen), seen)
-	}
-	if seen[0].method != http.MethodPatch || seen[0].path != "/v2/phone_numbers/%2B15550002222/voice" {
-		t.Errorf("bind = %s %s", seen[0].method, seen[0].path)
-	}
-	if seen[0].body["connection_id"] != "285123" {
-		t.Errorf("connection_id = %q", seen[0].body["connection_id"])
+			mu.Lock()
+			defer mu.Unlock()
+			if !strings.Contains(out, tc.logged) {
+				t.Errorf("the log does not say %q:\n%s", tc.logged, out)
+			}
+			want := 1
+			if tc.attaches {
+				want = 2
+			}
+			if len(seen) != want {
+				t.Fatalf("the carrier saw %d requests, want %d: %+v", len(seen), want, seen)
+			}
+			if !tc.attaches {
+				return
+			}
+			if seen[1].method != http.MethodPatch || seen[1].path != "/v2/phone_numbers/"+id+"/voice" {
+				t.Errorf("bind = %s %s", seen[1].method, seen[1].path)
+			}
+			if seen[1].body["connection_id"] != "285123" {
+				t.Errorf("connection_id = %q", seen[1].body["connection_id"])
+			}
+		})
 	}
 }
 

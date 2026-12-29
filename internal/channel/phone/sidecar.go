@@ -178,6 +178,11 @@ func (s *supervisor) spawnAndWait(ctx context.Context) error {
 		s.setDown("%v", err)
 		return err
 	}
+	tunnel, err := tunnelEnv(ctx, s.cfg, s.home)
+	if err != nil {
+		s.setDown("%v", err)
+		return err
+	}
 	shell, err := s.shellCfg()
 	if err != nil {
 		s.setDown("%v", err)
@@ -197,7 +202,7 @@ func (s *supervisor) spawnAndWait(ctx context.Context) error {
 	// The configuration rides stdin, never argv or the environment: it carries
 	// this boot's bridge token, which also unlocks Factor's own speech server,
 	// and both are one read of /proc away for any process of this user.
-	cmd.Env = childproc.Quiet(os.Environ())
+	cmd.Env = append(childproc.Quiet(os.Environ()), tunnel...)
 	cmd.Stdin = bytes.NewReader(append(blob, '\n'))
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Cancel = func() error { childproc.Stop(cmd.Process); return nil }

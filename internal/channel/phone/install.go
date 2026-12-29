@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/childproc"
+	"github.com/cyqlelabs/factor/internal/memory"
 )
 
 // Patter is a Python package, so the voice shell needs an interpreter Factor
@@ -26,10 +27,11 @@ var voiceShellScript []byte
 
 const (
 	// PackageSpec pins the Patter release the embedded shell script is written
-	// against. Bump it together with the script.
-	PackageSpec = "getpatter==0.6.2"
+	// against. Bump it together with the script. The silero extra is the voice
+	// detector that tells the shell where a caller's sentence ends.
+	PackageSpec = "getpatter[silero]==0.6.2"
 
-	// PackageName is the distribution the venv is probed for.
+	// PackageName is the distribution PackageSpec installs.
 	PackageName = "getpatter"
 
 	// MinPythonMinor is the oldest Python 3.x minor Patter supports.
@@ -38,8 +40,8 @@ const (
 	// unixInstallHint and windowsInstallHint are what a user is told to run
 	// when the automatic install is off or has failed. Windows keeps a venv's
 	// programs in Scripts, not bin, so one string cannot serve both.
-	unixInstallHint    = "python3 -m venv ~/.factor/voice-venv && ~/.factor/voice-venv/bin/pip install " + PackageSpec
-	windowsInstallHint = `py -m venv %USERPROFILE%\.factor\voice-venv && %USERPROFILE%\.factor\voice-venv\Scripts\pip install ` + PackageSpec
+	unixInstallHint    = "python3 -m venv ~/.factor/voice-venv && ~/.factor/voice-venv/bin/pip install '" + PackageSpec + "'"
+	windowsInstallHint = `py -m venv %USERPROFILE%\.factor\voice-venv && %USERPROFILE%\.factor\voice-venv\Scripts\pip install "` + PackageSpec + `"`
 
 	// InstallTimeout bounds one install attempt (the wheels are chunky).
 	InstallTimeout = 15 * time.Minute
@@ -115,14 +117,15 @@ func FindVoiceShellPython(home string) (string, bool) {
 	return python, true
 }
 
-// hasPatter asks the interpreter whether the pinned distribution is installed.
-// Querying the distribution (not an import name) keeps this working across
-// Patter's own module renames.
+// hasPatter asks the interpreter whether everything PackageSpec brings is
+// installed: a venv built before the voice detector was asked for has Patter and
+// not the runtime under it. Querying distributions (not import names) keeps this
+// working across Patter's own module renames.
 func hasPatter(python string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, err := runCmd(ctx, []string{python, "-c",
-		"import importlib.metadata as m; m.version('" + PackageName + "')"})
+		"import importlib.metadata as m; [m.version(p) for p in ('" + PackageName + "', 'onnxruntime', 'numpy')]"})
 	return err == nil
 }
 
@@ -202,7 +205,8 @@ func Install(ctx context.Context, home string, progress Progress) (string, error
 		}
 	}
 	progress.emit("installing %s…", PackageSpec)
-	if out, err := runCmd(ctx, []string{venvPip(home), "install", "--upgrade", PackageSpec}); err != nil {
+	install := append([]string{venvPip(home), "install", "--upgrade"}, memory.Pinned(PackageSpec)...)
+	if out, err := runCmd(ctx, install); err != nil {
 		return "", fmt.Errorf("could not install %s: %v\n%s", PackageSpec, err, lastLines(out, 12))
 	}
 	path, ok := FindVoiceShellPython(home)

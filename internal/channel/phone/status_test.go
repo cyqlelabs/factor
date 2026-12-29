@@ -46,10 +46,10 @@ func TestDescribeReportsTheLocalSpeechStack(t *testing.T) {
 		"language": "es",
 		"stt": {"provider": "local-openai"},
 		"tts": {"provider": "local-openai"},
-		"speech_server": {"whisper_model": "small", "whisper_device": "cuda",
+		"speech_server": {"port": %d, "whisper_model": "small", "whisper_device": "cuda",
 			"piper_voice": "es_ES-davefx-medium"},
 		"control_api_base": %q
-	}`, shell.URL))
+	}`, freePort(t), shell.URL))
 
 	status := Describe(context.Background(), raw, t.TempDir())
 	if status.Tier != "tier 4 · fully local audio" {

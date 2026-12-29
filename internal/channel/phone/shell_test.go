@@ -65,14 +65,14 @@ func TestRenderShellConfigCoversEveryTier(t *testing.T) {
 			},
 			wantTier: 3,
 			want: func(t *testing.T, s shellConfig) {
-				if s.TTS.BaseURL != "http://127.0.0.1:8000/v1" || s.TTS.Voice != "es_ES-sharvard-medium" {
-					t.Errorf("local tts = %+v", s.TTS)
+				if s.TTS.BaseURL != "http://127.0.0.1:9999/v1" || s.TTS.Voice != "es_ES-sharvard-medium" {
+					t.Errorf("local tts = %+v, want it fetched through the bridge", s.TTS)
 				}
 				if s.TTS.Format != localAudioFmt {
 					t.Errorf("local tts format = %q, want %q", s.TTS.Format, localAudioFmt)
 				}
-				if s.TTS.APIKey != "" {
-					t.Error("a local speech server must not be handed the ElevenLabs key")
+				if s.TTS.APIKey != "bridge-token" {
+					t.Error("the bridge answers only to its own token")
 				}
 				if s.STT.Provider != providerDeepgram {
 					t.Errorf("stt should still be cloud, got %q", s.STT.Provider)
@@ -92,7 +92,7 @@ func TestRenderShellConfigCoversEveryTier(t *testing.T) {
 				if s.STT.BaseURL == "" || s.TTS.BaseURL == "" {
 					t.Errorf("both stages should be local: %+v %+v", s.STT, s.TTS)
 				}
-				if s.STT.APIKey != "" || s.TTS.APIKey != "" {
+				if s.STT.APIKey != "" || s.TTS.APIKey != "bridge-token" {
 					t.Error("the fully local tier needs no cloud credentials")
 				}
 			},

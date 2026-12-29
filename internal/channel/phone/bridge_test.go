@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -791,5 +793,77 @@ func TestSSEStreamIgnoresSpeechAfterTheAnswer(t *testing.T) {
 	stream.Say("late words")
 	if strings.Contains(rec.Body.String(), "late words") {
 		t.Errorf("speech was written after the stream closed:\n%s", rec.Body.String())
+	}
+}
+
+// A call's sentences are fetched through the bridge, which levels them: the
+// quiet clip and the loud one a synthesizer returns reach the caller at one
+// loudness, asked for with the server's own secret and not the bridge's.
+func TestBridgeLevelsWhatTheSynthesizerRenders(t *testing.T) {
+	clip := func(peak float64) []byte {
+		pcm := make([]byte, 2*24000)
+		for i := 0; i < len(pcm)/2; i++ {
+			v := int16(peak * 32767 * math.Sin(2*math.Pi*440*float64(i)/24000))
+			binary.LittleEndian.PutUint16(pcm[2*i:], uint16(v))
+		}
+		return pcm
+	}
+	rms := func(pcm []byte) float64 {
+		var sum float64
+		for i := 0; i+1 < len(pcm); i += 2 {
+			v := float64(int16(binary.LittleEndian.Uint16(pcm[i:])))
+			sum += v * v
+		}
+		return math.Sqrt(sum / float64(len(pcm)/2))
+	}
+	synth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer speech-secret" {
+			t.Errorf("the synthesizer was asked with %q", got)
+		}
+		var body struct{ Input string }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "audio/pcm")
+		switch body.Input {
+		case "quiet":
+			_, _ = w.Write(clip(0.08))
+		case "loud":
+			_, _ = w.Write(clip(0.6))
+		default:
+			http.Error(w, "input is required", http.StatusBadRequest)
+		}
+	}))
+	defer synth.Close()
+
+	tb := newTestBridge(t, nil)
+	if resp := tb.post(t, "/v1/audio/speech", map[string]string{"input": "quiet"}, nil); resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("with no local voice the bridge answered %d, want 503", resp.StatusCode)
+	}
+	tb.bindSpeech(speechUpstream{baseURL: synth.URL, token: "speech-secret"})
+
+	heard := map[string]float64{}
+	for _, input := range []string{"quiet", "loud"} {
+		resp := tb.post(t, "/v1/audio/speech", map[string]string{"input": input}, nil)
+		pcm, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != http.StatusOK || len(pcm) != 2*24000 {
+			t.Fatalf("%s: HTTP %d, %d bytes, %v", input, resp.StatusCode, len(pcm), err)
+		}
+		if got := resp.Header.Get("Content-Type"); got != "audio/pcm" {
+			t.Errorf("%s came back as %q", input, got)
+		}
+		heard[input] = rms(pcm)
+	}
+	if gap := math.Abs(20 * math.Log10(heard["quiet"]/heard["loud"])); gap > 0.5 {
+		t.Errorf("the quiet and the loud sentence reached the caller %.1f dB apart", gap)
+	}
+
+	if resp := tb.post(t, "/v1/audio/speech", map[string]string{"input": ""}, nil); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("a refusal came back as %d, want the synthesizer's own 400", resp.StatusCode)
+	}
+	if resp := tb.post(t, "/v1/audio/speech", nil, map[string]string{"Authorization": "Bearer wrong"}); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("a stranger got %d, want 401", resp.StatusCode)
+	}
+	synth.Close()
+	if resp := tb.post(t, "/v1/audio/speech", map[string]string{"input": "quiet"}, nil); resp.StatusCode != http.StatusBadGateway {
+		t.Errorf("a dead synthesizer came back as %d, want 502", resp.StatusCode)
 	}
 }

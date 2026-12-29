@@ -18,18 +18,20 @@ What it does:
     Factor placed can report its outcome into the conversation that asked for
     it.
 
-Everything Patter-specific is confined to build_stt/build_tts/build_llm and
-main(); the rest is standard library.
+Everything Patter-specific is confined to build_stt/build_tts/build_llm,
+guard_calls and main(); the rest is standard library.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import importlib
 import inspect
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -45,6 +47,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 os.environ.setdefault("PATTER_OTEL_ENABLED", "0")
 os.environ.setdefault("OTEL_SDK_DISABLED", "true")
 os.environ.setdefault("DO_NOT_TRACK", "1")
+os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")  # the voice detector runs on onnxruntime
 
 # ---------------------------------------------------------------- configuration
 
@@ -167,24 +170,42 @@ def carrier_hangup(call_sid: str) -> None:
         log("carrier hangup failed", call=call_sid, error=repr(exc))
 
 
+def telnyx_number(number: str) -> dict:
+    """Telnyx's own record of a number. Its settings are addressed by the id in
+    here: asked for by the number itself, Telnyx answers 404."""
+    query = urllib.parse.urlencode({"filter[phone_number]": number})
+    with urllib.request.urlopen(
+        telnyx_request(f"/v2/phone_numbers?{query}", method="GET"), timeout=10
+    ) as response:
+        found = json.loads(response.read() or b"{}").get("data") or []
+    for entry in found:
+        if entry.get("phone_number") == number:
+            return entry
+    raise LookupError(f"{number} is not on this telnyx account")
+
+
 def bind_telnyx_number() -> None:
     """Attach the number to the Call Control Application.
 
     Patter does this for Twilio on every start and for Telnyx never, so Factor
     does it: a number that answers to no application rings nowhere."""
-    number = urllib.parse.quote(CARRIER.get("phone_number", ""), safe="")
+    app = CARRIER.get("connection_id", "")
     try:
+        entry = telnyx_number(CARRIER.get("phone_number", ""))
+        if entry.get("connection_id") == app:
+            return
         with urllib.request.urlopen(
-            telnyx_request(f"/v2/phone_numbers/{number}/voice",
-                           {"connection_id": CARRIER.get("connection_id", "")}, method="PATCH"),
+            telnyx_request(f"/v2/phone_numbers/{entry['id']}/voice",
+                           {"connection_id": app}, method="PATCH"),
             timeout=10,
         ) as response:
             response.read()
     except Exception as exc:  # noqa: BLE001
-        # Not fatal: a number already assigned in the portal works fine, and
-        # this is the one call that fails when it is assigned to something else
-        # on purpose.
+        # Not fatal: the shell can still place calls and answer once the number
+        # is assigned in the portal.
         log("could not attach the number to the telnyx application", error=repr(exc))
+        return
+    log("number attached to the telnyx application", number=entry["phone_number"])
 
 
 def point_telnyx_webhook(url: str) -> None:
@@ -235,9 +256,29 @@ async def register_telnyx_webhook(phone) -> None:
     except Exception as exc:  # noqa: BLE001
         log("the tunnel never came up; leaving the telnyx webhook alone", error=repr(exc))
         return
-    host = str(hostname).split("://", 1)[-1].strip("/")
+    host = public_host(str(hostname))
     await asyncio.to_thread(bind_telnyx_number)
     await asyncio.to_thread(point_telnyx_webhook, f"https://{host}/webhooks/telnyx/voice")
+
+
+def public_host(url: str) -> str:
+    """The bare hostname of a public address. Patter puts its own scheme in
+    front, so an address that brings one sends the carrier's audio nowhere."""
+    return url.split("://", 1)[-1].strip("/")
+
+
+# The RFC 8410 header that turns a bare Ed25519 public key into its DER form.
+_ED25519_DER = bytes.fromhex("302a300506032b6570032100")
+
+
+def telnyx_public_key(key: str) -> str:
+    """Telnyx hands out the bare 32 bytes. Patter loads only the DER form, and
+    calls every webhook badly signed when it is given the other."""
+    try:
+        raw = base64.b64decode(key, validate=True)
+    except ValueError:
+        die("channels.phone.telnyx_public_key is not a Telnyx public key; copy it from Auth → API Keys")
+    return base64.b64encode(_ED25519_DER + raw).decode() if len(raw) == 32 else key
 
 
 def caller_allowed(number: str) -> bool:
@@ -327,6 +368,103 @@ def build_local(factory, base_url: str, what: str, **kwargs):
     )
 
 
+# How long the caller has to be quiet for a sentence to be over, the longest one
+# held before it is transcribed anyway, how much is kept from before the detector
+# was sure it heard a voice, and the least worth transcribing.
+SENTENCE_PAUSE_S = 0.6
+SENTENCE_MAX_S = 25.0
+SENTENCE_LEAD_IN_S = 0.6
+SENTENCE_MIN_S = 0.2
+_PCM_BYTES_PER_S = 16000 * 2
+
+
+def whole_sentences(transcriber):
+    """Patter's Whisper adapter uploads one blind second after another, so a
+    sentence reaches the model in pieces cut mid-word and each piece is answered
+    as a turn of its own. This holds the audio from the moment the caller starts
+    speaking until they stop, and sends it once."""
+    class WholeSentences(transcriber):
+        _speaking = False
+        _spoken = 0
+
+        async def connect(self):
+            await super().connect()
+            self._in_order = asyncio.Lock()
+
+        def speech_started(self):
+            if not self._speaking:
+                self._speaking, self._spoken = True, 0
+
+        async def send_audio(self, audio_chunk):
+            self._audio_bytes_sent += len(audio_chunk)
+            self._buffer.extend(audio_chunk)
+            if not self._speaking:
+                del self._buffer[:-int(SENTENCE_LEAD_IN_S * _PCM_BYTES_PER_S)]
+                return
+            self._spoken += len(audio_chunk)
+            if len(self._buffer) >= SENTENCE_MAX_S * _PCM_BYTES_PER_S:
+                self.finalize()
+                self.speech_started()
+
+        def finalize(self):
+            """The caller stopped. Patter calls this as its detector says so."""
+            if not self._speaking:
+                return
+            self._speaking = False
+            sentence = bytes(self._buffer)
+            self._buffer.clear()
+            if self._spoken < SENTENCE_MIN_S * _PCM_BYTES_PER_S:
+                return
+            task = asyncio.create_task(self._transcribe_and_enqueue(sentence))
+            self._pending.add(task)
+            task.add_done_callback(self._pending.discard)
+
+        async def _transcribe_and_enqueue(self, pcm_data):
+            async with self._in_order:
+                await super()._transcribe_and_enqueue(pcm_data)
+
+        async def close(self):
+            self._buffer.clear()
+            await super().close()
+
+    return WholeSentences
+
+
+def build_vad(stt):
+    """The voice detector for one call: it closes the caller's sentences and
+    notices them talking over the agent."""
+    try:
+        from getpatter.providers.silero_vad import SileroVAD
+    except ImportError as exc:
+        die(f"this Python has no voice detector ({exc}); install Patter with its silero extra: "
+            "pip install 'getpatter[silero]'")
+
+    vad = SileroVAD.for_phone_call(min_silence_duration=SENTENCE_PAUSE_S)
+    if not hasattr(stt, "speech_started"):
+        return vad  # a streaming transcriber finds the sentences itself
+    detect, reset = vad.process_frame, vad.reset
+
+    async def process_frame(pcm_chunk, sample_rate):
+        event = await detect(pcm_chunk, sample_rate)
+        if event is not None and event.type == "speech_start":
+            stt.speech_started()
+        return event
+
+    def reset_between_turns():
+        # A reset detector never reports the end of what it was hearing.
+        stt.finalize()
+        reset()
+
+    vad.process_frame, vad.reset = process_frame, reset_between_turns
+    return vad
+
+
+def build_ears() -> dict:
+    """What hears the caller: a transcriber, and the detector that drives it."""
+    stt = build_stt()
+    return {"stt": stt, "vad": build_vad(stt)}
+
+
 def build_stt():
     stt = CFG["stt"]
     provider = stt.get("provider")
@@ -351,12 +489,12 @@ def build_stt():
             # a name the adapter accepts and put the real one back afterwards:
             # it is read off the instance on every request.
             wanted = kwargs.pop("model")
-            adapter = build_local(whisper.STT, stt["base_url"], "stt",
+            adapter = build_local(whole_sentences(whisper.STT), stt["base_url"], "stt",
                                   model=_OPENAI_STT_MODEL, **kwargs)
             if wanted:
                 adapter.model = wanted
             return adapter
-        return build(whisper.STT, **kwargs)
+        return build(whole_sentences(whisper.STT), **kwargs)
     die(f"unknown stt provider {provider!r}")
 
 
@@ -446,7 +584,7 @@ class Calls:
                         local_id = candidate
                         del self.pending[candidate]
                         break
-            self.live[patter_id] = {"local": local_id, "machine": False, "timer": None}
+            self.live[patter_id] = {"local": local_id, "machine": False, "timer": None, "said": []}
             return local_id
 
     def get(self, patter_id: str) -> dict | None:
@@ -472,6 +610,180 @@ class Calls:
 CALLS = Calls()
 
 
+# ------------------------------------------------------------- admitting calls
+
+
+class Admitted:
+    """The calls this shell knows to be real.
+
+    Patter checks the carrier's signature on webhooks and checks nothing on the
+    socket that carries a call's audio, where the caller's number is whatever
+    the first frame says it is. That socket is public, so anyone who found the
+    address could speak to the agent as its owner. A stream is therefore let in
+    only for a call id the carrier announced in a signed webhook, or one it
+    returned when this shell dialled.
+
+    The direction is kept too, because Patter reports every call as inbound."""
+
+    KEPT = 256
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._calls: dict[str, dict] = {}
+
+    def add(self, call_id: str, direction: str, callee: str = "") -> None:
+        if not call_id:
+            return
+        with self._lock:
+            self._calls[call_id] = {"direction": direction, "callee": callee}
+            while len(self._calls) > self.KEPT:
+                del self._calls[next(iter(self._calls))]
+
+    def get(self, call_id: str) -> dict | None:
+        with self._lock:
+            return self._calls.get(call_id)
+
+
+ADMITTED = Admitted()
+
+
+def admit_signed_webhook(raw_body: bytes) -> None:
+    """Remember the call a verified Telnyx webhook is about."""
+    try:
+        payload = json.loads(raw_body)["data"]["payload"]
+        outbound = payload.get("direction") == "outgoing"
+        ADMITTED.add(payload.get("call_control_id", ""),
+                     "outbound" if outbound else "inbound", payload.get("to", ""))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return  # not about a call; Patter answers it
+
+
+class CallAudio:
+    """An admitted call's socket, with the frames read to admit it put back."""
+
+    def __init__(self, websocket, frames: list[str], encoding: str) -> None:
+        self._websocket = websocket
+        self._frames = frames
+        self._alaw = encoding == "PCMA"
+
+    def __getattr__(self, name: str):
+        return getattr(self._websocket, name)
+
+    async def accept(self) -> None:
+        return  # accepted already, to read the first frames
+
+    async def receive_text(self) -> str:
+        raw = self._frames.pop(0) if self._frames else await self._websocket.receive_text()
+        return alaw_to_ulaw(raw) if self._alaw else raw
+
+
+def alaw_to_ulaw(raw: str) -> str:
+    """Telnyx streams a call in the codec the phone network gave it, which
+    outside North America is often A-law. Patter reads every call as mu-law,
+    and one read as the other is noise."""
+    import audioop  # Patter brings the backport where Python dropped it
+
+    frame = json.loads(raw)
+    media = frame.get("media")
+    if frame.get("event") != "media" or not media or not media.get("payload"):
+        return raw
+    pcm = audioop.alaw2lin(base64.b64decode(media["payload"]), 2)
+    media["payload"] = base64.b64encode(audioop.lin2ulaw(pcm, 2)).decode()
+    return json.dumps(frame)
+
+
+async def admit_stream(websocket) -> CallAudio | None:
+    """Read a media stream up to the frame that names its call, and hand it on
+    only if the call is one the carrier vouched for."""
+    await websocket.accept()
+    frames: list[str] = []
+    start: dict = {}
+    try:
+        async with asyncio.timeout(10):
+            while not start and len(frames) < 5:
+                raw = await websocket.receive_text()
+                frames.append(raw)
+                frame = json.loads(raw)
+                if frame.get("event") == "start":
+                    start = frame.get("start") or {}
+    except Exception as exc:  # noqa: BLE001 - whatever it is, it is not a call
+        log("a media stream never said which call it carries", error=repr(exc))
+        return None
+    call_id = str(start.get("call_control_id") or start.get("callSid") or "")
+    if ADMITTED.get(call_id) is None:
+        log("refusing a media stream for a call the carrier never announced",
+            call=repr(call_id[:80]), claims=repr(str(start.get("from", ""))[:40]))
+        await websocket.close(code=1008)
+        return None
+    encoding = str((start.get("media_format") or start.get("mediaFormat") or {}).get("encoding", ""))
+    if encoding and encoding not in ("PCMU", "PCMA", "audio/x-mulaw"):
+        log("the carrier is streaming a codec this shell cannot read; the caller will not be understood",
+            encoding=encoding)
+    return CallAudio(websocket, frames, encoding)
+
+
+def guard_stream(bridge):
+    """Wrap Patter's media bridge: admit the call, then give it speech
+    providers of its own. Patter closes them as a call ends, so a shared set
+    answers the first call after a start and is dead air on every one after."""
+    async def guarded(websocket, agent, *args, **kwargs):
+        audio = await admit_stream(websocket)
+        if audio is None:
+            return
+        agent = dataclasses.replace(agent, tts=build_tts(), **build_ears())
+        await bridge(audio, agent, *args, **kwargs)
+    return guarded
+
+
+def remember_dialled(adapter) -> None:
+    """Admit the calls this shell places, whose id the carrier returns."""
+    dial = adapter.initiate_call
+
+    async def initiate_call(self, from_number, to_number, *args, **kwargs):
+        call_id = await dial(self, from_number, to_number, *args, **kwargs)
+        ADMITTED.add(str(call_id), "outbound", to_number)
+        return call_id
+
+    adapter.initiate_call = initiate_call
+
+
+def guard_calls() -> None:
+    """Put the checks above in Patter's way. A release that moved one of these
+    names must stop the shell here rather than take calls unguarded."""
+    name = CARRIER.get("name")
+    if name == "telnyx":
+        from getpatter import server
+        from getpatter.providers.telnyx_adapter import TelnyxAdapter
+        from getpatter.telephony import telnyx
+
+        verify = server._validate_telnyx_signature
+
+        def verified(raw_body, *args, **kwargs) -> bool:
+            genuine = verify(raw_body, *args, **kwargs)
+            if genuine:
+                admit_signed_webhook(raw_body)
+            return genuine
+
+        server._validate_telnyx_signature = verified
+        telnyx.telnyx_stream_bridge = guard_stream(telnyx.telnyx_stream_bridge)
+        remember_dialled(TelnyxAdapter)
+        return
+
+    from getpatter.providers.twilio_adapter import TwilioAdapter
+    from getpatter.telephony import twilio
+
+    answer = twilio.twilio_webhook_handler
+
+    # Patter calls this only once Twilio's signature has checked out.
+    def answered(call_sid, caller, callee, *args, **kwargs):
+        ADMITTED.add(call_sid, "inbound", callee)
+        return answer(call_sid, caller, callee, *args, **kwargs)
+
+    twilio.twilio_webhook_handler = answered
+    twilio.twilio_stream_bridge = guard_stream(twilio.twilio_stream_bridge)
+    remember_dialled(TwilioAdapter)
+
+
 def transcript_tail(entries, limit: int = 20) -> str:
     lines = []
     for entry in (entries or [])[-limit:]:
@@ -492,8 +804,9 @@ def transcript_tail(entries, limit: int = 20) -> str:
 async def on_call_start(event: dict) -> None:
     call_id = str(event.get("call_id") or "")
     caller = str(event.get("caller") or "")
-    callee = str(event.get("callee") or "")
-    direction = str(event.get("direction") or "inbound")
+    admitted = ADMITTED.get(call_id) or {}
+    callee = str(event.get("callee") or admitted.get("callee") or "")
+    direction = admitted.get("direction", "inbound")
 
     if direction == "inbound" and not caller_allowed(caller):
         log("rejecting a caller who is not on the allowlist", caller=caller, call=call_id)
@@ -527,6 +840,13 @@ async def enforce_max_duration(call_id: str) -> None:
     await asyncio.to_thread(carrier_hangup, call_id)
 
 
+async def on_transcript(event: dict) -> None:
+    """Keep what was said. Patter's own transcript reaches on_call_end empty."""
+    live = CALLS.get(str(event.get("call_id") or ""))
+    if live is not None:
+        live["said"].append({"role": event.get("role"), "text": event.get("text")})
+
+
 async def on_call_end(event: dict) -> None:
     call_id = str(event.get("call_id") or "")
     live = CALLS.drop(call_id) or {}
@@ -534,7 +854,7 @@ async def on_call_end(event: dict) -> None:
     if timer is not None:
         timer.cancel()
 
-    transcript = transcript_tail(event.get("transcript"))
+    transcript = transcript_tail(live.get("said"))
     if live.get("machine"):
         status = "voicemail"
     elif not transcript:
@@ -716,20 +1036,35 @@ def build_carrier():
         from getpatter import Telnyx
 
         return build(Telnyx, api_key=CARRIER["api_key"], connection_id=CARRIER["connection_id"],
-                     public_key=CARRIER.get("public_key", ""))
+                     public_key=telnyx_public_key(CARRIER.get("public_key", "")))
     die(f"carrier {name!r} is not wired in this shell")
+
+
+def ignore_tunnel_api_host() -> None:
+    """Keep Patter from reading a failed tunnel as a working one.
+
+    It takes the first trycloudflare.com address cloudflared prints for the
+    tunnel's own, and when the request for a tunnel fails, the address in the
+    error is the API's. The carrier would be pointed at that, and every call
+    lost, behind a shell that reports itself healthy."""
+    from getpatter import tunnel
+
+    tunnel._TUNNEL_URL_RE = re.compile(r"https://((?!api\.)[a-zA-Z0-9-]+\.trycloudflare\.com)")
 
 
 async def main() -> None:
     from getpatter import Patter
 
+    guard_calls()
     carrier = build_carrier()
     quick_tunnel = CFG.get("tunnel") == "quick"
+    if quick_tunnel:
+        ignore_tunnel_api_host()
     phone = build(
         Patter,
         carrier=carrier,
         phone_number=CARRIER["phone_number"],
-        webhook_url="" if quick_tunnel else CFG.get("webhook_url", ""),
+        webhook_url="" if quick_tunnel else public_host(CFG.get("webhook_url", "")),
         tunnel=True if quick_tunnel else None,
         persist=False,
     )
@@ -737,9 +1072,9 @@ async def main() -> None:
     agent = build(
         phone.agent,
         system_prompt=SYSTEM_PROMPT,
-        stt=build_stt(),
         llm=build_llm(),
         tts=build_tts(),
+        **build_ears(),
         language=CFG.get("language", "en"),
         first_message=CFG.get("first_message", ""),
         barge_in_threshold_ms=int(CFG.get("barge_in_threshold_ms", 300)),
@@ -757,6 +1092,7 @@ async def main() -> None:
         port=int(CFG.get("webhook_port") or 8000),
         on_call_start=on_call_start,
         on_call_end=on_call_end,
+        on_transcript=on_transcript,
         voicemail_message=CFG.get("voicemail_message") or "",
         # The dashboard fails open without a token, and this process holds
         # carrier credentials: it stays off.

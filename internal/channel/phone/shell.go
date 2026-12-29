@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// Everything the voice shell needs arrives as one JSON blob in its
-// environment: credentials, the speech tier, the allowlists, and where to
+// Everything the voice shell needs arrives as one JSON line on its standard
+// input: credentials, the speech tier, the allowlists, and where to
 // reach the bridge. Rendering it here — in Go, with tests — keeps the Python
 // side a thin, dumb executor of decisions Factor already made.
 
@@ -105,6 +105,7 @@ const (
 
 // renderShellConfig projects the channel config onto the voice shell's own.
 func renderShellConfig(cfg Config, bridgePort int, bridgeToken string) shellConfig {
+	bridgeURL := fmt.Sprintf("http://127.0.0.1:%d", bridgePort)
 	stt := shellSTT{Provider: cfg.STT.Provider, Model: cfg.STT.Model, Language: cfg.Language}
 	switch cfg.STT.Provider {
 	case providerDeepgram:
@@ -124,7 +125,7 @@ func renderShellConfig(cfg Config, bridgePort int, bridgeToken string) shellConf
 		// server's own (faster-whisper sizes, Hugging Face repo names), so
 		// pass through whatever was configured and let it default otherwise.
 		stt.BaseURL = cfg.STT.BaseURL
-		if cfg.managedSpeech() {
+		if cfg.managed(cfg.STT) {
 			stt.APIKey = bridgeToken
 		}
 	}
@@ -141,7 +142,11 @@ func renderShellConfig(cfg Config, bridgePort int, bridgeToken string) shellConf
 			tts.Voice = cfg.VoiceID
 		}
 	case providerLocalOpenAI:
-		tts.BaseURL = cfg.TTS.BaseURL
+		// The bridge stands in front of the speech server, to level what it
+		// renders (handleSpeech), so the shell needs neither the server's
+		// address nor its secret.
+		tts.BaseURL = bridgeURL + "/v1"
+		tts.APIKey = bridgeToken
 		// Patter's OpenAI adapter asks for "pcm" and resamples 24 kHz down to
 		// the phone band, whatever this says; the field is here so the shell
 		// config records what actually crosses the wire.
@@ -149,16 +154,13 @@ func renderShellConfig(cfg Config, bridgePort int, bridgeToken string) shellConf
 		if tts.Model == "" {
 			tts.Model = localTTSModel
 		}
-		if cfg.managedSpeech() {
-			tts.APIKey = bridgeToken
-		}
 	}
 
 	return shellConfig{
 		ControlHost:        "127.0.0.1",
 		ControlPort:        cfg.SidecarPort,
 		WebhookPort:        cfg.webhookPort(),
-		BridgeURL:          fmt.Sprintf("http://127.0.0.1:%d", bridgePort),
+		BridgeURL:          bridgeURL,
 		BridgeToken:        bridgeToken,
 		Carrier:            renderCarrier(cfg),
 		STT:                stt,
@@ -225,8 +227,9 @@ func firstMessage(language string) string {
 }
 
 // longTurnMessage is the filler the shell speaks when a turn outruns the
-// silence a caller will tolerate. Factor's turns are not streamed, so this is
-// the difference between "thinking" and "the line went dead".
+// silence a caller will tolerate. A turn working through tools may have nothing
+// to stream yet, and this is the difference between "thinking" and "the line
+// went dead".
 func longTurnMessage(language string) string {
 	if isSpanish(language) {
 		return "Dame un segundo, lo estoy viendo…"

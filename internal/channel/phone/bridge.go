@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/channel"
+	"github.com/cyqlelabs/factor/internal/clarity"
 )
 
 // The bridge is the agent's half of the voice link: an OpenAI-compatible
@@ -25,7 +27,7 @@ import (
 // agent) cancels the HTTP request, which cancels the turn.
 //
 // It never leaves 127.0.0.1 and it is guarded by a bearer secret regenerated
-// on every boot and handed to the voice shell through its environment.
+// on every boot and handed to the voice shell on its standard input.
 
 // TurnFunc runs one synchronous turn (wired to Loop.ProcessDirectNotice).
 // notice carries what the agent says on its way to the reply, as it says it.
@@ -71,6 +73,7 @@ type bridge struct {
 	run     TurnFunc
 	calls   map[string]*callInfo
 	aliases map[string]string // voice shell session id -> call id
+	speech  speechUpstream
 
 	ln  net.Listener
 	srv *http.Server
@@ -108,6 +111,7 @@ func (b *bridge) runner() TurnFunc {
 func (b *bridge) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/chat/completions", b.handleChat)
+	mux.HandleFunc("POST /v1/audio/speech", b.handleSpeech)
 	mux.HandleFunc("POST /internal/call-event", b.handleCallEvent)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -551,6 +555,70 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+// ---- speech ----------------------------------------------------------------
+
+// speechUpstream is the text-to-speech server behind the bridge.
+type speechUpstream struct {
+	baseURL string
+	token   string // "" for a server the user runs, which is not handed ours
+}
+
+// maxSpeechBytes bounds one synthesized clip: about ten minutes of it.
+const maxSpeechBytes = 30 << 20
+
+func (b *bridge) bindSpeech(up speechUpstream) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.speech = up
+}
+
+// handleSpeech renders one sentence of a call on the local speech server and
+// levels it on the way back. The voice shell fetches its audio here rather
+// than from the server itself because a synthesizer renders each sentence at a
+// loudness of its own, and a phone held to the ear is where that is heard most.
+func (b *bridge) handleSpeech(w http.ResponseWriter, r *http.Request) {
+	if !b.authorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	b.mu.Lock()
+	up := b.speech
+	b.mu.Unlock()
+	if up.baseURL == "" {
+		http.Error(w, "no local text-to-speech server is configured", http.StatusServiceUnavailable)
+		return
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost,
+		up.baseURL+"/audio/speech", http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if up.token != "" {
+		req.Header.Set("Authorization", "Bearer "+up.token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		slog.Warn("the text-to-speech server did not answer a call", "error", err)
+		http.Error(w, "the text-to-speech server did not answer", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	audio, err := io.ReadAll(io.LimitReader(resp.Body, maxSpeechBytes))
+	if err != nil {
+		slog.Warn("the text-to-speech server stopped mid-sentence", "error", err)
+		http.Error(w, "the text-to-speech server stopped mid-sentence", http.StatusBadGateway)
+		return
+	}
+	if resp.StatusCode == http.StatusOK {
+		clarity.Speech(audio)
+	}
+	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(audio)
 }
 
 // ---- call lifecycle --------------------------------------------------------

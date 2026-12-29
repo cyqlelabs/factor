@@ -109,15 +109,25 @@ func TestOnlyTheManagedSpeechServerGetsTheBootSecret(t *testing.T) {
 		c.TTS.Provider = providerLocalOpenAI
 		c.TTS.BaseURL = "http://127.0.0.1:9999/v1"
 	})
-	shell = renderShellConfig(byo, 8724, "boot-secret")
-	if shell.STT.APIKey != "" || shell.TTS.APIKey != "" {
-		t.Errorf("a server the user runs got stt=%q tts=%q, want no secret at all",
-			shell.STT.APIKey, shell.TTS.APIKey)
+	p := &Phone{token: "boot-secret"}
+	if up := p.speechUpstream(managed); up.token != "boot-secret" || up.baseURL != managed.TTS.BaseURL {
+		t.Errorf("the bridge renders on %+v, want the managed server and its secret", up)
 	}
-	for _, key := range []string{shell.STT.APIKey, shell.TTS.APIKey} {
-		if key == managed.STTAPIKey || (key != "" && key == managed.ElevenLabsAPIKey) {
-			t.Error("a local server was handed a cloud key kept for fallback")
-		}
+	if up := p.speechUpstream(byo); up.token != "" || up.baseURL != "http://127.0.0.1:9999/v1" {
+		t.Errorf("the bridge renders on %+v, want the user's server and no secret", up)
+	}
+	if got := renderShellConfig(byo, 8724, "boot-secret").STT.APIKey; got != "" {
+		t.Errorf("a transcriber the user runs got %q, want no secret at all", got)
+	}
+
+	// One tier on Factor's server does not vouch for the other's.
+	mixed := prepared(t, func(c *Config) {
+		c.STT.Provider = providerLocalOpenAI
+		c.STT.BaseURL = "http://127.0.0.1:9999/v1"
+		c.TTS.Provider = providerLocalOpenAI
+	})
+	if got := renderShellConfig(mixed, 8724, "boot-secret").STT.APIKey; got != "" {
+		t.Errorf("the user's transcriber got %q because the voice is Factor's own", got)
 	}
 }
 

@@ -72,9 +72,9 @@ var needsNumpyPin = func() bool {
 	}
 }
 
-// pinned appends the numpy constraint to a requirement list when this machine
+// Pinned appends the numpy constraint to a requirement list when this machine
 // needs it, so every installer path expresses it the same way.
-func pinned(requirements ...string) []string {
+func Pinned(requirements ...string) []string {
 	if needsNumpyPin() {
 		return append(requirements, NumpyConstraint)
 	}
@@ -374,7 +374,7 @@ func strategies() []installStrategy {
 				if pip == nil {
 					return nil
 				}
-				return [][]string{append(append(pip, "install", "--user", "--upgrade", "--break-system-packages"), pinned(PackageName)...)}
+				return [][]string{append(append(pip, "install", "--user", "--upgrade", "--break-system-packages"), Pinned(PackageName)...)}
 			},
 		},
 		{
@@ -405,7 +405,7 @@ func pipInstall(string) [][]string {
 	if pip == nil {
 		return nil
 	}
-	return [][]string{append(append(pip, "install", "--user", "--upgrade"), pinned(PackageName)...)}
+	return [][]string{append(append(pip, "install", "--user", "--upgrade"), Pinned(PackageName)...)}
 }
 
 // venvInstall is the same install inside Factor's own virtualenv.
@@ -414,7 +414,7 @@ func venvInstall(home string) []string {
 	if runtime.GOOS == "windows" {
 		venvPip += ".exe"
 	}
-	return append([]string{venvPip, "install", "--upgrade"}, pinned(PackageName)...)
+	return append([]string{venvPip, "install", "--upgrade"}, Pinned(PackageName)...)
 }
 
 // pipCommand is the pip on this machine. A bare pip3/pip is only taken when

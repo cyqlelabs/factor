@@ -37,6 +37,10 @@ func TestMain(m *testing.M) {
 	case "exit":
 		os.Exit(3)
 	}
+	// No test that starts a shell means to download its tunnel.
+	installTunnel = func(_ context.Context, home string) (string, error) {
+		return filepath.Join(home, "cloudflared"), nil
+	}
 	os.Exit(m.Run())
 }
 
@@ -363,13 +367,10 @@ func TestSupervisorReportsAMissingInterpreter(t *testing.T) {
 }
 
 func TestSupervisorSurfacesAnUnusableAudioTier(t *testing.T) {
-	home := t.TempDir()
-	cfg := prepared(t, func(c *Config) { c.Command = selfCommand(t, "serve") })
-	s := newSupervisor(cfg, home, "test-token", func() (shellConfig, error) {
+	s, _ := supervisorFor(t, "serve", nil)
+	s.shellCfg = func() (shellConfig, error) {
 		return shellConfig{}, fmt.Errorf("local speech-to-text server is unreachable")
-	})
-	s.probeInterval = 50 * time.Millisecond
-	t.Cleanup(s.stop)
+	}
 	s.start(context.Background())
 
 	if !waitFor(t, 10*time.Second, func() bool { return s.Down() != "" }) {
