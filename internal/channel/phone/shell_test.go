@@ -21,20 +21,17 @@ func TestRenderShellConfigCoversEveryTier(t *testing.T) {
 			name:     "tier 1 · cloud speech both ways",
 			wantTier: 1,
 			want: func(t *testing.T, s shellConfig) {
-				if s.STT.Provider != providerDeepgram || s.STT.Model != deepgramModel {
-					t.Errorf("stt = %+v, want deepgram/%s", s.STT, deepgramModel)
-				}
-				if s.STT.APIKey != "deepgram-secret" {
-					t.Errorf("stt api key = %q", s.STT.APIKey)
-				}
 				if s.TTS.Provider != providerElevenLabs || s.TTS.Model != elevenLabsModel {
 					t.Errorf("tts = %+v, want elevenlabs/%s", s.TTS, elevenLabsModel)
 				}
 				if s.TTS.Format != telephonyFormat {
 					t.Errorf("tts format = %q, want the telephony codec %q", s.TTS.Format, telephonyFormat)
 				}
-				if s.STT.BaseURL != "" || s.TTS.BaseURL != "" {
-					t.Error("a cloud tier must not carry local base URLs")
+				if s.TTS.BaseURL != "" {
+					t.Error("a cloud voice must not carry a local base URL")
+				}
+				if s.ReadEarly {
+					t.Error("a cloud transcriber would be billed for every breath a caller takes")
 				}
 			},
 		},
@@ -45,16 +42,8 @@ func TestRenderShellConfigCoversEveryTier(t *testing.T) {
 			},
 			wantTier: 2,
 			want: func(t *testing.T, s shellConfig) {
-				if s.STT.BaseURL != "http://127.0.0.1:8000/v1" || s.STT.Model != "Systran/faster-whisper-small" {
-					t.Errorf("local stt = %+v", s.STT)
-				}
 				if s.TTS.Provider != providerElevenLabs {
 					t.Errorf("tts should still be cloud, got %q", s.TTS.Provider)
-				}
-				// The Deepgram key is kept for the cloud fallback; the local
-				// server must not be handed it.
-				if s.STT.APIKey != "" {
-					t.Errorf("the cloud transcription key was sent to a local server: %q", s.STT.APIKey)
 				}
 			},
 		},
@@ -74,9 +63,6 @@ func TestRenderShellConfigCoversEveryTier(t *testing.T) {
 				if s.TTS.APIKey != "bridge-token" {
 					t.Error("the bridge answers only to its own token")
 				}
-				if s.STT.Provider != providerDeepgram {
-					t.Errorf("stt should still be cloud, got %q", s.STT.Provider)
-				}
 			},
 		},
 		{
@@ -89,21 +75,11 @@ func TestRenderShellConfigCoversEveryTier(t *testing.T) {
 			},
 			wantTier: 4,
 			want: func(t *testing.T, s shellConfig) {
-				if s.STT.BaseURL == "" || s.TTS.BaseURL == "" {
-					t.Errorf("both stages should be local: %+v %+v", s.STT, s.TTS)
+				if !s.ReadEarly {
+					t.Error("a local transcriber should be reading during the pause")
 				}
-				if s.STT.APIKey != "" || s.TTS.APIKey != "bridge-token" {
-					t.Error("the fully local tier needs no cloud credentials")
-				}
-			},
-		},
-		{
-			name:     "hosted whisper keeps its key and default model",
-			mutate:   func(c *Config) { c.STT = AudioEndpoint{Provider: providerWhisper} },
-			wantTier: 1,
-			want: func(t *testing.T, s shellConfig) {
-				if s.STT.Model != whisperModel || s.STT.APIKey != "deepgram-secret" {
-					t.Errorf("whisper stt = %+v", s.STT)
+				if s.TTS.BaseURL == "" || s.TTS.APIKey != "bridge-token" {
+					t.Errorf("the fully local tier needs no cloud credentials: %+v", s.TTS)
 				}
 			},
 		},
@@ -131,8 +107,8 @@ func TestRenderShellConfigCoversEveryTier(t *testing.T) {
 			if shell.ControlPort != cfg.SidecarPort || shell.WebhookPort != cfg.SidecarPort+1 {
 				t.Errorf("ports = control %d / webhook %d", shell.ControlPort, shell.WebhookPort)
 			}
-			if shell.Dashboard {
-				t.Error("Patter's dashboard fails open without a token; it must stay off")
+			if shell.Apology == "" {
+				t.Error("a turn that fails has nothing to say to the caller")
 			}
 			if _, err := json.Marshal(shell); err != nil {
 				t.Errorf("shell config is not serializable: %v", err)
@@ -187,9 +163,6 @@ func TestRenderShellConfigCarriesGuardrails(t *testing.T) {
 	if !shell.MachineDetection {
 		t.Error("machine detection should be on for outbound calls")
 	}
-	if shell.BargeInThresholdMs != bargeInThresholdMs {
-		t.Errorf("barge-in threshold = %d", shell.BargeInThresholdMs)
-	}
 	if len(shell.AllowFrom) != 2 || shell.AllowFrom[0] != cfg.UserNumber {
 		t.Errorf("allow_from = %v, want the owner first", shell.AllowFrom)
 	}
@@ -199,8 +172,8 @@ func TestRenderShellConfigCarriesGuardrails(t *testing.T) {
 	if shell.TTS.Voice != "voice-abc" {
 		t.Errorf("voice_id did not reach the shell: %q", shell.TTS.Voice)
 	}
-	if shell.FirstMessage == "" || shell.LongTurnMessage == "" || shell.VoicemailMessage == "" {
-		t.Error("a call with no greeting, no filler, or no voicemail message is a dropped call")
+	if shell.FirstMessage == "" || shell.VoicemailMessage == "" {
+		t.Error("a call with no greeting or no voicemail message is a dropped call")
 	}
 }
 
@@ -211,14 +184,8 @@ func TestSpokenLinesFollowTheLanguage(t *testing.T) {
 	if english.FirstMessage == spanish.FirstMessage {
 		t.Error("the greeting did not follow the configured language")
 	}
-	if !strings.Contains(spanish.LongTurnMessage, "segundo") {
-		t.Errorf("spanish filler = %q", spanish.LongTurnMessage)
-	}
 	if !strings.Contains(spanish.VoicemailMessage, "asistente") {
 		t.Errorf("spanish voicemail = %q", spanish.VoicemailMessage)
-	}
-	if spanish.STT.Language != "es-AR" {
-		t.Errorf("stt language = %q", spanish.STT.Language)
 	}
 }
 

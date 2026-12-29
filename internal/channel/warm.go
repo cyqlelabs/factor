@@ -1,11 +1,9 @@
-package voice
+package channel
 
 import (
 	"context"
 	"sync"
 	"time"
-
-	"github.com/cyqlelabs/factor/internal/channel"
 )
 
 // The model's connection is opened while the user is still talking.
@@ -27,39 +25,33 @@ const (
 	warmTimeout = 5 * time.Second
 )
 
-var _ channel.Warming = (*Voice)(nil)
-
-// warmer is the bound warm-up hook and when it last ran.
-type warmer struct {
+// Warmer holds the hook a Warming connector was bound to and when it last ran.
+type Warmer struct {
 	mu   sync.Mutex
 	fn   func(context.Context)
 	last time.Time
 }
 
-// BindWarmup implements channel.Warming.
-func (v *Voice) BindWarmup(warm func(context.Context)) {
-	v.warming.mu.Lock()
-	v.warming.fn = warm
-	v.warming.mu.Unlock()
+// Bind sets the hook.
+func (w *Warmer) Bind(fn func(context.Context)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.fn = fn
 }
 
-// warmup opens the model's connections for a sentence that has just begun,
-// unless they were opened recently. It never waits.
-func (v *Voice) warmup(ctx context.Context) {
-	w := &v.warming
+// Warm opens the model's connections for a question on its way, unless they
+// were opened recently. It never waits.
+func (w *Warmer) Warm(ctx context.Context) {
 	w.mu.Lock()
-	fn := w.fn
-	due := fn != nil && time.Since(w.last) >= warmEvery
-	if due {
-		w.last = time.Now()
-	}
-	w.mu.Unlock()
-	if !due {
+	defer w.mu.Unlock()
+	if w.fn == nil || time.Since(w.last) < warmEvery {
 		return
 	}
-	v.spawn(func() {
+	w.last = time.Now()
+	fn := w.fn
+	go func() {
 		ctx, cancel := context.WithTimeout(ctx, warmTimeout)
 		defer cancel()
 		fn(ctx)
-	})
+	}()
 }

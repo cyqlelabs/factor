@@ -138,8 +138,8 @@ type Voice struct {
 	micSilent atomic.Bool
 	// lastTurn is the newest spoken turn's clock, for /health. See turnClock.
 	lastTurn atomic.Pointer[turnLatency]
-	// warming opens the model's connections as a sentence begins. See warm.go.
-	warming warmer
+	// warming opens the model's connections as a sentence begins.
+	warming channel.Warmer
 
 	// speakMu keeps one voice in the room: a note from a turn still working,
 	// the answer that follows it, and a proactive message all reach for the
@@ -444,6 +444,11 @@ func (v *Voice) speakOutbound(ctx context.Context) {
 	}
 }
 
+var _ channel.Warming = (*Voice)(nil)
+
+// BindWarmup implements channel.Warming.
+func (v *Voice) BindWarmup(warm func(context.Context)) { v.warming.Bind(warm) }
+
 // spawn tracks a goroutine against shutdown; it refuses once Stop has begun.
 func (v *Voice) spawn(f func()) bool {
 	v.mu.Lock()
@@ -627,7 +632,7 @@ func (v *Voice) captureLoop(ctx context.Context) error {
 			// against when transcription finishes: a long sentence must not
 			// outlive the window it was begun in.
 			utterStart = time.Now()
-			v.warmup(ctx)
+			v.warming.Warm(ctx)
 		}
 		if started && speaking {
 			// A barge-in: hold the reply while the utterance is heard out,
@@ -912,7 +917,7 @@ func (d decision) turnedAway() bool {
 // transcript has to be cleaned of the agent's own words.
 func (v *Voice) gate(text string, started time.Time, barged, overlapped bool) decision {
 	text = strings.TrimSpace(text)
-	if text == "" || noiseOnly(text) {
+	if text == "" || phone.NoiseOnly(text) {
 		return decision{noise: true}
 	}
 	if overlapped {

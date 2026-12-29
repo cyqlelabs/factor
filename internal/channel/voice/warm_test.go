@@ -34,14 +34,4 @@ func TestVoiceWarmsTheModelAsASentenceBegins(t *testing.T) {
 	if n := warms.Load(); n != 1 {
 		t.Errorf("warmed %d times in one stretch of conversation, want once", n)
 	}
-
-	// Once the pooled connection may have gone, the next sentence warms it
-	// again.
-	h.v.warming.mu.Lock()
-	h.v.warming.last = time.Now().Add(-warmEvery)
-	h.v.warming.mu.Unlock()
-	h.waitQuiet()
-	h.say()
-	h.turn(10 * time.Second)
-	waitUntil(t, func() bool { return warms.Load() == 2 })
 }

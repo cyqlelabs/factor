@@ -364,6 +364,10 @@ func TestWriteScriptIsIdempotentAndSelfHealing(t *testing.T) {
 	if string(restored) != string(voiceShellScript) {
 		t.Error("an edited script was not restored")
 	}
+	beside, err := os.ReadFile(filepath.Join(filepath.Dir(path), "phonecall.py"))
+	if err != nil || string(beside) != string(conversationScript) {
+		t.Errorf("the module the script imports is not beside it: %v", err)
+	}
 }
 
 func TestWriteScriptReportsAnUnusableLocation(t *testing.T) {
@@ -425,6 +429,7 @@ func runShellFunc(t *testing.T, carrierBase, snippet string) string {
 	}
 	driver := `
 import importlib.util, os, sys
+sys.path.insert(0, os.path.dirname(os.environ["SCRIPT"]))
 spec = importlib.util.spec_from_file_location("voiceshell", os.environ["SCRIPT"])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)

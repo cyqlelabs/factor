@@ -28,14 +28,6 @@ type shellCarrier struct {
 	PublicKey    string `json:"public_key,omitempty"`
 }
 
-type shellSTT struct {
-	Provider string `json:"provider"`
-	BaseURL  string `json:"base_url,omitempty"`
-	Model    string `json:"model,omitempty"`
-	APIKey   string `json:"api_key,omitempty"`
-	Language string `json:"language,omitempty"`
-}
-
 type shellTTS struct {
 	Provider string `json:"provider"`
 	BaseURL  string `json:"base_url,omitempty"`
@@ -56,24 +48,23 @@ type shellConfig struct {
 	BridgeToken string `json:"bridge_token"`
 
 	Carrier shellCarrier `json:"carrier"`
-	STT     shellSTT     `json:"stt"`
 	TTS     shellTTS     `json:"tts"`
 
 	Language    string   `json:"language"`
-	UserNumber  string   `json:"user_number"`
 	AllowFrom   []string `json:"allow_from"`
 	AllowCallTo []string `json:"allow_call_to"`
 
-	MaxCallSeconds     int    `json:"max_call_seconds"`
-	BargeInThresholdMs int    `json:"barge_in_threshold_ms"`
-	FirstMessage       string `json:"first_message"`
-	LongTurnMessage    string `json:"long_turn_message"`
-	MachineDetection   bool   `json:"machine_detection"`
-	VoicemailMessage   string `json:"voicemail_message"`
+	MaxCallSeconds int    `json:"max_call_seconds"`
+	FirstMessage   string `json:"first_message"`
+	Apology        string `json:"apology"`
+	// ReadEarly transcribes a sentence while the caller may still go on. It
+	// is free on a local server and billed again each time on a cloud one.
+	ReadEarly        bool   `json:"read_early"`
+	MachineDetection bool   `json:"machine_detection"`
+	VoicemailMessage string `json:"voicemail_message"`
 
 	Tunnel     string `json:"tunnel"`
 	WebhookURL string `json:"webhook_url,omitempty"`
-	Dashboard  bool   `json:"dashboard"`
 
 	Tier int `json:"tier"`
 }
@@ -97,39 +88,11 @@ const (
 	// chosen on the speech server, and this only has to be a model id the
 	// OpenAI dialect accepts.
 	localTTSModel = "tts-1"
-
-	// bargeInThresholdMs is Patter's default: long enough that a cough does
-	// not cut the agent off, short enough that talking over it feels natural.
-	bargeInThresholdMs = 300
 )
 
 // renderShellConfig projects the channel config onto the voice shell's own.
 func renderShellConfig(cfg Config, bridgePort int, bridgeToken string) shellConfig {
 	bridgeURL := fmt.Sprintf("http://127.0.0.1:%d", bridgePort)
-	stt := shellSTT{Provider: cfg.STT.Provider, Model: cfg.STT.Model, Language: cfg.Language}
-	switch cfg.STT.Provider {
-	case providerDeepgram:
-		stt.APIKey = cfg.STTAPIKey
-		if stt.Model == "" {
-			stt.Model = deepgramModel
-		}
-	case providerWhisper:
-		stt.APIKey = cfg.STTAPIKey
-		if stt.Model == "" {
-			stt.Model = whisperModel
-		}
-	case providerLocalOpenAI:
-		// A local server must never be handed the cloud key kept for fallback.
-		// Factor's own gets this boot's secret, the way the bridge does; a
-		// server the user pointed us at gets nothing. Model ids are the
-		// server's own (faster-whisper sizes, Hugging Face repo names), so
-		// pass through whatever was configured and let it default otherwise.
-		stt.BaseURL = cfg.STT.BaseURL
-		if cfg.managed(cfg.STT) {
-			stt.APIKey = bridgeToken
-		}
-	}
-
 	tts := shellTTS{Provider: cfg.TTS.Provider, Model: cfg.TTS.Model, Voice: cfg.TTS.Voice}
 	switch cfg.TTS.Provider {
 	case providerElevenLabs:
@@ -157,29 +120,25 @@ func renderShellConfig(cfg Config, bridgePort int, bridgeToken string) shellConf
 	}
 
 	return shellConfig{
-		ControlHost:        "127.0.0.1",
-		ControlPort:        cfg.SidecarPort,
-		WebhookPort:        cfg.webhookPort(),
-		BridgeURL:          bridgeURL,
-		BridgeToken:        bridgeToken,
-		Carrier:            renderCarrier(cfg),
-		STT:                stt,
-		TTS:                tts,
-		Language:           cfg.Language,
-		UserNumber:         cfg.UserNumber,
-		AllowFrom:          cfg.inboundAllowlist(),
-		AllowCallTo:        cfg.outboundAllowlist(),
-		MaxCallSeconds:     cfg.MaxCallMinutes * 60,
-		BargeInThresholdMs: bargeInThresholdMs,
-		FirstMessage:       firstMessage(cfg.Language),
-		LongTurnMessage:    longTurnMessage(cfg.Language),
-		MachineDetection:   true,
-		VoicemailMessage:   voicemailMessage(cfg.Language),
-		Tunnel:             cfg.Tunnel,
-		WebhookURL:         cfg.WebhookURL,
-		// Patter's dashboard fails open without a token, so it stays off.
-		Dashboard: false,
-		Tier:      cfg.Tier(),
+		ControlHost:      "127.0.0.1",
+		ControlPort:      cfg.SidecarPort,
+		WebhookPort:      cfg.webhookPort(),
+		BridgeURL:        bridgeURL,
+		BridgeToken:      bridgeToken,
+		Carrier:          renderCarrier(cfg),
+		TTS:              tts,
+		Language:         cfg.Language,
+		AllowFrom:        cfg.inboundAllowlist(),
+		AllowCallTo:      cfg.outboundAllowlist(),
+		MaxCallSeconds:   cfg.MaxCallMinutes * 60,
+		FirstMessage:     firstMessage(cfg.Language),
+		Apology:          apology(cfg.Language),
+		ReadEarly:        cfg.STT.Provider == providerLocalOpenAI,
+		MachineDetection: true,
+		VoicemailMessage: voicemailMessage(cfg.Language),
+		Tunnel:           cfg.Tunnel,
+		WebhookURL:       cfg.WebhookURL,
+		Tier:             cfg.Tier(),
 	}
 }
 
@@ -226,15 +185,14 @@ func firstMessage(language string) string {
 	return "Hi, it's your assistant. What can I do for you?"
 }
 
-// longTurnMessage is the filler the shell speaks when a turn outruns the
-// silence a caller will tolerate. A turn working through tools may have nothing
-// to stream yet, and this is the difference between "thinking" and "the line
-// went dead".
-func longTurnMessage(language string) string {
+// apology is what the caller hears when a turn, or hearing them, fails
+// outright. Dead air is a worse failure, and the error itself never reaches
+// the line.
+func apology(language string) string {
 	if isSpanish(language) {
-		return "Dame un segundo, lo estoy viendo…"
+		return "Perdón, algo falló de mi lado. ¿Me lo repetís?"
 	}
-	return "Give me a second, I'm working on that…"
+	return "Sorry, something went wrong on my end. Could you say that again?"
 }
 
 func voicemailMessage(language string) string {

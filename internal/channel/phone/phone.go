@@ -69,7 +69,7 @@ func New(cfg Config, b *bus.MessageBus) (*Phone, error) {
 		effective:  cfg,
 		speechWait: speechReadyTimeout,
 	}
-	p.bridge = newBridge(p.token, cfg.inboundAllowed, publish)
+	p.bridge = newBridge(p.token, cfg.Language, cfg.inboundAllowed, publish)
 	p.shell = newSupervisor(cfg, p.home, p.token, p.shellConfig)
 	if cfg.managedSpeech() {
 		p.speech = newSpeechSupervisor(cfg.SpeechServer, p.home, cfg.Language, p.token,
@@ -106,6 +106,9 @@ func (p *Phone) Language() string { return p.cfg.Language }
 // building channels; without it the bridge answers 503 and calls are refused
 // rather than silently dropped.
 func (p *Phone) BindTurnRunner(run channel.TurnFunc) { p.bridge.bindRunner(TurnFunc(run)) }
+
+// BindWarmup implements channel.Warming.
+func (p *Phone) BindWarmup(warm func(context.Context)) { p.bridge.warming.Bind(warm) }
 
 // Toolset are the tools that only exist where the phone does. They are
 // registered by the gateway, so a CLI session never sees a tool it could not
@@ -174,6 +177,7 @@ func (p *Phone) shellConfig() (shellConfig, error) {
 	p.effective = effective
 	p.mu.Unlock()
 	p.bridge.bindSpeech(p.speechUpstream(effective))
+	p.bridge.bindHearing(p.transcriber(effective))
 	return renderShellConfig(effective, p.bridge.port(), p.token), nil
 }
 
@@ -188,6 +192,17 @@ func (p *Phone) speechUpstream(cfg Config) speechUpstream {
 		up.token = p.token
 	}
 	return up
+}
+
+// transcriber is what the bridge reads a caller with. A local server is never
+// handed the cloud key kept for fallback, and only Factor's own gets this
+// boot's secret.
+func (p *Phone) transcriber(cfg Config) Transcriber {
+	t := Transcriber{Endpoint: cfg.STT, Language: cfg.Language, APIKey: cfg.STTAPIKey}
+	if cfg.managed(cfg.STT) {
+		t.Token = p.token
+	}
+	return t
 }
 
 // Tier reports the speech tier actually in force, which is the configured one

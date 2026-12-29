@@ -1,4 +1,4 @@
-package voice
+package phone
 
 import (
 	"strings"
@@ -37,12 +37,12 @@ var noisePhrases = map[string]bool{
 	"subtitles by the amara org community":                true,
 }
 
-// noiseOnly reports whether an utterance is nothing but phrases from the
+// NoiseOnly reports whether an utterance is nothing but phrases from the
 // table. The whole utterance has to be consumed by them, which is what
 // recognizes the doubled form the decoder falls into — "¡Suscríbete al canal!
 // ¡Suscríbete al canal!" — without a rule about repetition, and what keeps a
 // person quoting one of these lines mid-sentence from being thrown away.
-func noiseOnly(text string) bool {
+func NoiseOnly(text string) bool {
 	words := strings.Fields(normalizeNoise(text))
 	if len(words) == 0 {
 		return false

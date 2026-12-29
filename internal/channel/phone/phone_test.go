@@ -234,8 +234,8 @@ func TestShellConfigOnTheCloudTier(t *testing.T) {
 	if err != nil {
 		t.Fatalf("shellConfig: %v", err)
 	}
-	if shell.Tier != 1 || shell.STT.Provider != providerDeepgram {
-		t.Errorf("shell config = tier %d / %+v", shell.Tier, shell.STT)
+	if shell.Tier != 1 || p.bridge.hearing.Endpoint.Provider != providerDeepgram {
+		t.Errorf("tier %d, transcribing with %+v", shell.Tier, p.bridge.hearing.Endpoint)
 	}
 }
 
@@ -281,13 +281,12 @@ func TestShellConfigFallsBackWhenTheSpeechServerNeverStarts(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shell, err := p.shellConfig()
-		if err != nil {
+		if _, err := p.shellConfig(); err != nil {
 			t.Errorf("shellConfig: %v", err)
 			return
 		}
-		if shell.STT.Provider != providerDeepgram {
-			t.Errorf("stt = %+v, want the cloud fallback", shell.STT)
+		if got := p.bridge.hearing.Endpoint; got.Provider != providerDeepgram {
+			t.Errorf("transcribing with %+v, want the cloud fallback", got)
 		}
 	}()
 

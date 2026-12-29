@@ -8,9 +8,8 @@ in the environment.
 
 What it does:
 
-  * builds a Patter pipeline agent (speech-to-text -> Factor -> text-to-speech)
-    whose "LLM" is Factor itself, reached over loopback through the bridge's
-    OpenAI-compatible endpoint;
+  * hands each call Patter answers or places to a Conversation (phonecall.py),
+    which hears and answers it through Factor's bridge on loopback;
   * enforces the inbound allowlist and the maximum call length by hanging the
     call up at the carrier;
   * exposes a tiny control API (GET /health, POST /call) for Factor;
@@ -18,8 +17,8 @@ What it does:
     Factor placed can report its outcome into the conversation that asked for
     it.
 
-Everything Patter-specific is confined to build_stt/build_tts/build_llm,
-guard_calls and main(); the rest is standard library.
+Everything Patter-specific is confined to build_tts, guard_calls and main();
+the rest is standard library.
 """
 
 from __future__ import annotations
@@ -27,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import dataclasses
+import functools
 import importlib
 import inspect
 import json
@@ -40,6 +40,8 @@ import urllib.parse
 import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import phonecall
 
 # Patter exports OpenTelemetry spans when PATTER_OTEL_ENABLED is set. Factor
 # switches it and every other reporting channel off when it spawns this shell
@@ -324,12 +326,7 @@ _BASE_URL_ATTRS = ("base_url", "_base_url", "api_base", "_api_base", "endpoint",
 # hold no endpoint on the instance at all, so the last resort is to rebind the
 # constant. The provider reads it out of module globals on every request, which
 # is what makes this work rather than merely typecheck.
-# The only transcription model name Patter's adapter accepts without argument.
-# It names the protocol, not the weights.
-_OPENAI_STT_MODEL = "whisper-1"
-
 _URL_CONSTANTS = {
-    "stt": ("getpatter.providers.whisper_stt", "OPENAI_TRANSCRIPTION_URL", "/audio/transcriptions"),
     "tts": ("getpatter.providers.openai_tts", "OPENAI_TTS_URL", "/audio/speech"),
 }
 
@@ -368,136 +365,6 @@ def build_local(factory, base_url: str, what: str, **kwargs):
     )
 
 
-# How long the caller has to be quiet for a sentence to be over, the longest one
-# held before it is transcribed anyway, how much is kept from before the detector
-# was sure it heard a voice, and the least worth transcribing.
-SENTENCE_PAUSE_S = 0.6
-SENTENCE_MAX_S = 25.0
-SENTENCE_LEAD_IN_S = 0.6
-SENTENCE_MIN_S = 0.2
-_PCM_BYTES_PER_S = 16000 * 2
-
-
-def whole_sentences(transcriber):
-    """Patter's Whisper adapter uploads one blind second after another, so a
-    sentence reaches the model in pieces cut mid-word and each piece is answered
-    as a turn of its own. This holds the audio from the moment the caller starts
-    speaking until they stop, and sends it once."""
-    class WholeSentences(transcriber):
-        _speaking = False
-        _spoken = 0
-
-        async def connect(self):
-            await super().connect()
-            self._in_order = asyncio.Lock()
-
-        def speech_started(self):
-            if not self._speaking:
-                self._speaking, self._spoken = True, 0
-
-        async def send_audio(self, audio_chunk):
-            self._audio_bytes_sent += len(audio_chunk)
-            self._buffer.extend(audio_chunk)
-            if not self._speaking:
-                del self._buffer[:-int(SENTENCE_LEAD_IN_S * _PCM_BYTES_PER_S)]
-                return
-            self._spoken += len(audio_chunk)
-            if len(self._buffer) >= SENTENCE_MAX_S * _PCM_BYTES_PER_S:
-                self.finalize()
-                self.speech_started()
-
-        def finalize(self):
-            """The caller stopped. Patter calls this as its detector says so."""
-            if not self._speaking:
-                return
-            self._speaking = False
-            sentence = bytes(self._buffer)
-            self._buffer.clear()
-            if self._spoken < SENTENCE_MIN_S * _PCM_BYTES_PER_S:
-                return
-            task = asyncio.create_task(self._transcribe_and_enqueue(sentence))
-            self._pending.add(task)
-            task.add_done_callback(self._pending.discard)
-
-        async def _transcribe_and_enqueue(self, pcm_data):
-            async with self._in_order:
-                await super()._transcribe_and_enqueue(pcm_data)
-
-        async def close(self):
-            self._buffer.clear()
-            await super().close()
-
-    return WholeSentences
-
-
-def build_vad(stt):
-    """The voice detector for one call: it closes the caller's sentences and
-    notices them talking over the agent."""
-    try:
-        from getpatter.providers.silero_vad import SileroVAD
-    except ImportError as exc:
-        die(f"this Python has no voice detector ({exc}); install Patter with its silero extra: "
-            "pip install 'getpatter[silero]'")
-
-    vad = SileroVAD.for_phone_call(min_silence_duration=SENTENCE_PAUSE_S)
-    if not hasattr(stt, "speech_started"):
-        return vad  # a streaming transcriber finds the sentences itself
-    detect, reset = vad.process_frame, vad.reset
-
-    async def process_frame(pcm_chunk, sample_rate):
-        event = await detect(pcm_chunk, sample_rate)
-        if event is not None and event.type == "speech_start":
-            stt.speech_started()
-        return event
-
-    def reset_between_turns():
-        # A reset detector never reports the end of what it was hearing.
-        stt.finalize()
-        reset()
-
-    vad.process_frame, vad.reset = process_frame, reset_between_turns
-    return vad
-
-
-def build_ears() -> dict:
-    """What hears the caller: a transcriber, and the detector that drives it."""
-    stt = build_stt()
-    return {"stt": stt, "vad": build_vad(stt)}
-
-
-def build_stt():
-    stt = CFG["stt"]
-    provider = stt.get("provider")
-    if provider == "deepgram":
-        from getpatter.stt import deepgram
-
-        return build(deepgram.STT, api_key=stt.get("api_key"), model=stt.get("model"),
-                     language=stt.get("language"))
-    if provider in ("whisper", "local-openai"):
-        from getpatter.stt import whisper
-
-        kwargs = {
-            "api_key": stt.get("api_key") or "local",
-            "model": stt.get("model") or None,
-            "language": stt.get("language"),
-        }
-        if provider == "local-openai":
-            # Patter's adapter validates the model against OpenAI's own names
-            # and raises — not a TypeError, so build() would not catch it — for
-            # anything else, including None. A local server's model ids are its
-            # own (faster-whisper sizes, Hugging Face repos), so construct with
-            # a name the adapter accepts and put the real one back afterwards:
-            # it is read off the instance on every request.
-            wanted = kwargs.pop("model")
-            adapter = build_local(whole_sentences(whisper.STT), stt["base_url"], "stt",
-                                  model=_OPENAI_STT_MODEL, **kwargs)
-            if wanted:
-                adapter.model = wanted
-            return adapter
-        return build(whole_sentences(whisper.STT), **kwargs)
-    die(f"unknown stt provider {provider!r}")
-
-
 def build_tts():
     tts = CFG["tts"]
     provider = tts.get("provider")
@@ -526,34 +393,58 @@ def build_tts():
     die(f"unknown tts provider {provider!r}")
 
 
-def build_llm():
-    """Factor itself, reached over loopback.
+def converse(*, agent, audio_sender, call_id, **_):
+    """Run a call's conversation here. Patter builds one of its own handlers per
+    call and drives it with the line's audio; this stands in for that."""
+    # Patter goes on with a caller on_call_start turned away. Refusing here ends
+    # their stream, whether or not the carrier obeyed the hangup.
+    live = CALLS.get(call_id)
+    if live is None:
+        raise PermissionError(f"call {call_id} was turned away")
+    # Where the voice already speaks the carrier's codec, the sender must not
+    # encode it again.
+    native = CFG["tts"].get("format") == "ulaw_8000"
+    if native:
+        audio_sender._input_is_mulaw_8k = True
 
-    This release's OpenAI adapter stamps no per-request header, so a turn
-    arrives at the bridge untagged and is matched to the call that is up — the
-    single-live-call path the bridge already keeps for exactly this. The
-    spoken filler for a long turn needs no header either: the bridge sends it
-    as an early content delta on the turn's own stream, so it reaches the
-    caller through the same adapter, ahead of the answer."""
-    from getpatter import OpenAILLM
+    async def said(role: str, text: str) -> None:
+        await on_transcript({"call_id": call_id, "role": role, "text": text})
 
-    # Patter's OpenAI provider builds its own client and takes no endpoint, so
-    # the bridge is bound onto the client afterwards. This is not optional
-    # politeness: an unbound client points at api.openai.com, which would send
-    # the caller's words to a third party under a key that is not one.
-    llm = build(OpenAILLM, api_key=BRIDGE_TOKEN, model="factor")
-    client = getattr(llm, "_client", None) or getattr(llm, "client", None)
-    if client is None or not hasattr(client, "base_url"):
-        die(
-            "this Patter release exposes no endpoint override on its OpenAI LLM adapter, so "
-            "the agent cannot be reached over loopback. The phone channel cannot run safely "
-            "against it — pin the release Factor was built for."
-        )
-    client.base_url = BRIDGE_URL + "/v1"
-    if not str(client.base_url).startswith(BRIDGE_URL):
-        die(f"the LLM adapter kept {client.base_url} instead of the bridge at {BRIDGE_URL}")
-    log("bridge wired", base_url=str(client.base_url))
-    return llm
+    return phonecall.Conversation(
+        sender=audio_sender,
+        voice=agent.tts,
+        bytes_per_s=phonecall.LINE_RATE if native else phonecall.BYTES_PER_S,
+        # Patter takes an opening line for a call it places and never says it.
+        greeting=live["greeting"] or agent.first_message,
+        apology=CFG["apology"],
+        vad=phonecall.detector(),
+        transcribe=lambda pcm: phonecall.transcribe(bridge_client(), BRIDGE_URL, BRIDGE_TOKEN, pcm),
+        read_early=bool(CFG.get("read_early")),
+        ask=lambda question: phonecall.ask_agent(
+            bridge_client(), BRIDGE_URL, BRIDGE_TOKEN, call_id, live["peer"], question),
+        said=said,
+        log=log,
+    )
+
+
+def check_detector() -> None:
+    """Load the voice detector once before any call needs it: a Python without
+    it takes calls and hears nothing."""
+    try:
+        phonecall.detector()
+    except ImportError as exc:
+        die(f"this Python has no voice detector ({exc}); install Patter with its silero extra: "
+            "pip install 'getpatter[silero]'")
+
+
+@functools.cache
+def bridge_client():
+    """The connection to Factor, kept open between questions. A turn may think
+    for as long as it needs, so an answer has no deadline; hanging up or talking
+    over it closes the stream, which is what ends the turn."""
+    import httpx  # Patter's own HTTP client
+
+    return httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(30, read=None))
 
 
 # ------------------------------------------------------------------ call state
@@ -567,24 +458,25 @@ class Calls:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self.pending: dict[str, dict] = {}  # local id -> {"to", "at"}
-        self.live: dict[str, dict] = {}     # patter id -> {"local", "machine", "timer"}
+        self.pending: dict[str, dict] = {}  # local id -> {"to", "at", "greeting"}
+        self.live: dict[str, dict] = {}     # patter id -> {"local", "peer", "machine", "timer", "said", "greeting"}
 
-    def expect(self, local_id: str, to: str) -> None:
+    def expect(self, local_id: str, to: str, greeting: str) -> None:
         with self._lock:
-            self.pending[local_id] = {"to": to, "at": time.time()}
+            self.pending[local_id] = {"to": to, "at": time.time(), "greeting": greeting}
 
-    def adopt(self, patter_id: str, callee: str, direction: str) -> str:
+    def adopt(self, patter_id: str, caller: str, callee: str, direction: str) -> str:
         """Bind a connecting call to its local id (outbound) or to itself."""
         with self._lock:
-            local_id = patter_id
+            local_id, greeting = patter_id, ""
             if direction == "outbound":
                 for candidate, info in list(self.pending.items()):
                     if info["to"] == callee:
-                        local_id = candidate
+                        local_id, greeting = candidate, info["greeting"]
                         del self.pending[candidate]
                         break
-            self.live[patter_id] = {"local": local_id, "machine": False, "timer": None, "said": []}
+            self.live[patter_id] = {"local": local_id, "peer": callee if direction == "outbound" else caller,
+                                    "machine": False, "timer": None, "said": [], "greeting": greeting}
             return local_id
 
     def get(self, patter_id: str) -> dict | None:
@@ -723,14 +615,14 @@ async def admit_stream(websocket) -> CallAudio | None:
 
 
 def guard_stream(bridge):
-    """Wrap Patter's media bridge: admit the call, then give it speech
-    providers of its own. Patter closes them as a call ends, so a shared set
-    answers the first call after a start and is dead air on every one after."""
+    """Wrap Patter's media bridge: admit the call, then give it a voice of its
+    own. It is closed as the call ends, so a shared one answers the first call
+    after a start and is dead air on every one after."""
     async def guarded(websocket, agent, *args, **kwargs):
         audio = await admit_stream(websocket)
         if audio is None:
             return
-        agent = dataclasses.replace(agent, tts=build_tts(), **build_ears())
+        agent = dataclasses.replace(agent, tts=build_tts())
         await bridge(audio, agent, *args, **kwargs)
     return guarded
 
@@ -747,9 +639,16 @@ def remember_dialled(adapter) -> None:
     adapter.initiate_call = initiate_call
 
 
+def take_over(telephony, name: str, replacement) -> None:
+    """Replace one of the names Patter's stream module calls. A release that
+    moved it must stop the shell here rather than take calls its own way."""
+    if not hasattr(telephony, name):
+        die(f"this Patter release has no {telephony.__name__}.{name}; pin the release Factor was built for")
+    setattr(telephony, name, replacement)
+
+
 def guard_calls() -> None:
-    """Put the checks above in Patter's way. A release that moved one of these
-    names must stop the shell here rather than take calls unguarded."""
+    """Put the checks above, and Factor's own conversation, in Patter's way."""
     name = CARRIER.get("name")
     if name == "telnyx":
         from getpatter import server
@@ -766,6 +665,7 @@ def guard_calls() -> None:
 
         server._validate_telnyx_signature = verified
         telnyx.telnyx_stream_bridge = guard_stream(telnyx.telnyx_stream_bridge)
+        take_over(telnyx, "PipelineStreamHandler", converse)
         remember_dialled(TelnyxAdapter)
         return
 
@@ -781,6 +681,7 @@ def guard_calls() -> None:
 
     twilio.twilio_webhook_handler = answered
     twilio.twilio_stream_bridge = guard_stream(twilio.twilio_stream_bridge)
+    take_over(twilio, "PipelineStreamHandler", converse)
     remember_dialled(TwilioAdapter)
 
 
@@ -813,7 +714,7 @@ async def on_call_start(event: dict) -> None:
         await asyncio.to_thread(carrier_hangup, call_id)
         return
 
-    local_id = CALLS.adopt(call_id, callee, direction)
+    local_id = CALLS.adopt(call_id, caller, callee, direction)
     await asyncio.to_thread(notify, {
         "event": "call_started",
         "call_id": local_id,
@@ -930,9 +831,9 @@ class ControlHandler(BaseHTTPRequestHandler):
             return
 
         local_id = uuid.uuid4().hex
-        CALLS.expect(local_id, to)
+        CALLS.expect(local_id, to, str(payload.get("first_message") or ""))
         future = asyncio.run_coroutine_threadsafe(
-            place_call(local_id, to, str(payload.get("goal") or ""), str(payload.get("first_message") or "")),
+            place_call(local_id, to, str(payload.get("goal") or "")),
             self.loop,
         )
         try:
@@ -956,13 +857,13 @@ def spawn(coro) -> asyncio.Task:
     return task
 
 
-async def place_call(local_id: str, to: str, goal: str, first_message: str) -> None:
+async def place_call(local_id: str, to: str, goal: str) -> None:
     """Start dialling and return.
 
     phone.call() may return as soon as the carrier accepts the request or stay
     open for the whole conversation, so this waits only long enough to catch an
     outright refusal and then lets it run."""
-    task = spawn(build_call(ControlHandler.phone, ControlHandler.agent, to, first_message, local_id))
+    task = spawn(build_call(ControlHandler.phone, ControlHandler.agent, to, local_id))
     done, _ = await asyncio.wait({task}, timeout=5)
     if task in done:
         task.result()  # re-raises a carrier refusal to the control API
@@ -970,11 +871,10 @@ async def place_call(local_id: str, to: str, goal: str, first_message: str) -> N
     log("dialling", to=to, call=local_id, goal=goal[:80])
 
 
-async def build_call(phone, agent, to: str, first_message: str, local_id: str) -> None:
+async def build_call(phone, agent, to: str, local_id: str) -> None:
     kwargs = {
         "to": to,
         "agent": agent,
-        "first_message": first_message,
         "machine_detection": bool(CFG.get("machine_detection", True)),
         "voicemail_message": CFG.get("voicemail_message") or "",
         "ring_timeout": RING_TIMEOUT,
@@ -1018,12 +918,6 @@ def serve_control(loop: asyncio.AbstractEventLoop, phone, agent) -> ThreadingHTT
 
 # ----------------------------------------------------------------------- main
 
-SYSTEM_PROMPT = (
-    "You are on a phone call. Your replies are produced by the Factor agent behind this "
-    "endpoint, which keeps its own instructions, memory, and tools — say nothing here."
-)
-
-
 def build_carrier():
     """The carrier Patter dials through. Factor's config layer refuses anything
     other than these two long before the shell starts."""
@@ -1053,8 +947,9 @@ def ignore_tunnel_api_host() -> None:
 
 
 async def main() -> None:
-    from getpatter import Patter
+    from getpatter import Agent, Patter
 
+    check_detector()
     guard_calls()
     carrier = build_carrier()
     quick_tunnel = CFG.get("tunnel") == "quick"
@@ -1069,15 +964,16 @@ async def main() -> None:
         persist=False,
     )
 
+    # The conversation is Factor's (converse), so what Patter needs to know of
+    # the agent is its voice and its greeting.
     agent = build(
-        phone.agent,
-        system_prompt=SYSTEM_PROMPT,
-        llm=build_llm(),
+        Agent,
+        system_prompt="",
+        provider="pipeline",
         tts=build_tts(),
-        **build_ears(),
         language=CFG.get("language", "en"),
         first_message=CFG.get("first_message", ""),
-        barge_in_threshold_ms=int(CFG.get("barge_in_threshold_ms", 300)),
+        prewarm=False,  # it would warm a voice connection converse never takes
     )
 
     serve_control(asyncio.get_running_loop(), phone, agent)

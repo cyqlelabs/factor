@@ -110,10 +110,9 @@ working and there is nothing to click in the portal.
 If the attach fails, the shell logs it and carries on, so a number you assigned
 in the portal keeps working.
 
-Beyond that, Patter terminates the media stream and owns turn-taking, barge-in
-and voice activity detection; Factor is only the brain on the other end of
-loopback, with the same memory, tools and sessions it has in every other
-channel. ElevenLabs renders linear PCM at 16 kHz for Telnyx, so nothing
+Beyond that, Patter terminates the media stream. Factor decides when you have
+finished a sentence, stops talking when you interrupt, and answers with the same
+memory, tools and sessions it has in every other channel. ElevenLabs renders linear PCM at 16 kHz for Telnyx, so nothing
 transcodes on the way out.
 
 ## Make the public URL stable

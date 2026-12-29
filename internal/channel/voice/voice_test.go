@@ -742,6 +742,11 @@ func TestVoiceSpeakersTool(t *testing.T) {
 	h.v.rememberSpeaker(speakerIdentity{name: "speaker-2", via: viaMatch, similarity: 0.9})
 
 	tool := &speakersTool{voice: h.v}
+	// Whoever spoke last at the microphone is not whoever is on the phone.
+	call := tools.WithToolContext(context.Background(), tools.ToolContext{Channel: "phone"})
+	if res := tool.Execute(call, map[string]any{"action": "rename", "new_name": "Ana"}); !res.IsError {
+		t.Error("a caller's name was given to the last voice at the microphone")
+	}
 	if res := tool.Execute(context.Background(), map[string]any{
 		"action": "rename", "new_name": "Roxana"}); res.IsError {
 		t.Fatalf("rename: %s", res.ForLLM)
@@ -880,6 +885,16 @@ func TestVoiceSayRefuses(t *testing.T) {
 	toSpeakers := tools.WithToolContext(context.Background(), tools.ToolContext{Channel: "cron", Outlet: "voice"})
 	if res := tool.Execute(toSpeakers, map[string]any{"message": "hi"}); !res.IsError {
 		t.Error("a turn whose reply is spoken was handed the speakers too")
+	}
+	// A caller is not in the room: the words reach it only when they were
+	// meant for whoever is there.
+	call := tools.WithToolContext(context.Background(), tools.ToolContext{Channel: "phone"})
+	if res := tool.Execute(call, map[string]any{"message": "the answer"}); !res.IsError || h.spoke("the answer") {
+		t.Error("an answer to a caller was spoken at home")
+	}
+	if res := tool.Execute(call, map[string]any{"message": "ten minutes away", "at_home": true}); res.IsError ||
+		!h.spoke("ten minutes away") {
+		t.Errorf("a caller could not have something said at home: %s", res.ForLLM)
 	}
 	// A private turn says nothing to a room with company in it.
 	h.v.room.declare(true, []string{"Roxana"}, time.Now())
@@ -1993,5 +2008,26 @@ func TestSpeakClearsTheVoiceUnlessTurnedOff(t *testing.T) {
 		if !clear && math.Abs(heard-in) > 0.1 {
 			t.Errorf("clear_voice off: the synthesis was changed from %.1f to %.1f dBFS", in, heard)
 		}
+	}
+}
+
+func TestGateTreatsASubtitleCreditAsNoise(t *testing.T) {
+	t.Setenv("FACTOR_HOME", t.TempDir())
+	cfg := validConfig()
+	cfg.Activation = "always"
+	v, err := New(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec := v.gateNow("Gracias por ver el video.", false); dec.accept || !dec.noise {
+		t.Errorf("a subtitle credit was not judged noise: %+v", dec)
+	}
+	// An empty transcript is the same finding by a different route: the
+	// transcriber heard no person either way.
+	if dec := v.gateNow("   ", false); dec.accept || !dec.noise {
+		t.Errorf("an empty transcript was not judged noise: %+v", dec)
+	}
+	if dec := v.gateNow("Gracias, Factor.", false); !dec.accept || dec.noise {
+		t.Errorf("a real sentence was judged noise: %+v", dec)
 	}
 }

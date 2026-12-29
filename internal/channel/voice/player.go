@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/cyqlelabs/factor/internal/channel/phone"
 )
 
 // player owns the speakers: one clip at a time, fed to the playback helper at
@@ -225,7 +227,7 @@ func (p *player) startFileLocked(ctx context.Context) {
 	}()
 	go func() {
 		defer cancel()
-		err := p.env.PlayFile(ctx, p.argv, wavPCM(clip, playbackRate))
+		err := p.env.PlayFile(ctx, p.argv, phone.WAV(clip, playbackRate))
 		if err != nil && ctx.Err() == nil {
 			slog.Warn("speech playback failed", "helper", p.argv[0], "error", err)
 		}

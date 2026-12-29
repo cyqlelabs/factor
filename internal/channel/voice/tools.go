@@ -49,7 +49,7 @@ func (t *speakersTool) Parameters() map[string]any {
 	}
 }
 
-func (t *speakersTool) Execute(_ context.Context, args map[string]any) *tools.Result {
+func (t *speakersTool) Execute(ctx context.Context, args map[string]any) *tools.Result {
 	store := t.voice.speakers
 	if store == nil {
 		return tools.Errorf("speaker identification is off (channels.voice.speaker_id)")
@@ -79,6 +79,13 @@ func (t *speakersTool) Execute(_ context.Context, args map[string]any) *tools.Re
 			return tools.Errorf("new_name is required")
 		}
 		if name == "" {
+			// The last voice at the microphone is not whoever is on the phone
+			// or writing in a chat, and taking them for it would hand one
+			// person's profile to another.
+			if from := tools.ToolContextFrom(ctx).Channel; from != "" && from != t.voice.Name() {
+				return tools.Errorf("this conversation is not on the microphone, so nobody's voice was " +
+					"heard or saved here — say which profile to rename")
+			}
 			if name = t.voice.lastSpeakerName(); name == "" {
 				return tools.Errorf("no voice has spoken recently — say which profile to rename")
 			}
@@ -121,8 +128,8 @@ func (t *sayTool) Description() string {
 	return "Say something out loud on this machine's speakers, in Factor's own voice. Use it when a turn " +
 		"whose reply is not already spoken — a task from another agent, a written chat — is asked to " +
 		"say, announce or read something aloud here. Never install a " +
-		"synthesizer or play an audio file for this. In a spoken conversation just answer: the reply is " +
-		"already spoken. It returns once the words have been heard out."
+		"synthesizer or play an audio file for this. In a spoken conversation, a phone call included, just answer: " +
+		"the reply is already spoken, and a caller does not hear these speakers. It returns once the words have been heard out."
 }
 
 func (t *sayTool) Parameters() map[string]any {
@@ -132,6 +139,11 @@ func (t *sayTool) Parameters() map[string]any {
 			"message": map[string]any{
 				"type":        "string",
 				"description": "What to say, written as it should be heard: plain sentences, no markdown",
+			},
+			"at_home": map[string]any{
+				"type": "boolean",
+				"description": "Only for a turn on a phone call: true when the caller asked for this to be said " +
+					"at home, where they cannot hear it",
 			},
 		},
 		"required": []string{"message"},
@@ -153,6 +165,12 @@ func (t *sayTool) Execute(ctx context.Context, args map[string]any) *tools.Resul
 		// floor here would wait for itself; a scheduled one reporting to the
 		// speakers would say it twice.
 		return tools.Errorf("this turn's reply is already spoken — say it in your reply")
+	}
+	if tc.Channel == "phone" && !tools.BoolArg(args, "at_home", false) {
+		// Told so in words alone, the model still took these speakers for the
+		// line now and then, and the caller heard silence.
+		return tools.Errorf("the caller cannot hear these speakers, so nothing was said — answer them in " +
+			"your reply, or set at_home if they asked for this to be said at home")
 	}
 	if tc.Audience == "" && t.voice.Audience("") == tools.AudienceShared {
 		return tools.Errorf("somebody else is in the room here and this turn may hold private details, so " +

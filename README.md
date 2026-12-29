@@ -371,9 +371,10 @@ needs a Call Control Application; the wizard verifies either carrier's credentia
 live before writing anything.
 
 The voice shell is [Patter](https://github.com/PatterAI/Patter), installed on demand
-and supervised like the smrti sidecar. It handles the call audio, turn-taking,
-barge-in and voicemail detection; Factor answers over an endpoint that never leaves
-`127.0.0.1`.
+and supervised like the smrti sidecar. It handles the call audio and voicemail
+detection; Factor runs the conversation. There is no wake word on a call: speak,
+interrupt or pause as you would with a person. Factor answers over an endpoint that
+never leaves `127.0.0.1`.
 
 **Speech tiers** — the one decision with real trade-offs, asked by the wizard:
 

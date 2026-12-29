@@ -1,8 +1,8 @@
 // Package phone is the voice connector: the user talks to Factor on a real
 // phone call, and Factor can call or text back. The voice shell is Patter
 // (Python), supervised exactly like the smrti memory sidecar; Factor itself is
-// the brain, plugged in through Patter's CustomLLM seam as an
-// OpenAI-compatible endpoint on loopback. SMS goes straight to the carrier's
+// the brain, reached by the conversation script over an OpenAI-compatible
+// endpoint on loopback. SMS goes straight to the carrier's
 // REST API from Go. Config section:
 //
 //	"channels": {"phone": {"user_number": "+15550001234", ...}}

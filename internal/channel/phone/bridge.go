@@ -20,8 +20,8 @@ import (
 )
 
 // The bridge is the agent's half of the voice link: an OpenAI-compatible
-// chat-completions endpoint on loopback that the voice shell drives as its
-// "custom LLM". Every request is one conversational turn, run synchronously
+// chat-completions endpoint on loopback that the voice shell puts the caller's
+// questions to. Every request is one conversational turn, run synchronously
 // through the agent loop under the caller's own session key — so history and
 // memory work with no extra machinery, and hanging up (or talking over the
 // agent) cancels the HTTP request, which cancels the turn.
@@ -57,30 +57,30 @@ const (
 	// transcriptTailLimit bounds what a finished call injects back into the
 	// originating session.
 	transcriptTailLimit = 1500
-
-	// spokenFailure is what the caller hears when a turn fails outright.
-	// Dead air is a worse failure mode than an apology, and the error text
-	// itself never reaches the phone line.
-	spokenFailure = "Sorry — something went wrong on my end. Could you say that again?"
 )
 
 type bridge struct {
 	token   string
 	allow   func(number string) bool
 	publish func(bus.InboundMessage) bool
+	apology string
 
 	mu      sync.Mutex
 	run     TurnFunc
 	calls   map[string]*callInfo
 	aliases map[string]string // voice shell session id -> call id
 	speech  speechUpstream
+	hearing Transcriber
+
+	// warming opens the model's connection while the caller is speaking.
+	warming channel.Warmer
 
 	ln  net.Listener
 	srv *http.Server
 	wg  sync.WaitGroup
 }
 
-func newBridge(token string, allow func(string) bool, publish func(bus.InboundMessage) bool) *bridge {
+func newBridge(token, language string, allow func(string) bool, publish func(bus.InboundMessage) bool) *bridge {
 	if publish == nil {
 		publish = func(bus.InboundMessage) bool { return false }
 	}
@@ -91,6 +91,7 @@ func newBridge(token string, allow func(string) bool, publish func(bus.InboundMe
 		token:   token,
 		allow:   allow,
 		publish: publish,
+		apology: apology(language),
 		calls:   map[string]*callInfo{},
 		aliases: map[string]string{},
 	}
@@ -112,6 +113,7 @@ func (b *bridge) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/chat/completions", b.handleChat)
 	mux.HandleFunc("POST /v1/audio/speech", b.handleSpeech)
+	mux.HandleFunc("POST /v1/audio/transcriptions", b.handleTranscription)
 	mux.HandleFunc("POST /internal/call-event", b.handleCallEvent)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -249,7 +251,7 @@ func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no user message in the request", http.StatusBadRequest)
 		return
 	}
-	content = b.brief(info, r, content)
+	content = b.brief(info, content)
 
 	// A turn that stops to use tools would otherwise be dead air on the line.
 	// What the agent says before reaching for one goes down the wire the
@@ -260,6 +262,8 @@ func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 	var stream *sseStream
 	if req.Stream {
 		stream = &sseStream{w: w, id: completionID(callID), created: time.Now().Unix()}
+		// The filler writes from a goroutine that can outlive this handler.
+		defer stream.seal()
 		notice = stream.say
 		// And the answer itself goes down the wire as the model writes it,
 		// so the shell starts speaking its first sentence while the rest is
@@ -277,7 +281,7 @@ func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		slog.Error("voice turn failed", "caller", caller, "call", callID, "error", err)
-		reply = spokenFailure
+		reply = b.apology
 	}
 	if strings.TrimSpace(reply) == "" && !stream.spoke() {
 		reply = "…"
@@ -301,13 +305,9 @@ func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// sessionIDPrefix is what the voice shell's LLM adapter stamps in front of a
-// call id when it tags a request.
-const sessionIDPrefix = "patter-call-"
-
 // resolveCallID maps the tag on a chat request back to the call it belongs to.
 func (b *bridge) resolveCallID(header string) string {
-	id := strings.TrimPrefix(strings.TrimSpace(header), sessionIDPrefix)
+	id := strings.TrimSpace(header)
 	if id == "" {
 		return ""
 	}
@@ -319,16 +319,16 @@ func (b *bridge) resolveCallID(header string) string {
 	return id
 }
 
-// lookupCall finds the call a request belongs to. A single live call is
-// unambiguous — and Factor is a single-user agent — so a tag that resolves to
-// nothing while one call is up is that call, rather than a dropped turn.
+// lookupCall finds the call a request belongs to. An untagged request while
+// one call is up is that call. A tag nobody registered never is: it would put
+// a caller who was turned away into the owner's conversation.
 func (b *bridge) lookupCall(callID string) *callInfo {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if info, known := b.calls[callID]; known {
 		return info
 	}
-	if len(b.calls) == 1 {
+	if callID == "" && len(b.calls) == 1 {
 		for _, only := range b.calls {
 			return only
 		}
@@ -338,8 +338,8 @@ func (b *bridge) lookupCall(callID string) *callInfo {
 
 // resolveCaller identifies the person on the line. The call registry is the
 // source of truth — the voice shell registers caller and callee the moment a
-// call connects — with the header and the OpenAI `user` field as fallbacks, so
-// a shell that learns to stamp the number directly needs no change here.
+// call connects — and the number the shell stamps on each request stands in
+// where that registration never arrived.
 func (b *bridge) resolveCaller(info *callInfo, r *http.Request, req chatRequest) string {
 	if info != nil {
 		b.mu.Lock()
@@ -362,31 +362,23 @@ func (b *bridge) resolveCaller(info *callInfo, r *http.Request, req chatRequest)
 }
 
 // brief prefixes the first turn of a call Factor placed with why it called, so
-// the model opens the conversation on purpose instead of guessing. Direction
-// and goal come from the call registry rather than request headers: the voice
-// shell's LLM adapter can tag a request with its call, but not with arbitrary
-// metadata. A header still wins where one is present.
-func (b *bridge) brief(info *callInfo, r *http.Request, content string) string {
+// the model opens the conversation on purpose instead of guessing.
+func (b *bridge) brief(info *callInfo, content string) string {
 	if info == nil {
 		return content
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	outbound := info.Direction == directionOutbound || r.Header.Get("X-Factor-Direction") == directionOutbound
-	if !outbound || info.briefed {
+	if info.Direction != directionOutbound || info.briefed {
 		return content
 	}
 	info.briefed = true
 
-	goal := strings.TrimSpace(r.Header.Get("X-Factor-Goal"))
-	if goal == "" {
-		goal = info.Goal
-	}
-	if goal == "" {
+	if info.Goal == "" {
 		return content
 	}
-	return fmt.Sprintf("[voice call you initiated: %s]\n%s", goal, content)
+	return fmt.Sprintf("[voice call you initiated: %s]\n%s", info.Goal, content)
 }
 
 func lastUserMessage(messages []chatMessage) string {
@@ -422,9 +414,8 @@ type sseStream struct {
 	open   bool
 	sealed bool
 	notes  int
-	// gap says a stretch of streamed speech has ended, so the next one
-	// starts on a space rather than running into its last word.
-	gap bool
+	// mid says a stretch of streamed speech has begun and not ended.
+	mid bool
 	// delivered says the answer has already gone out as it was written.
 	delivered bool
 }
@@ -441,20 +432,22 @@ func (s *sseStream) Say(text string) {
 	if s.sealed {
 		return
 	}
-	if s.gap && strings.TrimLeft(text, " \t\r\n") == text {
-		text = " " + text
-	}
-	s.gap = false
+	s.mid = true
 	s.beginLocked()
 	s.notes++
 	s.chunkLocked(chatMessage{Content: text}, nil)
 }
 
-// Pause implements channel.Speech.
+// Pause implements channel.Speech. The line break tells the shell the sentence
+// is over, so "Ya lo busco." is said before the search and not after it.
 func (s *sseStream) Pause() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.gap = s.notes > 0
+	if s.sealed || !s.mid {
+		return
+	}
+	s.mid = false
+	s.chunkLocked(chatMessage{Content: "\n"}, nil)
 }
 
 // Delivered implements channel.Speech.
@@ -509,13 +502,14 @@ func (s *sseStream) say(line string) {
 	defer s.mu.Unlock()
 	// The turn is over and the handler has let go of the ResponseWriter, or
 	// is about to: a note arriving now is not late, it is a write to a dead
-	// stream. The answer already said everything this line was covering for.
-	if s.sealed {
+	// stream. And once the answer has begun it covers for nothing, and would
+	// land in the middle of a sentence.
+	if s.sealed || s.mid || s.delivered {
 		return
 	}
 	s.beginLocked()
 	s.notes++
-	s.chunkLocked(chatMessage{Content: line + " "}, nil)
+	s.chunkLocked(chatMessage{Content: line + "\n"}, nil)
 }
 
 // spoke reports whether anything has already reached the caller, so an empty
@@ -527,6 +521,13 @@ func (s *sseStream) spoke() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.notes > 0
+}
+
+// seal refuses anything written from here on.
+func (s *sseStream) seal() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sealed = true
 }
 
 func (s *sseStream) finish(reply string) {
@@ -572,6 +573,47 @@ func (b *bridge) bindSpeech(up speechUpstream) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.speech = up
+}
+
+// maxHeardBytes bounds one utterance: twice the longest the shell holds.
+const maxHeardBytes = 60 * 2 * TranscriberRate
+
+func (b *bridge) bindHearing(t Transcriber) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.hearing = t
+}
+
+// handleTranscription reads what a caller said, given as headerless 16 kHz
+// PCM, the way the microphone channel reads it: same transcribers, and the
+// same lines nobody said left out.
+func (b *bridge) handleTranscription(w http.ResponseWriter, r *http.Request) {
+	if !b.authorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	pcm, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxHeardBytes))
+	if err != nil {
+		http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	b.mu.Lock()
+	hearing := b.hearing
+	b.mu.Unlock()
+	// A question is on its way, and outlives this request.
+	b.warming.Warm(context.WithoutCancel(r.Context()))
+	text, err := hearing.Transcribe(r.Context(), pcm)
+	if err != nil {
+		if r.Context().Err() == nil {
+			slog.Warn("could not transcribe a caller", "error", err)
+		}
+		http.Error(w, "the transcriber did not answer", http.StatusBadGateway)
+		return
+	}
+	if NoiseOnly(text) {
+		text = ""
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"text": text})
 }
 
 // handleSpeech renders one sentence of a call on the local speech server and
@@ -626,8 +668,8 @@ func (b *bridge) handleSpeech(w http.ResponseWriter, r *http.Request) {
 type callEvent struct {
 	Event  string `json:"event"` // call_started | call_ended
 	CallID string `json:"call_id"`
-	// SessionID is the voice shell's own id for the call, which is what its
-	// LLM adapter tags chat requests with. An outbound call has both: the id
+	// SessionID is the voice shell's own id for the call, which is what it
+	// tags chat requests with. An outbound call has both: the id
 	// Factor was handed when it asked for the call, and the one the shell
 	// learned when the carrier connected it.
 	SessionID  string `json:"session_id"`
@@ -674,6 +716,7 @@ func (b *bridge) handleCallEvent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *bridge) callStarted(ev callEvent) {
+	b.warming.Warm(context.Background())
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	info, known := b.calls[ev.CallID]

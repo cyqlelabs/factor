@@ -35,43 +35,8 @@ def module(name, **members):
 
 @dataclasses.dataclass(frozen=True)
 class Agent:
-    stt: object = None
-    vad: object = None
     tts: object = None
-
-class Whisper:
-    """What the script needs of Patter's adapter: where audio goes, and when."""
-    def __init__(self, **kwargs):
-        self._buffer, self._pending, self._audio_bytes_sent = bytearray(), set(), 0
-        self.sentences, self.closed = [], False
-    async def connect(self):
-        pass
-    async def _transcribe_and_enqueue(self, pcm):
-        await asyncio.sleep(0.02 if len(pcm) > 40000 else 0)
-        self.sentences.append(bytes(pcm))
-    async def close(self):
-        assert not self._buffer, "the line's silence was left to be transcribed"
-        self.closed = True
-
-class Detector:
-    """Silero, scripted: hears speech in any frame that is not silence."""
-    def __init__(self):
-        self.speaking, self.quiet, self.resets = False, 0, 0
-    @classmethod
-    def for_phone_call(cls, min_silence_duration):
-        made = cls()
-        made.pause = min_silence_duration
-        return made
-    async def process_frame(self, pcm, rate):
-        self.quiet = 0 if any(pcm) else self.quiet + len(pcm) / 2 / rate
-        if any(pcm) and not self.speaking:
-            self.speaking = True
-            return types.SimpleNamespace(type="speech_start")
-        if self.speaking and self.quiet >= self.pause:
-            self.speaking = False
-            return types.SimpleNamespace(type="speech_end")
-    def reset(self):
-        self.speaking, self.resets = False, self.resets + 1
+    first_message: str = ""
 `
 
 func runShellTest(t *testing.T, snippet string) {
@@ -115,7 +80,7 @@ func TestScriptRefusesAStreamTheCarrierNeverAnnounced(t *testing.T) {
 reached = []
 async def bridge(websocket, agent, **kwargs):
     reached.append(websocket)
-mod.build_tts, mod.build_ears = object, lambda: {"stt": object()}
+mod.build_tts = object
 guarded = mod.guard_stream(bridge)
 
 for forged in (stream("never-announced"), Socket({"event": "media"}), Socket({"event": "start", "start": {}})):
@@ -149,20 +114,19 @@ assert mod.ADMITTED.get("call-4") is None and mod.ADMITTED.get("call-5") is not 
 `)
 }
 
-// Patter closes the speech providers as a call ends. Shared ones made every
-// call after the first one silent.
-func TestScriptGivesEachCallItsOwnSpeechProviders(t *testing.T) {
+// Patter closes the voice as a call ends. A shared one made every call after the
+// first one silent.
+func TestScriptGivesEachCallItsOwnVoice(t *testing.T) {
 	runShellTest(t, `
 used = []
 async def bridge(websocket, agent, **kwargs):
-    used.append((agent.stt, agent.vad, agent.tts))
-mod.build_tts, mod.build_ears = object, lambda: {"stt": object(), "vad": object()}
-shared = Agent(stt=object(), vad=object(), tts=object())
+    used.append(agent.tts)
+mod.build_tts = object
+shared = Agent(tts=object())
 for call in ("one", "two"):
     mod.ADMITTED.add(call, "inbound")
     asyncio.run(mod.guard_stream(bridge)(websocket=stream(call), agent=shared))
-for what, *each in zip(("transcriber", "detector", "voice"), *used, (shared.stt, shared.vad, shared.tts)):
-    assert len({id(x) for x in each}) == 3, f"a {what} was reused"
+assert len({id(x) for x in (*used, shared.tts)}) == 3, "a voice was reused"
 `)
 }
 
@@ -196,7 +160,7 @@ func TestScriptReportsACallItPlaced(t *testing.T) {
 told, hung_up = [], []
 mod.notify, mod.carrier_hangup = told.append, hung_up.append
 mod.ALLOW_FROM = ["+15550001111"]
-mod.CALLS.expect("local-1", "+15550001111")
+mod.CALLS.expect("local-1", "+15550001111", "Hola, te llamo yo.")
 
 class Adapter:
     async def initiate_call(self, from_number, to_number, stream_url, **kwargs):
@@ -234,8 +198,8 @@ module("getpatter"); module("getpatter.providers"); module("getpatter.telephony"
 server = module("getpatter.server", _validate_telnyx_signature=lambda body, signature: signature == "good")
 module("getpatter.providers.telnyx_adapter", TelnyxAdapter=type("T", (Adapter,), {}))
 module("getpatter.providers.twilio_adapter", TwilioAdapter=type("W", (Adapter,), {}))
-telnyx = module("getpatter.telephony.telnyx", telnyx_stream_bridge=bridge)
-twilio = module("getpatter.telephony.twilio", twilio_stream_bridge=bridge,
+telnyx = module("getpatter.telephony.telnyx", telnyx_stream_bridge=bridge, PipelineStreamHandler=object)
+twilio = module("getpatter.telephony.twilio", twilio_stream_bridge=bridge, PipelineStreamHandler=object,
                 twilio_webhook_handler=lambda sid, caller, callee, host: "<Response/>")
 
 mod.guard_calls()
@@ -244,78 +208,57 @@ assert server._validate_telnyx_signature(body("signed"), "good") is True
 assert server._validate_telnyx_signature(body("unsigned"), "bad") is False
 assert mod.ADMITTED.get("signed") and mod.ADMITTED.get("unsigned") is None
 asyncio.run(telnyx.telnyx_stream_bridge(websocket=stream("unsigned"), agent=Agent()))
+assert telnyx.PipelineStreamHandler is mod.converse, "Patter still runs the conversation"
 
 mod.CARRIER = {"name": "twilio"}
 mod.guard_calls()
 assert twilio.twilio_webhook_handler("CA1", "+15550001111", "+15550002222", "host") == "<Response/>"
 assert mod.ADMITTED.get("CA1") == {"direction": "inbound", "callee": "+15550002222"}
 asyncio.run(twilio.twilio_stream_bridge(websocket=stream("CA2"), agent=Agent()))
+assert twilio.PipelineStreamHandler is mod.converse, "Patter still runs the conversation"
+
+# A release that renamed what is replaced stops the shell.
+del twilio.PipelineStreamHandler
+said = []
+mod.die = lambda message: said.append(message) or sys.exit(1)
+try:
+    mod.guard_calls()
+except SystemExit:
+    pass
+assert "PipelineStreamHandler" in said[0], said
 `)
 }
 
-// Patter's Whisper adapter uploads a blind second at a time: "¿qué hora es?"
-// reached the agent as "¿qué hora?", and a long sentence as several turns.
-func TestScriptSendsASentenceWhole(t *testing.T) {
+// A voice that speaks the carrier's codec must not be encoded a second time.
+func TestScriptHandsACallToItsOwnConversation(t *testing.T) {
 	runShellTest(t, `
-module("getpatter"); module("getpatter.providers")
-module("getpatter.providers.silero_vad", SileroVAD=Detector)
-FRAME = 640
-quiet, voice = bytes(FRAME), lambda n: bytes([n]) * FRAME
+import phonecall
+phonecall.detector = object
+mod.CFG["apology"] = "Perdón."
+mod.CALLS.adopt("c", "+15550001111", "+15550002222", "inbound")
+for format, native in (("ulaw_8000", True), ("pcm", False)):
+    mod.CFG["tts"] = {"format": format}
+    sender = types.SimpleNamespace(_input_is_mulaw_8k=False)
+    made = mod.converse(agent=Agent(tts="voice", first_message="Hola."), audio_sender=sender, call_id="c",
+                        caller="+15550001111", on_metrics=None)
+    assert made.audio_sender is sender and sender._input_is_mulaw_8k is native
+    assert made._voice._rate == (8000 if native else 32000)
+    assert made._greeting == "Hola."
 
-async def caller(stt, vad, *spans):
-    # As Patter does it: the detector first, then the transcriber.
-    for frame, seconds in spans:
-        for _ in range(int(seconds * 50)):
-            event = await vad.process_frame(frame, 16000)
-            if event is not None and event.type == "speech_end":
-                stt.finalize()
-            await stt.send_audio(frame)
+# A call Factor places opens with the words it was given.
+mod.CALLS.expect("local-1", "+15550001111", "Te llamo por la reunión.")
+mod.CALLS.adopt("c", "+15550002222", "+15550001111", "outbound")
+made = mod.converse(agent=Agent(first_message="Hola."), audio_sender=sender, call_id="c")
+assert made._greeting == "Te llamo por la reunión.", made._greeting
+assert mod.CALLS.get("c")["peer"] == "+15550001111", "a question would be asked as Factor's own number"
 
-async def scenario():
-    stt = mod.whole_sentences(Whisper)()
-    vad = mod.build_vad(stt)
-    await stt.connect()
-    await caller(stt, vad, (quiet, 5), (voice(1), 1.5), (quiet, 0.3), (voice(1), 1.5), (quiet, 1), (voice(2), 0.5), (quiet, 1))
-    await asyncio.gather(*stt._pending)
-    first, second = stt.sentences
-    assert first.count(1) == 3 * 32000, "the sentence was cut"
-    assert len(first) < 4.7 * 32000, f"{len(first) / 32000} s sent for a 3.3 s sentence"
-    assert first.startswith(bytes(16000)), "nothing was kept from before the detector was sure"
-    assert second.count(2) == 0.5 * 32000 and not second.count(1), "sentences ran together"
-
-    # Someone who never pauses is still heard, with nothing lost at the seam.
-    stt.sentences.clear()
-    await caller(stt, vad, (voice(3), 40), (quiet, 1))
-    await asyncio.gather(*stt._pending)
-    assert len(stt.sentences) == 2 and sum(x.count(3) for x in stt.sentences) == 40 * 32000
-
-    # A turn starting resets the detector, which then never says "stopped".
-    stt.sentences.clear()
-    await caller(stt, vad, (voice(4), 1))
-    vad.reset()
-    await asyncio.gather(*stt._pending)
-    assert [x.count(4) for x in stt.sentences] == [32000], "words were lost to a reset"
-
-    # A click is not worth a transcription, and neither is the line's silence.
-    stt.sentences.clear()
-    await caller(stt, vad, (voice(5), 0.02))
-    vad.reset()
-    await caller(stt, vad, (quiet, 1))
-    await stt.close()
-    assert stt.sentences == [] and stt.closed
-asyncio.run(scenario())
-`)
-}
-
-// A transcriber that streams finds the sentences itself and is driven by nobody.
-func TestScriptLeavesAStreamingTranscriberAlone(t *testing.T) {
-	runShellTest(t, `
-module("getpatter"); module("getpatter.providers")
-module("getpatter.providers.silero_vad", SileroVAD=Detector)
-vad = mod.build_vad(object())
-vad.reset()
-assert vad.resets == 1
-assert asyncio.run(vad.process_frame(b"\x01" * 640, 16000)).type == "speech_start"
+# A caller on_call_start turned away gets no conversation, hung up or not.
+try:
+    mod.converse(agent=Agent(), audio_sender=sender, call_id="stranger")
+except PermissionError:
+    pass
+else:
+    raise AssertionError("a caller who was turned away was given a conversation")
 `)
 }
 
@@ -328,7 +271,7 @@ sys.modules["getpatter.providers.silero_vad"] = None
 said = []
 mod.die = lambda message: said.append(message) or sys.exit(1)
 try:
-    mod.build_vad(object())
+    mod.check_detector()
 except SystemExit:
     pass
 assert "getpatter[silero]" in said[0], said

@@ -265,23 +265,3 @@ func scalePCM(pcm []byte, percent int) {
 		binary.LittleEndian.PutUint16(pcm[i:], uint16(int16(math.Round(v))))
 	}
 }
-
-// wavPCM wraps raw s16le mono PCM in the 44-byte RIFF header the
-// transcription APIs expect.
-func wavPCM(pcm []byte, rate int) []byte {
-	out := make([]byte, 44+len(pcm))
-	copy(out, "RIFF")
-	binary.LittleEndian.PutUint32(out[4:], uint32(36+len(pcm)))
-	copy(out[8:], "WAVEfmt ")
-	binary.LittleEndian.PutUint32(out[16:], 16)             // fmt chunk size
-	binary.LittleEndian.PutUint16(out[20:], 1)              // PCM
-	binary.LittleEndian.PutUint16(out[22:], 1)              // mono
-	binary.LittleEndian.PutUint32(out[24:], uint32(rate))   // sample rate
-	binary.LittleEndian.PutUint32(out[28:], uint32(rate*2)) // byte rate
-	binary.LittleEndian.PutUint16(out[32:], 2)              // block align
-	binary.LittleEndian.PutUint16(out[34:], 16)             // bits per sample
-	copy(out[36:], "data")
-	binary.LittleEndian.PutUint32(out[40:], uint32(len(pcm)))
-	copy(out[44:], pcm)
-	return out
-}

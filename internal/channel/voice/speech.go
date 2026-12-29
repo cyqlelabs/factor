@@ -5,30 +5,22 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"mime/multipart"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/channel/phone"
 )
 
-// The speech clients. The phone channel's Python shell owns its own STT/TTS
-// adapters; here Go is the client, speaking the same three dialects: the
-// OpenAI speech protocol (the managed server, any local server, and OpenAI's
-// own whisper), Deepgram's REST transcription, and ElevenLabs' REST
-// synthesis. Every synthesiser is asked for headerless 24 kHz s16le mono, so
-// one playback pipeline serves all of them.
+// The speech clients. Transcription is the phone channel's Transcriber; what
+// is here speaks to the synthesizers: the OpenAI speech protocol (the managed
+// server and any local one) and ElevenLabs' REST API. Every one is asked for
+// headerless 24 kHz s16le mono, so one playback pipeline serves all of them.
 
 const (
-	deepgramAPIBase   = "https://api.deepgram.com"
-	openaiAPIBase     = "https://api.openai.com/v1"
 	elevenLabsAPIBase = "https://api.elevenlabs.io"
 
-	deepgramModel   = "nova-3"
-	whisperModel    = "whisper-1"
 	elevenLabsModel = "eleven_flash_v2_5"
 
 	// localTTSModel names the protocol rather than the weights, exactly as on
@@ -42,189 +34,31 @@ const (
 
 	sttTimeout = 30 * time.Second
 	ttsTimeout = 60 * time.Second
-
-	// maxSpeechResponse bounds what a speech API may hand back — minutes of
-	// PCM, never gigabytes.
-	maxSpeechResponse = 32 << 20
 )
 
 // speechClient runs both halves of the pipeline for one resolved config.
 type speechClient struct {
 	cfg   Config
 	token string // this boot's secret, sent only to the managed server
-	httpc *http.Client
 }
 
 func newSpeechClient(cfg Config, token string) *speechClient {
-	return &speechClient{cfg: cfg, token: token, httpc: &http.Client{Timeout: ttsTimeout}}
+	return &speechClient{cfg: cfg, token: token}
 }
 
 // transcribe turns one utterance of 16 kHz PCM into text.
 func (s *speechClient) transcribe(ctx context.Context, pcm []byte) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, sttTimeout)
-	defer cancel()
-	switch s.cfg.STT.Provider {
-	case providerDeepgram:
-		return s.transcribeDeepgram(ctx, pcm)
-	case providerWhisper:
-		base := s.cfg.STTAPIBase
-		if base == "" {
-			base = openaiAPIBase
-		}
-		model := s.cfg.STT.Model
-		if model == "" {
-			model = whisperModel
-		}
-		return s.transcribeOpenAI(ctx, base, model, s.cfg.STTAPIKey, pcm, scoreSegments)
-	default: // local-openai
-		token := ""
-		if s.cfg.managedSpeech() {
-			token = s.token
-		}
-		// Plain text on purpose. Factor's own server defends its answer
-		// before it gives it — Whisper's scored against these bars, the
-		// transducer's gated by a speech detector — and a server the user
-		// pointed us at is theirs: asking an unknown implementation for a
-		// response format it may not implement would trade a defence for an
-		// outage.
-		return s.transcribeOpenAI(ctx, s.cfg.STT.BaseURL, s.cfg.STT.Model, token, pcm, plainText)
-	}
+	return phone.Transcriber{Endpoint: s.cfg.STT, Language: s.cfg.Language,
+		APIKey: s.cfg.STTAPIKey, APIBase: s.cfg.STTAPIBase, Token: s.secretFor(s.cfg.STT)}.Transcribe(ctx, pcm)
 }
 
-// What the managed server drops before it answers (is_hallucination, in
-// speechserver.py), held here against the scores a cloud tier reports.
-// Without this the fallback in resolveAudioTier silently gives up every
-// defence the local tier had — and it fires exactly when things have already
-// gone wrong, which is the worst moment to start answering questions nobody
-// asked.
-const (
-	maxNoSpeechProb = 0.6
-	minAvgLogprob   = -1.0
-
-	// minDeepgramConfidence is a floor against a transcript squeezed out of
-	// noise, not a quality bar. Deepgram scores ordinary speech far above it,
-	// and quiet or heavily accented speech has to survive.
-	minDeepgramConfidence = 0.5
-
-	// Named so the call sites say what the flag buys.
-	scoreSegments = true
-	plainText     = false
-)
-
-// transcribeOpenAI speaks the OpenAI transcription protocol, which the
-// managed server, user-run local servers, and OpenAI itself all accept.
-func (s *speechClient) transcribeOpenAI(ctx context.Context, base, model, key string, pcm []byte, scored bool) (string, error) {
-	var body bytes.Buffer
-	form := multipart.NewWriter(&body)
-	part, err := form.CreateFormFile("file", "utterance.wav")
-	if err != nil {
-		return "", err
+// secretFor is this boot's secret for the server Factor runs, and nothing for
+// one the user pointed a tier at.
+func (s *speechClient) secretFor(e phone.AudioEndpoint) string {
+	if e.BaseURL == phone.SpeechBaseURL(s.cfg.SpeechServer) {
+		return s.token
 	}
-	if _, err := part.Write(wavPCM(pcm, captureRate)); err != nil {
-		return "", err
-	}
-	if model != "" {
-		if err := form.WriteField("model", model); err != nil {
-			return "", err
-		}
-	}
-	if err := form.WriteField("language", s.cfg.Language); err != nil {
-		return "", err
-	}
-	if scored {
-		if err := form.WriteField("response_format", "verbose_json"); err != nil {
-			return "", err
-		}
-	}
-	if err := form.Close(); err != nil {
-		return "", err
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/audio/transcriptions", &body)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", form.FormDataContentType())
-	if key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
-	}
-	raw, err := s.do(req)
-	if err != nil {
-		return "", fmt.Errorf("transcription: %w", err)
-	}
-	var reply struct {
-		Text     string `json:"text"`
-		Segments []struct {
-			Text         string  `json:"text"`
-			AvgLogprob   float64 `json:"avg_logprob"`
-			NoSpeechProb float64 `json:"no_speech_prob"`
-		} `json:"segments"`
-	}
-	if err := json.Unmarshal(raw, &reply); err != nil {
-		return "", fmt.Errorf("transcription reply: %w", err)
-	}
-	// No segments is not an empty answer: a server that ignored the request
-	// for them is taken at its word rather than silenced.
-	if !scored || len(reply.Segments) == 0 {
-		return strings.TrimSpace(reply.Text), nil
-	}
-	var kept []string
-	for _, segment := range reply.Segments {
-		if segment.NoSpeechProb > maxNoSpeechProb || segment.AvgLogprob < minAvgLogprob {
-			continue
-		}
-		if text := strings.TrimSpace(segment.Text); text != "" {
-			kept = append(kept, text)
-		}
-	}
-	return strings.Join(kept, " "), nil
-}
-
-func (s *speechClient) transcribeDeepgram(ctx context.Context, pcm []byte) (string, error) {
-	base := s.cfg.STTAPIBase
-	if base == "" {
-		base = deepgramAPIBase
-	}
-	model := s.cfg.STT.Model
-	if model == "" {
-		model = deepgramModel
-	}
-	url := fmt.Sprintf("%s/v1/listen?model=%s&language=%s", base, model, s.cfg.Language)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url,
-		bytes.NewReader(wavPCM(pcm, captureRate)))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Token "+s.cfg.STTAPIKey)
-	req.Header.Set("Content-Type", "audio/wav")
-	raw, err := s.do(req)
-	if err != nil {
-		return "", fmt.Errorf("transcription: %w", err)
-	}
-	var reply struct {
-		Results struct {
-			Channels []struct {
-				Alternatives []struct {
-					Transcript string `json:"transcript"`
-					// A pointer, so a carrier that does not score its answer
-					// is taken at its word instead of read as zero and
-					// thrown away.
-					Confidence *float64 `json:"confidence"`
-				} `json:"alternatives"`
-			} `json:"channels"`
-		} `json:"results"`
-	}
-	if err := json.Unmarshal(raw, &reply); err != nil {
-		return "", fmt.Errorf("transcription reply: %w", err)
-	}
-	if len(reply.Results.Channels) == 0 || len(reply.Results.Channels[0].Alternatives) == 0 {
-		return "", nil
-	}
-	best := reply.Results.Channels[0].Alternatives[0]
-	if best.Confidence != nil && *best.Confidence < minDeepgramConfidence {
-		return "", nil
-	}
-	return strings.TrimSpace(best.Transcript), nil
+	return ""
 }
 
 // voiceReading is one person's speech inside an utterance, as the speech
@@ -261,7 +95,7 @@ func (s *speechClient) voices(ctx context.Context, pcm []byte) ([]voiceReading, 
 	if err != nil {
 		return nil, "", err
 	}
-	if _, err := part.Write(wavPCM(pcm, captureRate)); err != nil {
+	if _, err := part.Write(phone.WAV(pcm, captureRate)); err != nil {
 		return nil, "", err
 	}
 	if err := form.Close(); err != nil {
@@ -274,7 +108,7 @@ func (s *speechClient) voices(ctx context.Context, pcm []byte) ([]voiceReading, 
 	}
 	req.Header.Set("Content-Type", form.FormDataContentType())
 	req.Header.Set("Authorization", "Bearer "+s.token)
-	raw, err := s.do(req)
+	raw, err := phone.DoSpeech(req)
 	if err != nil {
 		return nil, "", fmt.Errorf("speaker voices: %w", err)
 	}
@@ -315,10 +149,10 @@ func (s *speechClient) synthesizeOpenAI(ctx context.Context, text string) ([]byt
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if s.cfg.managedSpeech() {
-		req.Header.Set("Authorization", "Bearer "+s.token)
+	if secret := s.secretFor(s.cfg.TTS); secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
 	}
-	pcm, err := s.do(req)
+	pcm, err := phone.DoSpeech(req)
 	if err != nil {
 		return nil, fmt.Errorf("synthesis: %w", err)
 	}
@@ -352,33 +186,11 @@ func (s *speechClient) synthesizeElevenLabs(ctx context.Context, text string) ([
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("xi-api-key", s.cfg.ElevenLabsAPIKey)
-	pcm, err := s.do(req)
+	pcm, err := phone.DoSpeech(req)
 	if err != nil {
 		return nil, fmt.Errorf("synthesis: %w", err)
 	}
 	return pcm, nil
-}
-
-// do runs one speech request, folding a non-2xx status and the start of its
-// body into the error.
-func (s *speechClient) do(req *http.Request) ([]byte, error) {
-	resp, err := s.httpc.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSpeechResponse))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		detail := strings.TrimSpace(string(body))
-		if len(detail) > 300 {
-			detail = detail[:300]
-		}
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, detail)
-	}
-	return body, nil
 }
 
 // resolveAudioTier checks the local speech servers a config asks for, exactly

@@ -49,7 +49,7 @@ func newTestBridge(t *testing.T, run TurnFunc) *testBridge {
 		turns:    make(chan string, 8),
 		sessions: make(chan string, 8),
 	}
-	tb.bridge = newBridge("bridge-secret", func(string) bool { return true },
+	tb.bridge = newBridge("bridge-secret", "en", func(string) bool { return true },
 		func(msg bus.InboundMessage) bool {
 			tb.inbound <- msg
 			return true
@@ -124,7 +124,7 @@ func TestBridgeStreamsASpecShapedCompletion(t *testing.T) {
 	tb.startCall(t, "CA1", "CA1", "+15550001111")
 
 	resp := tb.post(t, "/v1/chat/completions", chatBody("what is on my calendar", true),
-		map[string]string{"X-Factor-Call-Id": sessionIDPrefix + "CA1"})
+		map[string]string{"X-Factor-Call-Id": "CA1"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
@@ -331,22 +331,27 @@ func TestBridgeFallsBackToTheHeaderAndUserField(t *testing.T) {
 	}
 }
 
-// A tag that resolves to nothing while exactly one call is live is not
-// ambiguous — and Factor is a single-user agent, so refusing there would drop
-// a conversation for a naming mismatch.
+// A request with no tag while exactly one call is live is that call. One tagged
+// with a call nobody registered is a caller the shell turned away, and reading
+// it as the only live call would answer a stranger as the owner.
 func TestBridgeResolvesTheOnlyLiveCall(t *testing.T) {
 	tb := newTestBridge(t, nil)
 	tb.startCall(t, "CA5", "session-5", "+15550001111")
 
-	tb.post(t, "/v1/chat/completions", chatBody("hello", false),
+	resp := tb.post(t, "/v1/chat/completions", chatBody("what did we say yesterday?", false),
 		map[string]string{"X-Factor-Call-Id": "an-id-nobody-registered"})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d for a call nobody registered, want 400", resp.StatusCode)
+	}
+
+	tb.post(t, "/v1/chat/completions", chatBody("hello", false), nil)
 	if got := <-tb.sessions; got != "phone:+15550001111" {
 		t.Errorf("session key = %q, want the only live call's caller", got)
 	}
 
 	// The alias the shell reported resolves too.
 	tb.post(t, "/v1/chat/completions", chatBody("still here", false),
-		map[string]string{"X-Factor-Call-Id": sessionIDPrefix + "session-5"})
+		map[string]string{"X-Factor-Call-Id": "session-5"})
 	if got := <-tb.sessions; got != "phone:+15550001111" {
 		t.Errorf("session key via alias = %q", got)
 	}
@@ -354,7 +359,7 @@ func TestBridgeResolvesTheOnlyLiveCall(t *testing.T) {
 
 func TestBridgeRefusesCallersOutsideTheAllowlist(t *testing.T) {
 	tb := &testBridge{inbound: make(chan bus.InboundMessage, 4), sessions: make(chan string, 4), turns: make(chan string, 4)}
-	tb.bridge = newBridge("bridge-secret",
+	tb.bridge = newBridge("bridge-secret", "en",
 		func(number string) bool { return number == "+15550001111" },
 		func(bus.InboundMessage) bool { return true })
 	tb.bindRunner(func(_ context.Context, _, sessionKey, _, _ string, _ func(string)) (string, error) {
@@ -381,7 +386,7 @@ func TestBridgeRefusesCallersOutsideTheAllowlist(t *testing.T) {
 }
 
 func TestBridgeWithoutARunnerIsHonestAboutIt(t *testing.T) {
-	b := newBridge("bridge-secret", nil, nil)
+	b := newBridge("bridge-secret", "en", nil, nil)
 	if err := b.listen(0); err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +417,7 @@ func TestBridgeSpeaksAnApologyWhenATurnFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	spoken := parsed.Choices[0].Message.Content
-	if spoken != spokenFailure {
+	if spoken != apology("en") {
 		t.Errorf("spoken reply = %q, want the apology", spoken)
 	}
 	if strings.Contains(spoken, "sk-secret") {
@@ -444,9 +449,7 @@ func TestBridgeBriefsAnOutboundCallOnce(t *testing.T) {
 	}, nil)
 
 	headers := map[string]string{
-		"X-Factor-Call-Id":   sessionIDPrefix + "CA9",
-		"X-Factor-Direction": directionOutbound,
-		"X-Factor-Goal":      "ask about the dentist appointment",
+		"X-Factor-Call-Id": "CA9",
 	}
 	tb.post(t, "/v1/chat/completions", chatBody("hello?", false), headers)
 	first := <-tb.turns
@@ -599,14 +602,14 @@ func TestOutcomeReportBoundsTheTranscript(t *testing.T) {
 }
 
 func TestBridgeListenReportsAPortClash(t *testing.T) {
-	first := newBridge("t", nil, nil)
+	first := newBridge("t", "en", nil, nil)
 	if err := first.listen(0); err != nil {
 		t.Fatal(err)
 	}
 	defer first.shutdown()
 	first.serve()
 
-	second := newBridge("t", nil, nil)
+	second := newBridge("t", "en", nil, nil)
 	if err := second.listen(first.port()); err == nil {
 		second.shutdown()
 		t.Fatal("a second bridge bound a port that was already taken")
@@ -637,7 +640,7 @@ func TestBridgeStreamsAMidTurnNoteBeforeTheAnswer(t *testing.T) {
 	tb.startCall(t, "CA9", "CA9", "+15550001111")
 
 	resp := tb.post(t, "/v1/chat/completions", chatBody("when is my meeting", true),
-		map[string]string{"X-Factor-Call-Id": sessionIDPrefix + "CA9"})
+		map[string]string{"X-Factor-Call-Id": "CA9"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
@@ -677,7 +680,7 @@ func TestBridgeDoesNotPadAnAnswerlessTurnThatAlreadySpoke(t *testing.T) {
 	tb.startCall(t, "CA10", "CA10", "+15550001111")
 
 	resp := tb.post(t, "/v1/chat/completions", chatBody("do the thing", true),
-		map[string]string{"X-Factor-Call-Id": sessionIDPrefix + "CA10"})
+		map[string]string{"X-Factor-Call-Id": "CA10"})
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatal(err)
@@ -759,7 +762,7 @@ func TestBridgeStreamsTheAnswerAsItIsWritten(t *testing.T) {
 	tb.startCall(t, "CA11", "CA11", "+15550001111")
 
 	resp := tb.post(t, "/v1/chat/completions", chatBody("when is my meeting", true),
-		map[string]string{"X-Factor-Call-Id": sessionIDPrefix + "CA11"})
+		map[string]string{"X-Factor-Call-Id": "CA11"})
 	var text strings.Builder
 	scanner := bufio.NewScanner(resp.Body)
 	for scanner.Scan() {
@@ -780,7 +783,7 @@ func TestBridgeStreamsTheAnswerAsItIsWritten(t *testing.T) {
 			}
 		}
 	}
-	if got := text.String(); got != "Let me check. It is on Thursday." {
+	if got := text.String(); got != "Let me check.\nIt is on Thursday.\n" {
 		t.Errorf("the caller heard %q", got)
 	}
 }
@@ -866,4 +869,131 @@ func TestBridgeLevelsWhatTheSynthesizerRenders(t *testing.T) {
 	if resp := tb.post(t, "/v1/audio/speech", map[string]string{"input": "quiet"}, nil); resp.StatusCode != http.StatusBadGateway {
 		t.Errorf("a dead synthesizer came back as %d, want 502", resp.StatusCode)
 	}
+}
+
+// What a caller said is read by the transcriber the microphone channel uses,
+// and a line nobody said is not put to the agent.
+func TestBridgeTranscribesACaller(t *testing.T) {
+	answer := `{"text":"¿qué hora es?"}`
+	stt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer speech-secret" {
+			t.Errorf("the transcriber was asked with %q", got)
+		}
+		if r.URL.Path != "/audio/transcriptions" || r.FormValue("language") != "es" {
+			t.Errorf("asked %s in %q", r.URL.Path, r.FormValue("language"))
+		}
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			t.Errorf("no recording: %v", err)
+			return
+		}
+		if wav, _ := io.ReadAll(file); !bytes.HasSuffix(wav, []byte("pcm!")) || !bytes.HasPrefix(wav, []byte("RIFF")) {
+			t.Errorf("the recording arrived as %q", wav)
+		}
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer stt.Close()
+
+	tb := newTestBridge(t, nil)
+	warmed := make(chan struct{}, 4)
+	tb.warming.Bind(func(context.Context) { warmed <- struct{}{} })
+	tb.bindHearing(Transcriber{Endpoint: AudioEndpoint{Provider: providerLocalOpenAI, BaseURL: stt.URL},
+		Language: "es-AR", Token: "speech-secret"})
+
+	ask := func(token string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, tb.url+"/v1/audio/transcriptions", strings.NewReader("pcm!"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var out struct{ Text string }
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out.Text
+	}
+	if code, text := ask("bridge-secret"); code != http.StatusOK || text != "¿qué hora es?" {
+		t.Errorf("heard %d %q", code, text)
+	}
+	select {
+	case <-warmed:
+	case <-time.After(5 * time.Second):
+		t.Error("a caller speaking did not open the model's connection")
+	}
+	answer = `{"text":"¡Suscríbete al canal!"}`
+	if code, text := ask("bridge-secret"); code != http.StatusOK || text != "" {
+		t.Errorf("a line nobody said came back as %d %q", code, text)
+	}
+	if code, _ := ask("wrong"); code != http.StatusUnauthorized {
+		t.Errorf("a stranger got %d, want 401", code)
+	}
+	stt.Close()
+	if code, _ := ask("bridge-secret"); code != http.StatusBadGateway {
+		t.Errorf("a dead transcriber came back as %d, want 502", code)
+	}
+}
+
+// The filler starts on its line while the model is silent and may finish it
+// once the answer has begun, or after the caller has gone.
+func TestSSEStreamKeepsNotesOutOfTheAnswer(t *testing.T) {
+	rec := httptest.NewRecorder()
+	stream := &sseStream{w: rec, id: "chatcmpl-x", created: 1}
+	stream.say("Un segundo.")
+	stream.Say("El clima en")
+	stream.say("Dame un segundo que lo busco.")
+	stream.Say(" Rosario es bueno.")
+	stream.Pause()
+	stream.Delivered()
+	stream.say("Ya casi.")
+	if got := rec.Body.String(); !strings.Contains(got, "Un segundo.") || !strings.Contains(got, "Rosario") ||
+		strings.Contains(got, "lo busco") || strings.Contains(got, "Ya casi") {
+		t.Errorf("a note landed in the answer: %s", got)
+	}
+
+	stream.seal()
+	before := rec.Body.Len()
+	stream.say("tarde")
+	stream.Say("tarde")
+	if rec.Body.Len() != before {
+		t.Error("something was written to a stream its handler had let go of")
+	}
+}
+
+// A turn the caller hung up on returns without an answer, and its filler may
+// still be composing a line for a ResponseWriter that is gone.
+func TestBridgeSealsAnAbandonedStream(t *testing.T) {
+	late := make(chan func(string), 1)
+	started := make(chan struct{})
+	tb := newTestBridge(t, func(ctx context.Context, _, _, _, _ string, notice func(string)) (string, error) {
+		close(started)
+		<-ctx.Done()
+		late <- notice
+		return "", ctx.Err()
+	})
+	tb.startCall(t, "CA12", "CA12", "+15550001111")
+	raw, err := json.Marshal(chatBody("hola", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, hangUp := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tb.url+"/v1/chat/completions", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer bridge-secret")
+	req.Header.Set("X-Factor-Call-Id", "CA12")
+	go func() {
+		<-started
+		hangUp()
+	}()
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		_ = resp.Body.Close()
+	}
+	notice := <-late
+	tb.shutdown() // returns once the handler has
+	notice("Dame un segundo.")
 }

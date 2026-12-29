@@ -9,12 +9,11 @@ voice shell, with its configuration arriving as one JSON blob in
 FACTOR_SPEECH_CONFIG and its boot token on stdin, so no secret is visible in
 argv or in the environment.
 
-It implements only the two routes Patter actually calls, to the letter of what
-its adapters expect:
+It implements the routes Factor and Patter call:
 
   * POST /v1/audio/transcriptions — multipart upload of a 16 kHz mono WAV,
     answered with {"text": ...}; verbose_json also carries per-segment
-    avg_logprob, which Patter turns into a confidence score.
+    avg_logprob.
   * POST /v1/audio/speech — {"model", "input", "voice", "response_format"} and
     an optional "speed" over the configured one, answered with headerless
     24 kHz mono signed 16-bit PCM. Patter hardcodes response_format="pcm" and
@@ -542,16 +541,16 @@ def transcriptions(
     if duration < MIN_TRANSCRIBE_SECONDS:
         return {"text": ""}
 
-    # The model name on the wire is Patter's ("whisper-1"): it names the
-    # protocol, not the weights, which are whichever ones Factor installed.
+    # The model name on the wire names the protocol, not the weights, which are
+    # whichever ones Factor installed.
     if STT_ENGINE in ("parakeet", "sensevoice"):
         decode = transcribe_parakeet if STT_ENGINE == "parakeet" else transcribe_sensevoice
         with _stt_lock:
             text, avg_logprob = decode(raw)
         if response_format != "verbose_json":
             return {"text": text}
-        # SenseVoice scores nothing, and a segment without the field is one
-        # Patter takes at its word: better than a number nobody computed.
+        # SenseVoice scores nothing, and a segment without the field is taken
+        # at its word: better than a number nobody computed.
         scored = {} if avg_logprob is None else {"avg_logprob": avg_logprob}
         return {
             "task": "transcribe",
@@ -559,8 +558,8 @@ def transcriptions(
             "duration": duration,
             "text": text,
             # One segment for the whole utterance: these engines decode the
-            # chunk they were given, and Patter only reads the fields back
-            # out per upload anyway. avg_logprob, where there is one, is real
+            # chunk they were given, and the fields are only read per upload
+            # anyway. avg_logprob, where there is one, is real
             # — the mean of the decoder's own token log-probabilities — and
             # no_speech_prob is the one Whisper-ism with no equivalent here:
             # silence comes back as no text (an empty list, not a segment),
@@ -606,8 +605,6 @@ def transcriptions(
                 "start": segment.start,
                 "end": segment.end,
                 "text": segment.text,
-                # Patter reads avg_logprob back out as exp(avg_logprob) to
-                # score confidence, so it has to survive the trip.
                 "avg_logprob": segment.avg_logprob,
                 "no_speech_prob": segment.no_speech_prob,
             }

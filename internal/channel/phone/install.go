@@ -25,6 +25,12 @@ import (
 //go:embed voiceshell.py
 var voiceShellScript []byte
 
+// conversationScript holds the conversation of one call. voiceshell.py imports
+// it from its own directory.
+//
+//go:embed phonecall.py
+var conversationScript []byte
+
 const (
 	// PackageSpec pins the Patter release the embedded shell script is written
 	// against. Bump it together with the script. The silero extra is the voice
@@ -238,6 +244,9 @@ func EnsurePatter(ctx context.Context, home string, autoInstall bool, progress P
 // Patter-facing surface in the whole channel, so keeping it on disk also makes
 // it inspectable when a call misbehaves.
 func WriteScript(path string) error {
+	if err := writeScript(filepath.Join(filepath.Dir(path), "phonecall.py"), conversationScript); err != nil {
+		return err
+	}
 	return writeScript(path, voiceShellScript)
 }
 

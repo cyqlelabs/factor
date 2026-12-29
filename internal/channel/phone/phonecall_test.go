@@ -1,0 +1,382 @@
+package phone
+
+import "testing"
+
+// callFixtures is a phone line, a voice and an agent for the conversation to
+// run between. Speech is a frame of one repeated byte, silence a frame of the
+// codec's own.
+const callFixtures = shellFixtures + `
+import phonecall, time
+
+FRAME_S, QUIET, SPEECH, ROOM = 0.02, b"\xff" * 160, b"\x10" * 160, b"\x60" * 160
+
+class Detector:
+    """Silero, scripted: hears speech in any frame that is not silence, once
+    there has been enough of it to be sure."""
+    sure = 0
+    def __init__(self):
+        self.speaking, self.quiet, self.loud = False, 0, 0
+    async def process_frame(self, pcm, rate):
+        self.quiet = 0 if any(pcm) else self.quiet + len(pcm) / 2 / rate
+        self.loud = self.loud + len(pcm) / 2 / rate if any(pcm) else 0
+        if any(pcm) and not self.speaking and self.loud > self.sure:
+            self.speaking = True
+            return types.SimpleNamespace(type="speech_start")
+        if self.speaking and self.quiet >= phonecall.READ_AFTER_S:
+            self.speaking = False
+            return types.SimpleNamespace(type="speech_end")
+    def reset(self):
+        self.speaking, self.loud = False, 0
+
+class Line:
+    """The carrier: what the caller was sent, and when it was told to stop."""
+    def __init__(self):
+        self.sent, self.clears = [], 0
+    async def send_audio(self, audio):
+        self.sent.append(audio)
+    async def send_clear(self):
+        self.clears += 1
+    def seconds(self):
+        return sum(map(len, self.sent)) / 32000
+
+class Tts:
+    """Speaks each piece as audio numbered for it, a second long."""
+    broken = ()
+    def __init__(self):
+        self.pieces, self.closed = [], False
+    async def synthesize(self, text):
+        self.pieces.append(text)
+        if text in self.broken:
+            raise RuntimeError("no voice")
+        yield bytes([len(self.pieces)]) * 32000
+    async def close(self):
+        self.closed = True
+
+class Call:
+    def __init__(self, greeting="", texts=(), answers=(), think=0.0, early=True, read_s=0.0):
+        self.line, self.tts, self.log, self.said = Line(), Tts(), [], []
+        self.texts, self.answers, self.asked, self.heard, self.ended = list(texts), list(answers), [], [], 0
+        self.think, self.read_s = think, read_s
+        self.talk = phonecall.Conversation(
+            sender=self.line, voice=self.tts, bytes_per_s=32000, greeting=greeting,
+            apology="Perdón, ¿me lo repetís?", vad=Detector(),
+            transcribe=self.transcribe, read_early=early, ask=self.ask, said=self.saw, log=lambda message, **kw: self.log.append((message, kw)))
+    async def transcribe(self, pcm):
+        self.heard.append(pcm)
+        text = self.texts.pop(0) if self.texts else ""
+        await asyncio.sleep(self.read_s)
+        if isinstance(text, Exception):
+            raise text
+        return text
+    async def ask(self, question):
+        self.asked.append(question)
+        try:
+            await asyncio.sleep(self.think)
+            answer = self.answers.pop(0) if self.answers else "Listo."
+            for word in answer.removesuffix("✂").split(" "):
+                yield word + " "
+            if answer.endswith("✂"):
+                raise RuntimeError("the line to the agent broke")
+            yield None
+        finally:
+            self.ended += 1
+    async def saw(self, role, text):
+        self.said.append((role, text))
+    async def hears(self, *spans, live=False):
+        """Put audio on the line: at the speed of speech, or as fast as it goes."""
+        for frame, seconds in spans:
+            for _ in range(round(seconds / FRAME_S)):
+                await self.talk.on_audio_received(frame)
+                await asyncio.sleep(FRAME_S if live else 0)
+
+async def until(what, seconds=8):
+    limit = time.monotonic() + seconds
+    while not what():
+        assert time.monotonic() < limit, "it never happened"
+        await asyncio.sleep(0.01)
+
+def run(scenario):
+    asyncio.run(asyncio.wait_for(scenario, 30))
+`
+
+func runCallTest(t *testing.T, snippet string) {
+	t.Helper()
+	t.Parallel()
+	runShellFunc(t, "http://127.0.0.1:1", callFixtures+snippet)
+}
+
+func TestCallHearsASentenceWholeAndReadsItInThePause(t *testing.T) {
+	runCallTest(t, `
+async def scenario():
+    call = Call(texts=["thrown away", "¿Qué hora es?"], answers=["Son las seis de la tarde en casa."])
+    await call.talk.start()
+    # A breath in the middle is not the end, though it is read as if it were.
+    await call.hears((QUIET, 5), (SPEECH, 1), (QUIET, 0.4), (SPEECH, 1), (QUIET, 0.4))
+    assert call.asked == [] and len(call.heard) == 2, (call.asked, len(call.heard))
+    await call.hears((QUIET, 0.3))
+    await until(lambda: call.line.sent)
+    assert call.asked == ["¿Qué hora es?"], call.asked
+    seconds = len(call.heard[1]) / 32000
+    assert 3.2 < seconds < 3.4, f"{seconds} s read of a 2.4 s sentence with its lead-in and its pause"
+    assert call.heard[1].startswith(bytes(3200)), "nothing was kept from before the detector was sure"
+    await call.talk.cleanup()
+    assert call.tts.closed
+    assert call.said == [("user", "¿Qué hora es?"), ("assistant", "Son las seis de la tarde en casa.")], call.said
+
+    # One that bills by the request is asked once, when the sentence is over.
+    call = Call(texts=["¿Qué hora es?"], early=False)
+    await call.talk.start()
+    await call.hears((QUIET, 5), (SPEECH, 1), (QUIET, 0.4), (SPEECH, 1), (QUIET, 0.7))
+    await until(lambda: call.asked)
+    assert len(call.heard) == 1 and call.asked == ["¿Qué hora es?"], (len(call.heard), call.asked)
+    await call.talk.cleanup()
+run(scenario())
+`)
+}
+
+func TestCallClosesASentenceTheNetworkWentQuietOn(t *testing.T) {
+	runCallTest(t, `
+async def scenario():
+    call = Call(texts=["Hola."])
+    await call.talk.start()
+    await call.hears((SPEECH, 1))
+    await until(lambda: call.asked, 3)
+    assert call.log[0][1]["unsent"] > 0.3, call.log
+    # The silence nobody sent is still a quiet room, where a soft word counts.
+    await asyncio.sleep(2.5)
+    call.texts = ["Sí."]
+    await call.hears((ROOM, 0.2))
+    await until(lambda: len(call.asked) == 2, 3)
+    # And one who never stops is still answered.
+    call.texts = ["una historia larga"]
+    await call.hears((SPEECH, 26))
+    await until(lambda: len(call.asked) == 3)
+    assert call.log[-1][1].get("ended", "limit") == "limit", call.log
+    await call.talk.cleanup()
+run(scenario())
+`)
+}
+
+func TestCallStopsForTheCallerAndAnswersThemInstead(t *testing.T) {
+	runCallTest(t, `
+async def scenario():
+    call = Call(texts=["Contame.", "Pará."], answers=["Primera frase del cuento largo. Segunda. Tercera. Cuarta frase.", "Paro."])
+    await call.talk.start()
+    await call.hears((SPEECH, 0.5), (QUIET, 0.7))
+    await until(lambda: call.line.sent)
+    await asyncio.sleep(0.3)
+    assert call.line.seconds() < 1, f"{call.line.seconds()} s sent in 0.3 s: too far ahead to interrupt"
+    await call.hears((SPEECH, 0.1))
+    assert call.line.clears == 1
+    before = call.line.seconds()
+    await asyncio.sleep(0.3)
+    assert call.line.seconds() == before, "it talked over the caller"
+    await call.hears((SPEECH, 0.4), (QUIET, 0.7))
+    await until(lambda: call.line.seconds() > before)
+    assert call.asked == ["Contame.", "Pará."] and call.ended == 2, (call.asked, call.ended)
+    await call.talk.cleanup()
+    assert call.said[1] == ("assistant", "Primera frase del cuento largo."), call.said
+    assert call.said[2:] == [("user", "Pará."), ("assistant", "Paro.")], call.said
+run(scenario())
+`)
+}
+
+// A cough, a transcriber that failed, and Factor's own voice coming back from a
+// loudspeaker are all nothing the caller said.
+func TestCallGoesOnFromTheSameWordAfterANoise(t *testing.T) {
+	runCallTest(t, `
+async def scenario(noise):
+    call = Call(greeting="Hola, soy tu asistente y te escucho.", texts=[noise])
+    await call.talk.start()
+    await until(lambda: call.line.sent)
+    await asyncio.sleep(0.2)
+    await call.hears((SPEECH, 0.3), (QUIET, 0.7))
+    await until(lambda: call.said)
+    assert call.asked == [] and call.line.clears == 1, (call.asked, call.line.clears)
+    assert call.said == [("assistant", "Hola, soy tu asistente y te escucho.")], call.said
+    assert 1 < call.line.seconds() < 1.6, f"{call.line.seconds()} s sent of a one-second greeting"
+    await call.talk.cleanup()
+async def all():
+    await asyncio.gather(*map(scenario, ("", RuntimeError("no transcriber"), "Soy tu asistente y te escucho")))
+run(all())
+
+# Repeating what Factor said, once it has finished, is an answer.
+async def confirms():
+    call = Call(greeting="¿Reservo la mesa para dos?", texts=["Sí, la mesa para dos."])
+    await call.talk.start()
+    await until(lambda: call.said)
+    await asyncio.sleep(0.6)
+    await call.hears((SPEECH, 0.5), (QUIET, 0.7))
+    await until(lambda: call.asked)
+    await call.talk.cleanup()
+run(confirms())
+assert not phonecall.is_echo("Hola", "Hola, soy tu asistente"), "a greeting returned is not an echo"
+assert not phonecall.is_echo("Quiero saber el clima", "Hola, soy tu asistente")
+`)
+}
+
+// The transcript is read a third of a second before the sentence is over, and a
+// next sentence may begin in between.
+func TestCallHearsAWordThatFollowsCloseBehind(t *testing.T) {
+	runCallTest(t, `
+async def scenario(early):
+    call = Call(texts=["Dale.", "No."], think=5, early=early)
+    call.talk._listener._vad.sure = 0.12
+    await call.talk.start()
+    await call.hears((SPEECH, 1), (QUIET, 0.6), (SPEECH, 0.16), (QUIET, 0.8))
+    await until(lambda: len(call.asked) == 2)
+    assert call.asked[1] == "Dale. No.", call.asked
+    first, second = (sum(map(bool, phonecall.array.array("h", pcm))) / 16000 for pcm in call.heard)
+    assert abs(first - 1) < 0.01 and abs(second - 0.16) < 0.01, f"{first} s and {second} s read of 1 s and 0.16 s"
+    await call.talk.cleanup()
+async def all():
+    await asyncio.gather(scenario(True), scenario(False))
+run(all())
+`)
+}
+
+// Whatever fails, the caller hears something and the turn is not lost with it.
+func TestCallSurvivesWhatFailsAroundIt(t *testing.T) {
+	runCallTest(t, `
+SORRY = "Perdón, ¿me lo repetís?"
+async def asked(**kw):
+    broken = kw.pop("broken", ())
+    call = Call(**kw)
+    call.tts.broken = broken
+    await call.talk.start()
+    await call.hears((SPEECH, 0.5), (QUIET, 0.7))
+    await until(lambda: any(role == "assistant" for role, _ in call.said))
+    await call.talk.cleanup()
+    return call
+
+async def scenario():
+    # One clip that cannot be rendered costs that clip, not the turn behind it.
+    first = "Dame un segundo que lo busco."
+    call = await asked(texts=["¿Qué hora es?"], answers=[first + " Son las seis de la tarde."], broken=(first,))
+    assert call.said[1] == ("assistant", "Son las seis de la tarde."), call.said
+    # A reading that failed in the pause is tried again once it is over.
+    call = await asked(texts=[RuntimeError("busy"), "Hola."])
+    assert call.asked == ["Hola."], call.asked
+    # A caller who could not be read is told so.
+    call = await asked(texts=[RuntimeError("down"), RuntimeError("down")])
+    assert call.asked == [] and call.said == [("assistant", SORRY)], (call.asked, call.said)
+    # So is one whose answer broke off, and what they did hear is on record.
+    call = await asked(texts=["Contame."], answers=["Primera frase del cuento largo. Segunda. ✂"])
+    assert call.said[1] == ("assistant", f"Primera frase del cuento largo. Segunda. {SORRY}"), call.said
+run(scenario())
+
+# A noise with words right behind it does not set the old reply going again.
+async def noise_then_words():
+    call = Call(greeting="Hola, soy tu asistente y te escucho.", texts=["", "Pará."], answers=["Paro."],
+                early=False, read_s=0.3)
+    await call.talk.start()
+    await until(lambda: call.line.sent)
+    await call.hears((SPEECH, 0.3), (QUIET, 0.7), (SPEECH, 0.3), (QUIET, 0.7))
+    held = len(call.line.sent)
+    await until(lambda: call.asked and len(call.line.sent) > held)
+    assert {frame[0] for frame in call.line.sent[held:]} == {2}, "the old reply went on over the caller"
+    await call.talk.cleanup()
+run(noise_then_words())
+`)
+}
+
+func TestCallKeepsWhatWasAskedBeforeAnyAnswer(t *testing.T) {
+	runCallTest(t, `
+async def scenario():
+    call = Call(texts=["Quiero que busques", "el clima."], think=0.5)
+    await call.talk.start()
+    await call.hears((SPEECH, 0.5), (QUIET, 0.7))
+    await until(lambda: call.asked)
+    await call.hears((SPEECH, 0.5), (QUIET, 0.7))
+    await until(lambda: len(call.asked) == 2)
+    assert call.asked[1] == "Quiero que busques el clima.", call.asked
+    await until(lambda: call.line.sent)
+    await call.talk.cleanup()
+    assert [text for role, text in call.said if role == "user"] == ["Quiero que busques", "el clima."], call.said
+run(scenario())
+`)
+}
+
+func TestCallIgnoresTheRoomBehindTheCaller(t *testing.T) {
+	runCallTest(t, `
+async def scenario():
+    call = Call(texts=["Hola."])
+    await call.talk.start()
+    # The television is on throughout, well under the caller's voice.
+    await call.hears((ROOM, 4))
+    assert not call.talk._listener.speaking, "the television was taken for the caller"
+    await call.hears((SPEECH, 1), (ROOM, 1))
+    await until(lambda: call.asked)
+    await call.hears((ROOM, 5))
+    assert len(call.heard) == 1 and call.line.clears == 0, (len(call.heard), call.line.clears)
+    # Once it is off, a word as quiet as it was is the caller speaking softly.
+    await call.hears((QUIET, 5), (ROOM, 0.2))
+    assert call.talk._listener.speaking, "a word said softly was not heard"
+    await call.talk.cleanup()
+
+    # A noisy line is not a room to be ignored: the caller has not been heard
+    # yet, so nothing says the hiss is not what they have to speak over.
+    hiss, voice = (phonecall.widen(code * 160, 0)[0] for code in (b"\xd2", b"\xc4"))
+    ears = phonecall.Listener(None, None, True, None, None)
+    for _ in range(500):
+        ears._near(hiss)
+    for _ in range(10):
+        heard = ears._near(voice)
+    assert any(heard), "a caller twice as loud as the line's hiss was taken for the hiss"
+
+    ears = call.talk._listener
+    ears._caller = 1000
+    ears.know_caller(30000)
+    assert ears._caller == 2000, "one slammed door set how loud the caller is"
+run(scenario())
+`)
+}
+
+func TestCallSpeaksAReplyAsItIsWritten(t *testing.T) {
+	runCallTest(t, `
+def pieces(*writing):
+    s = phonecall.Sentences()
+    return [p for text in writing for p in s.push(text)] + s.rest()
+assert pieces("Son las 6.30 en ", "example.com ahora mismo. ¿Algo", " más? Dale") == \
+    ["Son las 6.30 en example.com ahora mismo.", "¿Algo más?", "Dale"], "cut in the wrong place"
+assert pieces("Sí. ", "Está abierto hasta las ocho. ", "Andá.") == ["Sí. Está abierto hasta las ocho.", "Andá."]
+assert pieces("Ya busco.\n", "Listo.") == ["Ya busco.", "Listo."], "a note waited for the answer"
+assert pieces("… ", "--\n") == [], "punctuation was spoken"
+long = "una cosa y otra cosa más, " * 8
+assert len(pieces(long)) == 1 and pieces(long + "fin")[0].endswith(","), pieces(long + "fin")
+`)
+}
+
+// The two requests the shell makes of the bridge, over a real connection where
+// the interpreter has Patter's HTTP client.
+func TestCallReadsTheBridgesStream(t *testing.T) {
+	runCallTest(t, `
+class Reply:
+    def raise_for_status(self): pass
+    def json(self): return {"text": "hola"}
+    async def aiter_lines(self):
+        for delta in ({"role": "assistant"}, {"content": "Son "}, {"content": "las seis."}, {}):
+            yield "data: " + json.dumps({"choices": [{"delta": delta}]})
+            yield ""
+        yield "data: [DONE]"
+    async def __aenter__(self): return self
+    async def __aexit__(self, *exc): pass
+class Client:
+    def stream(self, method, url, headers, json):
+        self.request = url, headers, json
+        return Reply()
+    async def post(self, url, content, headers):
+        self.request = url, headers, content
+        return Reply()
+async def scenario():
+    client = Client()
+    words = [w async for w in phonecall.ask_agent(client, "http://b", "tok", "c1", "+15550001111", "¿qué hora es?")]
+    assert words == ["Son ", "las seis.", None], words
+    url, headers, body = client.request
+    assert url == "http://b/v1/chat/completions" and body["stream"] and headers["X-Factor-Call-Id"] == "c1"
+    assert headers["X-Factor-Caller"] == "+15550001111"
+    assert await phonecall.transcribe(client, "http://b", "tok", b"pcm") == "hola"
+    assert client.request[0] == "http://b/v1/audio/transcriptions" and client.request[1]["Authorization"] == "Bearer tok"
+run(scenario())
+`)
+}

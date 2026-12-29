@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"testing"
+
+	"github.com/cyqlelabs/factor/internal/channel/phone"
 )
 
 // silence and tone build one 30 ms frame each; the segmenter sees the world
@@ -178,7 +180,7 @@ func TestRMS(t *testing.T) {
 
 func TestWavPCMWrapsAPlayableHeader(t *testing.T) {
 	pcm := toneFrame(1000)
-	wav := wavPCM(pcm, captureRate)
+	wav := phone.WAV(pcm, captureRate)
 	if len(wav) != 44+len(pcm) {
 		t.Fatalf("wav length = %d", len(wav))
 	}

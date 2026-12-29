@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cyqlelabs/factor/internal/channel/phone"
 )
 
 // scriptedEnv builds an Env whose machine has exactly the named binaries and
@@ -116,7 +118,7 @@ func TestDefaultEnvPlayFileWritesAndCleansTheClip(t *testing.T) {
 	// The helper records the path it was handed and proves the file is there.
 	err := env.PlayFile(context.Background(),
 		[]string{"sh", "-c", `test -s "$1" && printf %s "$1" > ` + captured, "sh"},
-		wavPCM(toneFrame(1000), playbackRate))
+		phone.WAV(toneFrame(1000), playbackRate))
 	if err != nil {
 		t.Fatalf("PlayFile: %v", err)
 	}

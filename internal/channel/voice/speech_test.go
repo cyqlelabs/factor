@@ -8,10 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -179,28 +175,6 @@ func clientFor(t *testing.T, mutate func(*Config)) (*speechClient, *fakeSpeechAP
 	return newSpeechClient(cfg, "boot-token"), api
 }
 
-func TestTranscribeDeepgramSendsWavWithTokenAuth(t *testing.T) {
-	client, api := clientFor(t, nil)
-	text, err := client.transcribe(context.Background(), toneFrame(1000))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if text != "hello there" {
-		t.Errorf("text = %q", text)
-	}
-	req := api.lastRequest()
-	if req.Header.Get("Authorization") != "Token dg-key" {
-		t.Errorf("auth = %q, want Deepgram's Token scheme", req.Header.Get("Authorization"))
-	}
-	if req.Header.Get("Content-Type") != "audio/wav" {
-		t.Errorf("content type = %q", req.Header.Get("Content-Type"))
-	}
-	query := req.URL.Query()
-	if query.Get("model") != deepgramModel || query.Get("language") != "en" {
-		t.Errorf("query = %v", query)
-	}
-}
-
 // The managed server gets this boot's secret; a server the user pointed us at
 // gets nothing — the same rule the phone channel enforces.
 func TestTranscribeLocalOpenAISendsTheBootSecretOnlyToTheManagedServer(t *testing.T) {
@@ -236,22 +210,6 @@ func TestTranscribeLocalOpenAISendsTheBootSecretOnlyToTheManagedServer(t *testin
 	}
 	if auth := api.lastRequest().Header.Get("Authorization"); auth != "" {
 		t.Errorf("a user-run server was handed credentials: %q", auth)
-	}
-}
-
-func TestTranscribeWhisperUsesTheCloudKeyAndDefaultModel(t *testing.T) {
-	client, api := clientFor(t, func(c *Config) {
-		c.STT = phone.AudioEndpoint{Provider: providerWhisper}
-		c.STTAPIKey = "sk-openai"
-	})
-	if _, err := client.transcribe(context.Background(), toneFrame(1000)); err != nil {
-		t.Fatal(err)
-	}
-	if auth := api.lastRequest().Header.Get("Authorization"); auth != "Bearer sk-openai" {
-		t.Errorf("auth = %q", auth)
-	}
-	if form := api.lastForm(); form["model"] != whisperModel {
-		t.Errorf("model = %q", form["model"])
 	}
 }
 
@@ -408,129 +366,4 @@ func voicedSeconds(wav []byte) float64 {
 		}
 	}
 	return float64(voiced) / float64(captureRate)
-}
-
-// stubSTT answers every transcription request with one canned body.
-func stubSTT(t *testing.T, body string) string {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, body)
-	}))
-	t.Cleanup(srv.Close)
-	return srv.URL
-}
-
-// The cloud tier is what resolveAudioTier falls back to when the local server
-// stops answering — the moment the machine can least afford to start
-// answering questions nobody asked. It reports the same scores the managed
-// server filters on, so the same bars are held against them here.
-func TestTranscribeWhisperDropsWhatTheDecoderDidNotHear(t *testing.T) {
-	for _, tc := range []struct {
-		name, body, want string
-	}{
-		{
-			name: "the confident phrase invented over silence",
-			body: `{"text":"Thanks for watching!","segments":[
-				{"text":"Thanks for watching!","avg_logprob":-0.2,"no_speech_prob":0.95}]}`,
-			want: "",
-		},
-		{
-			name: "the mumbling read out of line noise",
-			body: `{"text":"mm hm","segments":[
-				{"text":"mm hm","avg_logprob":-1.8,"no_speech_prob":0.1}]}`,
-			want: "",
-		},
-		{
-			name: "a real sentence with one bad segment in it",
-			body: `{"text":"open the door mm","segments":[
-				{"text":"open the door","avg_logprob":-0.3,"no_speech_prob":0.05},
-				{"text":" mm","avg_logprob":-2.0,"no_speech_prob":0.1}]}`,
-			want: "open the door",
-		},
-		{
-			// A server that ignored the request for scores is taken at its
-			// word: silencing it would be worse than not filtering it.
-			name: "a server that reported no segments",
-			body: `{"text":"open the door"}`,
-			want: "open the door",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			base := stubSTT(t, tc.body)
-			client, _ := clientFor(t, func(c *Config) {
-				c.STT = phone.AudioEndpoint{Provider: providerWhisper}
-				c.STTAPIKey = "sk-openai"
-				c.STTAPIBase = base
-			})
-			got, err := client.transcribe(context.Background(), toneFrame(1000))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got != tc.want {
-				t.Errorf("text = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestTranscribeDeepgramHoldsAConfidenceFloor(t *testing.T) {
-	for _, tc := range []struct {
-		name, body, want string
-	}{
-		{"scored well", `{"results":{"channels":[{"alternatives":[
-			{"transcript":"open the door","confidence":0.98}]}]}}`, "open the door"},
-		{"squeezed out of noise", `{"results":{"channels":[{"alternatives":[
-			{"transcript":"uh","confidence":0.11}]}]}}`, ""},
-		// Nothing to judge it by, so it stands.
-		{"unscored", `{"results":{"channels":[{"alternatives":[
-			{"transcript":"open the door"}]}]}}`, "open the door"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			base := stubSTT(t, tc.body)
-			client, _ := clientFor(t, func(c *Config) { c.STTAPIBase = base })
-			got, err := client.transcribe(context.Background(), toneFrame(1000))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got != tc.want {
-				t.Errorf("text = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
-// The bars the cloud tiers are held to are the managed server's own,
-// restated in Go because the two cannot share a constant. Restated is how
-// they drift, and a drift here is silent: the local tier would keep filtering
-// while the fallback quietly stopped agreeing with it.
-func TestCloudBarsMatchTheManagedServersOwn(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "speechserver.py")
-	if err := phone.WriteSpeechScript(path); err != nil {
-		t.Fatal(err)
-	}
-	script, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		constant string
-		want     float64
-	}{
-		{"MAX_NO_SPEECH_PROB", maxNoSpeechProb},
-		{"MIN_AVG_LOGPROB", minAvgLogprob},
-	} {
-		found := regexp.MustCompile(tc.constant + ` = (-?[0-9.]+)`).FindSubmatch(script)
-		if found == nil {
-			t.Errorf("speechserver.py no longer defines %s", tc.constant)
-			continue
-		}
-		got, err := strconv.ParseFloat(string(found[1]), 64)
-		if err != nil {
-			t.Errorf("%s = %q, which is not a number", tc.constant, found[1])
-			continue
-		}
-		if got != tc.want {
-			t.Errorf("%s = %v in the script but %v in the cloud tiers", tc.constant, got, tc.want)
-		}
-	}
 }

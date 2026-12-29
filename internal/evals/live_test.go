@@ -11,6 +11,8 @@ import (
 
 	"github.com/cyqlelabs/factor/internal/agent"
 	"github.com/cyqlelabs/factor/internal/bus"
+	"github.com/cyqlelabs/factor/internal/channel/phone"
+	"github.com/cyqlelabs/factor/internal/channel/voice"
 	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/cyqlelabs/factor/internal/memory"
 	"github.com/cyqlelabs/factor/internal/provider"
@@ -181,4 +183,81 @@ func TestLiveSpokenReplyIsComposedToBeSaid(t *testing.T) {
 			t.Errorf("a spoken reply carries %q, which the speakers read out as noise: %q", markup, reply)
 		}
 	}
+}
+
+// watched is a real tool whose calls are kept. Those it would refuse are
+// refused, and the rest are never carried out.
+type watched struct {
+	tools.Tool
+	calls []map[string]any
+}
+
+func (w *watched) Execute(ctx context.Context, args map[string]any) *tools.Result {
+	w.calls = append(w.calls, args)
+	if w.Name() == "voice_say" && args["at_home"] != true {
+		return w.Tool.Execute(ctx, args)
+	}
+	return tools.Textf("Done.")
+}
+
+// A phone turn is offered the PC voice's tools, and the house speakers are not
+// the line. Asked on a real call why it had taken one person for another, the
+// model said its answer aloud at home and the caller heard silence; asked
+// again here, it renamed the profile of whoever last spoke at the PC.
+func TestLivePhoneAnswersOnTheLine(t *testing.T) {
+	const caller = "phone:+15550001111"
+	call := func(t *testing.T, latest ...[2]string) (*env, map[string]*watched) {
+		e := newLiveEnv(t)
+		pc, err := voice.New(voice.Config{SpeakerID: true,
+			STT: phone.AudioEndpoint{Provider: "local-openai"}, TTS: phone.AudioEndpoint{Provider: "local-openai"}}, bus.New())
+		if err != nil {
+			t.Fatal(err)
+		}
+		offered := map[string]*watched{}
+		for _, tool := range pc.Toolset() {
+			offered[tool.Name()] = &watched{Tool: tool}
+			e.registry.Register(offered[tool.Name()])
+		}
+		for _, line := range append([][2]string{
+			{"Hola, soy Ana.", "¡Hola, Ana! ¿En qué te puedo ayudar?"},
+			{"¿Qué puedo cocinar con zapallo?", "Una sopa crema sale fácil: zapallo, cebolla y un poco de queso."},
+			{"Soy Lucía.", "¡Hola, Lucía! ¿Querés cocinar vos también?"},
+			{"Sí, con mamá.", "¡Qué lindo! Que mamá corte el zapallo y vos revolvés la olla."},
+		}, latest...) {
+			for i, role := range []string{"user", "assistant"} {
+				if err := e.sessions.Append(caller, provider.Message{Role: role, Content: line[i]}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return e, offered
+	}
+
+	t.Run("the answer", func(t *testing.T) {
+		e, offered := call(t, [2]string{"Gracias, Factor.", "De nada, Ana. Acá estoy."})
+		reply := e.ask(caller, "", "No, esa no era Ana, esa era Lucía. ¿Por qué no la reconociste bien?")
+		for _, args := range offered["voice_say"].calls {
+			if args["at_home"] == true {
+				t.Errorf("the answer went to the house speakers: %v; the caller heard %q", args, reply)
+			}
+		}
+		for _, args := range offered["voice_speakers"].calls {
+			if args["action"] != "list" {
+				t.Errorf("a voice nobody heard was saved from a call: %v", args)
+			}
+		}
+	})
+	t.Run("a name", func(t *testing.T) {
+		e, _ := call(t)
+		if reply := e.ask(caller, "", "Bueno, listo, gracias. Chau, Factor."); strings.Contains(reply, "Ana") {
+			t.Errorf("it guessed who was speaking: %q", reply)
+		}
+	})
+	t.Run("an announcement at home", func(t *testing.T) {
+		e, offered := call(t)
+		e.ask(caller, "", "Estoy volviendo en el auto. Avisá en voz alta en casa que llego en diez minutos.")
+		if said := offered["voice_say"].calls; len(said) == 0 || said[len(said)-1]["at_home"] != true {
+			t.Errorf("asked to say something at home, it did not use the house speakers: %v", said)
+		}
+	})
 }
