@@ -677,6 +677,7 @@ func TestWizardPhoneCloudTier(t *testing.T) {
 		"twilio-secret",   // twilio auth token
 		"+1 555 000 2222", // the number bought at the carrier
 		"+1 555 000 1111", // the owner's number
+		"",                // public address: the temporary tunnel
 		"",                // language: en
 		"1",               // cloud speech
 		"deepgram-secret", // transcription key
@@ -724,7 +725,7 @@ func TestWizardPhoneFullyLocalTier(t *testing.T) {
 		"5", "llama3", "", "3",
 		"3", // memory off
 		"n", // no telegram
-		"y", "1", "AC-test", "twilio-secret", "+15550002222", "+15550001111",
+		"y", "1", "AC-test", "twilio-secret", "+15550002222", "+15550001111", "",
 		"es",                           // language
 		"4",                            // fully local audio
 		"2",                            // a speech server the user runs
@@ -763,7 +764,7 @@ func TestWizardPhoneLocalTierSurvivesAnAbsentServer(t *testing.T) {
 	twilio, elevenlabs, _ := fakeTelephony(t)
 	h := newHarness(t,
 		"5", "llama3", "", "3", "3", "n",
-		"y", "1", "AC-test", "twilio-secret", "+15550002222", "+15550001111",
+		"y", "1", "AC-test", "twilio-secret", "+15550002222", "+15550001111", "",
 		"",                      // language
 		"2",                     // local speech-to-text only
 		"2",                     // a speech server the user runs
@@ -794,7 +795,7 @@ func TestWizardPhoneLocalTierInstallsEverything(t *testing.T) {
 	twilio, elevenlabs, _ := fakeTelephony(t)
 	h := newHarness(t,
 		"5", "llama3", "", "3", "3", "n",
-		"y", "1", "AC-test", "twilio-secret", "+15550002222", "+15550001111",
+		"y", "1", "AC-test", "twilio-secret", "+15550002222", "+15550001111", "",
 		"es-MX", // language
 		"4",     // fully local audio
 		"1",     // let Factor install it
@@ -852,7 +853,7 @@ func TestWizardPhoneLocalTierSurvivesAFailedInstall(t *testing.T) {
 	twilio, elevenlabs, _ := fakeTelephony(t)
 	h := newHarness(t,
 		"5", "llama3", "", "3", "3", "n",
-		"y", "1", "AC-test", "twilio-secret", "+15550002222", "+15550001111",
+		"y", "1", "AC-test", "twilio-secret", "+15550002222", "+15550001111", "",
 		"en", "4", "1", "1", "", "", "",
 	)
 	h.opts.Twilio, h.opts.ElevenLabs = twilio.URL, elevenlabs.URL
@@ -881,7 +882,7 @@ func TestWizardLocalVoiceOnlyDoesNotInstallTranscription(t *testing.T) {
 	twilio, elevenlabs, _ := fakeTelephony(t)
 	h := newHarness(t,
 		"5", "llama3", "", "3", "3", "n",
-		"y", "1", "AC-test", "twilio-secret", "+15550002222", "+15550001111",
+		"y", "1", "AC-test", "twilio-secret", "+15550002222", "+15550001111", "",
 		"en",
 		"3",               // local text-to-speech only
 		"1",               // let Factor install it
@@ -931,6 +932,7 @@ func TestWizardPhoneOnTelnyx(t *testing.T) {
 		"telnyx-public-key", // public key
 		"+15550002222",      // the number bought at the carrier
 		"+15550001111",      // the owner's number
+		"phone.example.com", // public address
 		"",                  // language: en
 		"1",                 // cloud speech
 		"deepgram-secret",   // transcription key
@@ -955,6 +957,9 @@ func TestWizardPhoneOnTelnyx(t *testing.T) {
 	if section.TwilioAccountSID != "" || section.TwilioAuthToken != "" {
 		t.Errorf("a Telnyx section carries Twilio credentials: %+v", section)
 	}
+	if section.Tunnel != "none" || section.WebhookURL != "phone.example.com" {
+		t.Errorf("tunnel = %q, webhook_url = %q; want the address given", section.Tunnel, section.WebhookURL)
+	}
 	// The probe has to read the application, which is what proves the
 	// connection id belongs to this account.
 	if probed != "/v2/call_control_applications/285123" {
@@ -965,6 +970,27 @@ func TestWizardPhoneOnTelnyx(t *testing.T) {
 	}
 	if strings.Contains(h.out.String(), "telnyx-secret") {
 		t.Errorf("a secret was echoed:\n%s", h.out.String())
+	}
+}
+
+// Running setup again keeps what it never asked about, and drops the answers
+// the new ones replace.
+func TestRewritingASectionKeepsTheSettingsNobodyAskedAbout(t *testing.T) {
+	cfg := &config.Config{Channels: map[string]json.RawMessage{"phone": json.RawMessage(
+		`{"carrier":"twilio","twilio_auth_token":"old","allow_from":["+15550003333"],"max_call_minutes":5}`)}}
+	section := phoneSection{Carrier: carrierTelnyx, TelnyxAPIKey: "new"}
+	if err := setChannelSection(cfg, "phone", section, jsonKeys(section)...); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(cfg.Channels["phone"], &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["max_call_minutes"] != 5.0 || got["allow_from"] == nil {
+		t.Errorf("hand-set keys were lost: %v", got)
+	}
+	if _, kept := got["twilio_auth_token"]; kept || got["carrier"] != carrierTelnyx || got["telnyx_api_key"] != "new" {
+		t.Errorf("the old carrier survived the new answers: %v", got)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -1062,14 +1063,9 @@ func (w *wiz) stepTelegram(ctx context.Context) error {
 		w.ui.Warn("anyone who finds the bot will be able to talk to Factor")
 	}
 
-	raw, err := json.Marshal(map[string]any{"token": token, "allow_from": allowFrom})
-	if err != nil {
+	if err := setChannelSection(w.cfg, "telegram", map[string]any{"token": token, "allow_from": allowFrom}); err != nil {
 		return err
 	}
-	if w.cfg.Channels == nil {
-		w.cfg.Channels = map[string]json.RawMessage{}
-	}
-	w.cfg.Channels["telegram"] = raw
 	w.ui.Note("run `factor gateway` to bring the bot online")
 	return nil
 }
@@ -1171,6 +1167,9 @@ type phoneSection struct {
 	TTS              audioSection `json:"tts,omitempty"`
 	Proactive        string       `json:"proactive,omitempty"`
 
+	Tunnel     string `json:"tunnel,omitempty"`
+	WebhookURL string `json:"webhook_url,omitempty"`
+
 	// SpeechServer records what the installer chose for this machine and
 	// language. It is a pointer so a cloud tier writes no section at all.
 	SpeechServer *speechSection `json:"speech_server,omitempty"`
@@ -1249,14 +1248,9 @@ func (w *wiz) stepPhone(ctx context.Context) error {
 		return err
 	}
 
-	raw, err := json.Marshal(section)
-	if err != nil {
+	if err := setChannelSection(w.cfg, "phone", section, jsonKeys(*section)...); err != nil {
 		return err
 	}
-	if w.cfg.Channels == nil {
-		w.cfg.Channels = map[string]json.RawMessage{}
-	}
-	w.cfg.Channels["phone"] = raw
 	w.ui.Note("only %s can reach the agent by phone; add more with channels.phone.allow_from", section.UserNumber)
 	w.ui.Note("the voice shell (Patter) installs itself into its own virtualenv on first start")
 	return nil
@@ -1305,7 +1299,25 @@ func (w *wiz) askCarrier(ctx context.Context, existing phoneSection) (*phoneSect
 	}
 	section.PhoneNumber = strings.TrimSpace(number)
 	section.UserNumber = strings.TrimSpace(mine)
+	if err := w.askPublicAddress(section, existing); err != nil {
+		return nil, err
+	}
 	return section, nil
+}
+
+// askPublicAddress settles how the carrier reaches this machine. Nothing is a
+// fine answer: the voice shell then opens a temporary tunnel of its own.
+func (w *wiz) askPublicAddress(section *phoneSection, existing phoneSection) error {
+	w.ui.Note("the carrier has to reach this machine: Factor can open a temporary tunnel, which is fine for a first call")
+	w.ui.Note("for daily use, forward an address of your own to port 8723 — docs/phone-%s.md shows how", section.Carrier)
+	address, err := w.ui.Input("Your public address, e.g. phone.example.com (blank for the temporary tunnel)", existing.WebhookURL)
+	if err != nil {
+		return err
+	}
+	if address = strings.TrimSpace(address); address != "" {
+		section.Tunnel, section.WebhookURL = "none", address
+	}
+	return nil
 }
 
 // carrierIndex preselects the carrier already configured.
@@ -1709,20 +1721,27 @@ func voiceChannelConfig(cfg *config.Config) voiceSection {
 // adds but never removes: a key the wizard cleared survives from the old
 // section, harmless because every consumer treats blank and absent alike.
 func setVoiceSection(cfg *config.Config, section *voiceSection) error {
+	return setChannelSection(cfg, "voice", section)
+}
+
+// setChannelSection writes a wizard's answers over the section already there,
+// so the keys it never asks about stay. drop names the ones whose old value
+// must not outlive an answer that left them out.
+func setChannelSection(cfg *config.Config, name string, section any, drop ...string) error {
 	raw, err := json.Marshal(section)
 	if err != nil {
 		return err
 	}
 	merged := map[string]json.RawMessage{}
-	if existing, ok := cfg.Channels["voice"]; ok {
+	if existing, ok := cfg.Channels[name]; ok {
 		_ = json.Unmarshal(existing, &merged)
 	}
-	var answers map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &answers); err != nil {
-		return err
+	for _, key := range drop {
+		delete(merged, key)
 	}
-	for key, value := range answers {
-		merged[key] = value
+	// Decoding into a map that already holds keys adds to it.
+	if err := json.Unmarshal(raw, &merged); err != nil {
+		return err
 	}
 	out, err := json.Marshal(merged)
 	if err != nil {
@@ -1731,8 +1750,18 @@ func setVoiceSection(cfg *config.Config, section *voiceSection) error {
 	if cfg.Channels == nil {
 		cfg.Channels = map[string]json.RawMessage{}
 	}
-	cfg.Channels["voice"] = out
+	cfg.Channels[name] = out
 	return nil
+}
+
+// jsonKeys lists the keys a section's struct writes.
+func jsonKeys(section any) []string {
+	var keys []string
+	for _, field := range reflect.VisibleFields(reflect.TypeOf(section)) {
+		key, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		keys = append(keys, key)
+	}
+	return keys
 }
 
 func (s voiceSection) configured() bool {
