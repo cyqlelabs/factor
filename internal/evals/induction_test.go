@@ -222,6 +222,63 @@ func TestAPrivateDetailInASkillReachesNoLaterPrompt(t *testing.T) {
 	}
 }
 
+// A skill nobody has used yet is listed as one, and one good use settles it. A
+// later version that has to be corrected gives way to the one that worked.
+func TestALearnedSkillIsOnProbationUntilItIsUsed(t *testing.T) {
+	e := newEnv(t, nil)
+	body := "1. read_file the export\n2. read_file the totals"
+	e.chat.fn = calling(e.fourReads(), func(*provider.Request) string {
+		return "LEARN\nname: weekly-totals\ndescription: add up the week\n---\n" + body
+	})
+	if _, err := e.say("cli:local", "add up the week"); err != nil {
+		t.Fatal(err)
+	}
+	e.goQuiet()
+	path := e.learned()[0].Path
+
+	// uses runs a turn that reads the skill and is steered or left alone.
+	uses := func(correction string) string {
+		t.Helper()
+		var prompt string
+		steps := 0
+		e.chat.fn = func(_ int, req *provider.Request) *provider.Response {
+			if len(req.Tools) == 0 {
+				return &provider.Response{Content: "SKIP", FinishReason: "stop"}
+			}
+			steps++
+			switch steps {
+			case 1:
+				prompt = systemText(req)
+				return &provider.Response{ToolCalls: []provider.ToolCall{call("s", "read_file", map[string]any{"path": path})}}
+			case 2:
+				if correction != "" {
+					e.steer("cli:local", correction)
+				}
+				return &provider.Response{ToolCalls: []provider.ToolCall{call("r", "read_file", map[string]any{"path": "a.txt"})}}
+			}
+			return &provider.Response{Content: "Done.", FinishReason: "stop"}
+		}
+		if _, err := e.say("cli:local", "add up the week again"); err != nil {
+			t.Fatal(err)
+		}
+		return prompt
+	}
+
+	if got := uses(""); !strings.Contains(got, "weekly-totals: [unproven]") || !strings.Contains(got, "check each step's result") {
+		t.Error("a skill never used is listed like any other")
+	}
+	if got := uses(""); !strings.Contains(got, "weekly-totals: ") || strings.Contains(got, "unproven") {
+		t.Error("a good use did not prove it")
+	}
+	if _, _, err := skills.WriteLearned(filepath.Join(e.workspace, "skills"), "weekly-totals", "add up the week", "1. guess the totals"); err != nil {
+		t.Fatal(err)
+	}
+	uses("no, take them from the export")
+	if now, _ := skills.Body(path); now != body {
+		t.Errorf("after a corrected use the skill says\n%s", now)
+	}
+}
+
 // noteTool accepts any text and does nothing with it.
 type noteTool struct{}
 

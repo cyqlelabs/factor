@@ -213,3 +213,72 @@ func TestAFailedQuarantineKeepsTheRecord(t *testing.T) {
 		t.Errorf("bad = %d after a failed quarantine, want 2", got)
 	}
 }
+
+// A new version is on probation: a good use proves it, and a corrected one puts
+// back the version it replaced.
+func TestANewVersionIsProvenOrPutBack(t *testing.T) {
+	h, path := learnedSkillHarness(t)
+	root := skillsRoot(h)
+	judge := func(steered int) {
+		t.Helper()
+		_, hash, ok := skills.LearnedFile(root, path)
+		if !ok {
+			t.Fatal("not a learned skill")
+		}
+		h.loop.judgeSkillUses(map[string]skillRead{"play-radio": {hash: hash}}, steered, "ok")
+	}
+	unproven := func() bool { return skills.NewLoader(root).List()[0].Unproven }
+	update := func(body string) {
+		t.Helper()
+		if _, _, err := skills.WriteLearned(root, "play-radio", "play the radio", body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, _ := os.ReadFile(path)
+
+	update("1. a worse way")
+	if !unproven() {
+		t.Error("an update starts out proven")
+	}
+	update("1. another worse way")
+	judge(1)
+	if now, _ := os.ReadFile(path); string(now) != string(before) {
+		t.Errorf("the version that had worked is not back:\n%s", now)
+	}
+	if u, ok := loadSkillUses()["play-radio"]; ok {
+		t.Errorf("the restored version inherited %+v", u)
+	}
+
+	update("1. a better way")
+	judge(0)
+	if body, _ := skills.Body(path); unproven() || body != "1. a better way" {
+		t.Errorf("a good use left unproven=%v, body %q", unproven(), body)
+	}
+	judge(1) // a proven version answers to the ordinary rule
+	if body, _ := skills.Body(path); body != "1. a better way" || loadSkillUses()["play-radio"].Bad != 1 {
+		t.Errorf("body %q, uses %+v", body, loadSkillUses())
+	}
+}
+
+func TestALastGoodVersionThatCannotBeReadIsNoRestore(t *testing.T) {
+	h, path := learnedSkillHarness(t)
+	root := skillsRoot(h)
+	if _, _, err := skills.WriteLearned(root, "play-radio", "d", "1. new"); err != nil {
+		t.Fatal(err)
+	}
+	kept, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "*last-good*"))
+	if len(kept) != 1 {
+		t.Fatalf("kept = %v", kept)
+	}
+	if err := os.Remove(kept[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(kept[0], 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, hash, _ := skills.LearnedFile(root, path)
+	h.loop.judgeSkillUses(map[string]skillRead{"play-radio": {hash: hash}}, 1, "ok")
+	if body, _ := skills.Body(path); body != "1. new" || loadSkillUses()["play-radio"].Bad != 1 {
+		t.Errorf("body %q, uses %+v", body, loadSkillUses())
+	}
+}

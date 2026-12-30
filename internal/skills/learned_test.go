@@ -206,3 +206,69 @@ func TestQuarantineRefusesAVersionItDidNotJudge(t *testing.T) {
 		t.Errorf("the new version left the catalog: %+v", got)
 	}
 }
+
+func TestRevertHasToHaveAVersionToGoBackTo(t *testing.T) {
+	root := t.TempDir()
+	version := func() string {
+		t.Helper()
+		_, hash, ok := LearnedFile(root, filepath.Join(root, "deploy", "SKILL.md"))
+		if !ok {
+			t.Fatal("not a learned skill")
+		}
+		return hash
+	}
+	path, _, err := WriteLearned(root, "deploy", "d", "1. first, where unproven: true\nis only text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Revert(root, "deploy", version()); !errors.Is(err, ErrNothingToRevertTo) {
+		t.Errorf("a first version went back to something: %v", err)
+	}
+	for range 2 { // the second time there is nothing left to do
+		if err := Prove(root, "deploy", version()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if body, _ := Body(path); !strings.Contains(body, "unproven: true") {
+		t.Errorf("proving a skill edited its text:\n%s", body)
+	}
+	if err := Revert(root, "deploy", version()); !errors.Is(err, ErrNothingToRevertTo) {
+		t.Errorf("a proven version was put back: %v", err)
+	}
+	stale := version()
+	if _, _, err := WriteLearnedWith(root, "deploy", "d", "2. second", map[string]string{"run-1.sh": "echo"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Revert(root, "deploy", stale); !errors.Is(err, ErrSkillChanged) {
+		t.Errorf("judged by a version that is gone: %v", err)
+	}
+	if err := Revert(root, "deploy", version()); err != nil {
+		t.Fatal(err)
+	}
+	if body, _ := Body(path); !strings.HasPrefix(body, "1. first") {
+		t.Errorf("the skill says\n%s", body)
+	}
+	if _, err := os.Stat(filepath.Join(root, "deploy", "run-1.sh")); err != nil {
+		t.Error("the file written beside the skill is not there")
+	}
+
+	// A version that was taken out of the catalog is not one to go back to.
+	if err := Quarantine(root, "deploy", version(), "kept failing"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "deploy", lastGoodFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := WriteLearned(root, "deploy", "d", "3. third"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Revert(root, "deploy", version()); !errors.Is(err, ErrNothingToRevertTo) {
+		t.Errorf("a quarantined version was kept as a good one: %v", err)
+	}
+	if _, _, err := WriteLearnedWith(root, "deploy", "d", "4. fourth", map[string]string{"no/dir": "x"}); err == nil {
+		t.Error("a file that could not be written went unreported")
+	}
+	if _, err := Body(filepath.Join(root, "none", "SKILL.md")); err == nil {
+		t.Error("read a skill that is not there")
+	}
+}

@@ -116,6 +116,14 @@ func (e *env) sayWith(sessionKey, audience, content string) (string, error) {
 	return e.loop.ProcessDirectNotice(context.Background(), content, sessionKey, "", audience, nil)
 }
 
+// steer says something while the session's turn is running, which folds into it.
+func (e *env) steer(sessionKey, content string) {
+	e.t.Helper()
+	if _, err := e.loop.ProcessDirectSteering(context.Background(), content, sessionKey, "", "", nil); err != nil {
+		e.t.Errorf("steering: %v", err)
+	}
+}
+
 // lastRequest is what the model was sent on the final step.
 func (e *env) lastRequest() *provider.Request {
 	e.t.Helper()
