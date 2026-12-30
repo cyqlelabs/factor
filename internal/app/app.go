@@ -335,7 +335,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	registry.Register(&skills.RemoveTool{Root: skillsRoot,
 		ChangeHook: skills.ChangeHook{OnChange: skillCommit}})
 	registry.Register(&skills.FindTool{Registry: skillReg, Installed: skillLoader})
-	registry.Register(tools.NewConfigTools(cfg)...)
+	registry.Register(tools.NewConfigTools(cfg, execTool.Commands().Agreements())...)
 	registry.Register(cost.NewTool(meter)...)
 	if cfg.Tools.AllowInstall {
 		registry.Register(tools.NewPkgInstallTool())

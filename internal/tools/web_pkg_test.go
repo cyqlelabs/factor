@@ -550,7 +550,7 @@ func TestConfigGetWithoutAKeyReturnsTheWholeConfig(t *testing.T) {
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
-	get := NewConfigTools(cfg)[0]
+	get := NewConfigTools(cfg, NewAgreements())[0]
 
 	res := get.Execute(context.Background(), map[string]any{})
 	if res.IsError {
@@ -586,8 +586,8 @@ func TestConfigGetReadsTheFileNotTheLiveConfig(t *testing.T) {
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
-	get := NewConfigTools(cfg)[0]
-	set := NewConfigTools(cfg)[1]
+	get := NewConfigTools(cfg, NewAgreements())[0]
+	set := NewConfigTools(cfg, NewAgreements())[1]
 
 	if res := set.Execute(context.Background(), map[string]any{
 		"key": "heartbeat.interval_minutes", "value": 45.0,
@@ -601,7 +601,7 @@ func TestConfigGetReadsTheFileNotTheLiveConfig(t *testing.T) {
 }
 
 func TestConfigSetRejectsAnEmptyKey(t *testing.T) {
-	set := NewConfigTools(testConfig(t))[1]
+	set := NewConfigTools(testConfig(t), NewAgreements())[1]
 	res := set.Execute(context.Background(), map[string]any{"value": 1.0})
 	if !res.IsError || !strings.Contains(res.ForLLM, "key is required") {
 		t.Errorf("res = %+v", res)

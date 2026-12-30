@@ -29,7 +29,7 @@ func TestConfigGetRedactsSecrets(t *testing.T) {
 	if err := cfg.Save(); err != nil { // config_get reads the file
 		t.Fatal(err)
 	}
-	get := NewConfigTools(cfg)[0]
+	get := NewConfigTools(cfg, NewAgreements())[0]
 
 	res := get.Execute(context.Background(), map[string]any{"key": "provider"})
 	if res.IsError || strings.Contains(res.ForLLM, "sk-very-secret") {
@@ -53,7 +53,7 @@ func TestConfigGetRedactsSecrets(t *testing.T) {
 // an address nothing answers at, and will not move it at all for a heartbeat.
 func TestConfigSetRefusesAProxyThatWillNotCarryTraffic(t *testing.T) {
 	cfg := testConfig(t)
-	set := NewConfigTools(cfg)[1]
+	set := NewConfigTools(cfg, NewAgreements())[1]
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +95,7 @@ func TestConfigSetRefusesAProxyThatWillNotCarryTraffic(t *testing.T) {
 
 func TestConfigSetPersistsAndValidates(t *testing.T) {
 	cfg := testConfig(t)
-	set := NewConfigTools(cfg)[1]
+	set := NewConfigTools(cfg, NewAgreements())[1]
 
 	res := set.Execute(context.Background(), map[string]any{"key": "heartbeat.interval_minutes", "value": 15.0})
 	if res.IsError {
@@ -202,7 +202,7 @@ func TestPkgInstallRejectsHostileNames(t *testing.T) {
 // config_get broken for refusing a key that did not exist switched it off.
 func TestConfigSetRefusesToDisableToolsFromAHeartbeat(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
-	set := &configSetTool{path: path}
+	set := &configSetTool{path: path, running: config.Default()}
 	heartbeat := WithToolContext(context.Background(), ToolContext{Channel: "system", ChatID: "heartbeat", SessionKey: "system:heartbeat"})
 	res := set.Execute(heartbeat, map[string]any{"key": "tools.disabled", "value": []any{"config_get"}})
 	if !res.IsError || !strings.Contains(res.ForLLM, "heartbeat") {

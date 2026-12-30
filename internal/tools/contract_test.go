@@ -24,7 +24,7 @@ func builtinTools(t *testing.T) []Tool {
 	}
 	all := append([]Tool{}, NewFSTools(g)...)
 	all = append(all, NewWebTools()...)
-	all = append(all, NewConfigTools(testConfig(t))...)
+	all = append(all, NewConfigTools(testConfig(t), NewAgreements())...)
 	all = append(all, NewAskTool(NewDialogAsker(DefaultAskEnv())))
 	return append(all, NewPkgInstallTool(), et)
 }

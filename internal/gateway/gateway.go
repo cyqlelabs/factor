@@ -96,7 +96,13 @@ func Run(configPath string) error {
 	return nil
 }
 
-func serve(configPath string) (bool, error) {
+func handOver(cfg *config.Config) {
+	if err := cfg.HandOver(); err != nil {
+		slog.Warn("could not keep the running configuration; a reload applies the file as it is", "error", err)
+	}
+}
+
+func serve(configPath string) (reloading bool, err error) {
 	cfg, err := config.LoadHandedOver(configPath)
 	if err != nil {
 		return false, err
@@ -105,7 +111,13 @@ func serve(configPath string) (bool, error) {
 		return false, err
 	}
 	config.DropHandOver()
+	config.SpendApprovals()
 	defer func() { _ = os.Remove(pidPath()) }()
+	defer func() {
+		if !reloading {
+			config.DropHandOver()
+		}
+	}()
 
 	// The binary an earlier upgrade replaced is only removable once nothing is
 	// executing it, which on Windows is not true until the gateway running it
@@ -160,6 +172,7 @@ func serve(configPath string) (bool, error) {
 		if held := config.Unapproved(config.Loosened(cfg, next)); len(held) > 0 {
 			slog.Warn("config changed on disk in a way that takes down a guardrail; keeping the running one until the user agrees. "+
 				"Stopping and starting the gateway applies the file as it is", "allows", config.Describe(held))
+			handOver(cfg)
 			return notApplied("it takes down a guardrail: " + config.Describe(held) +
 				". If you want that, tell me to set it and say yes when I ask, or stop and start the gateway yourself. If it was not you, put the file back")
 		}
@@ -331,7 +344,6 @@ func serve(configPath string) (bool, error) {
 		a.Media.ProvisionInBackground(ctx)
 	}
 
-	reloading := false
 	select {
 	case <-ctx.Done():
 	case <-stopRequests:
@@ -345,9 +357,7 @@ func serve(configPath string) (bool, error) {
 		reloading = ctx.Err() == nil
 		if reloading {
 			noteRestart(req, a.Loop.LastChannel, manager.Serves)
-			if err := cfg.HandOver(); err != nil {
-				slog.Warn("could not keep the running configuration for the reload; it applies the file as it is", "error", err)
-			}
+			handOver(cfg)
 		}
 		cancel()
 	}

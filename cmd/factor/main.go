@@ -94,7 +94,11 @@ func main() {
 
 	// Before anything builds an HTTP client or spawns a sidecar: the proxy is
 	// read from the environment once, and the children inherit it.
-	addr, ca := resolveProxy(*proxyAddr, *proxyCA, *configPath)
+	load := config.Load
+	if cmd == "gateway" {
+		load = config.LoadHandedOver // what a reloaded gateway will run on
+	}
+	addr, ca := resolveProxy(*proxyAddr, *proxyCA, *configPath, load)
 	var proxyArgs []string
 	if addr != "" {
 		proxyArgs = append(proxyArgs, "-p", addr)
@@ -150,11 +154,11 @@ func main() {
 // needs one loads it again and says so properly, and the two commands that
 // need none — version, and a run that only wants the usage text — should not
 // be taken down by a file they were never going to open.
-func resolveProxy(flagAddr, flagCA, configPath string) (addr, ca string) {
+func resolveProxy(flagAddr, flagCA, configPath string, load func(string) (*config.Config, error)) (addr, ca string) {
 	if flagAddr != "" {
 		return flagAddr, flagCA
 	}
-	cfg, err := config.LoadHandedOver(configPath) // the one a reloaded gateway will run on
+	cfg, err := load(configPath)
 	if err != nil {
 		return "", ""
 	}

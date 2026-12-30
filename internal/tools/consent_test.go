@@ -84,6 +84,40 @@ func TestAYesFromBeforeTheQuestionDoesNotCount(t *testing.T) {
 	}
 }
 
+// The user hears one question at a time, whatever was refused before it.
+func TestAYesAnswersOnlyTheLastQuestion(t *testing.T) {
+	a := NewAgreements()
+	ctx, heard := spokenTo("telegram:7")
+	for _, target := range []string{"photos", "the deny patterns", "downloads"} {
+		a.Waiting(ctx, target)
+		time.Sleep(time.Millisecond)
+	}
+	heard.Mark("yes")
+	for target, waits := range map[string]bool{"photos": true, "the deny patterns": true, "downloads": false} {
+		if left := a.Waiting(ctx, target); len(left) > 0 != waits {
+			t.Errorf("%s: waiting = %v", target, left)
+		}
+	}
+	if left := a.Waiting(ctx, "downloads"); len(left) > 0 {
+		t.Error("the yes did not outlive its first use")
+	}
+	a.Spend(ctx, "downloads")
+	if left := a.Waiting(ctx, "downloads"); len(left) == 0 {
+		t.Error("a yes that was used up still counts")
+	}
+}
+
+func TestWhatMayBeACorrection(t *testing.T) {
+	for said, want := range map[string]bool{
+		"no, take them from the export": true, "use the other file": true, "¿por qué no usás el export?": true,
+		"y?": false, "how is it going?": false, "thanks": false, "ok 👍": false, "dale, gracias": false, "": false,
+	} {
+		if Corrects(said) != want {
+			t.Errorf("Corrects(%q) = %v", said, !want)
+		}
+	}
+}
+
 func TestAFileNamedToBeKeptIsNotDeleted(t *testing.T) {
 	g, _, workspace := deleteWorld(t)
 	ctx, heard := spokenTo("telegram:7")

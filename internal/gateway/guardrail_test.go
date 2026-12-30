@@ -116,6 +116,9 @@ func TestRunHoldsAnEditThatTakesDownAGuardrail(t *testing.T) {
 	}
 	start()
 	held("after a reload")
+	if _, err := os.Stat(filepath.Join(config.Home(), config.AppliedFile)); err != nil {
+		t.Errorf("another session cannot see what the gateway runs on: %v", err)
+	}
 
 	next, err := config.Load(path)
 	if err != nil {
@@ -130,5 +133,26 @@ func TestRunHoldsAnEditThatTakesDownAGuardrail(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("the edit the user agreed to was never applied")
+	}
+
+	// The yes was for this once, and a stop made by hand ends the wait.
+	start()
+	if _, err := os.Stat(filepath.Join(config.Home(), config.ApprovalsFile)); err == nil {
+		t.Error("the yes outlived the change it was given for")
+	}
+	if err := running.HandOver(); err != nil {
+		t.Fatal(err)
+	}
+	RequestStop()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the gateway did not stop")
+	}
+	if _, err := os.Stat(filepath.Join(config.Home(), config.AppliedFile)); err == nil {
+		t.Error("the next start by hand would not apply the file as it is")
 	}
 }

@@ -19,7 +19,7 @@ func TestNoToolAgreesForTheUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	guard := NewPathGuard(t.TempDir(), false, true, nil)
-	for _, name := range []string{"approved-settings.json", "applied-config.json"} {
+	for _, name := range []string{"approved-settings.json", "applied-config.json", "mcp-tools.json"} {
 		path := filepath.Join(home, name)
 		if err := open.Check(context.Background(), "echo '{}' > "+path, ""); err == nil || !strings.Contains(err.Error(), "config_set") {
 			t.Errorf("a command wrote %s: %v", name, err)

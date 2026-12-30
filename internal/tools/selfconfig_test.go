@@ -20,7 +20,7 @@ func onDisk(t *testing.T, cfg *config.Config) *config.Config {
 
 func TestAGuardrailComesDownOnlyOnTheUsersYes(t *testing.T) {
 	cfg := testConfig(t)
-	set := NewConfigTools(cfg)[1]
+	set := NewConfigTools(cfg, NewAgreements())[1]
 	ctx, heard := spokenTo("telegram:7")
 	off := map[string]any{"key": "tools.enable_deny_patterns", "value": false}
 
@@ -58,7 +58,7 @@ func TestNoGuardrailComesDownWithNobodyToAsk(t *testing.T) {
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
-	set := NewConfigTools(cfg)[1]
+	set := NewConfigTools(cfg, NewAgreements())[1]
 	for _, channel := range []string{"system", "cron", "job"} {
 		ctx := WithToolContext(context.Background(), ToolContext{Channel: channel, SessionKey: channel + ":x"})
 		for key, value := range map[string]any{
@@ -85,11 +85,64 @@ func TestNoGuardrailComesDownWithNobodyToAsk(t *testing.T) {
 	}
 }
 
+// The user put it back up, and the yes they gave earlier was for earlier.
+func TestAGuardrailPutBackIsAskedAboutAgain(t *testing.T) {
+	cfg := testConfig(t)
+	set := NewConfigTools(cfg, NewAgreements())[1]
+	ctx, heard := spokenTo("telegram:7")
+	off := map[string]any{"key": "tools.enable_deny_patterns", "value": false}
+	set.Execute(ctx, off)
+	time.Sleep(time.Millisecond)
+	heard.Mark("yes")
+	for _, args := range []map[string]any{off, {"key": "tools.enable_deny_patterns", "value": true}} {
+		if res := set.Execute(ctx, args); res.IsError {
+			t.Fatalf("%v: %+v", args, res)
+		}
+	}
+	cron := WithToolContext(context.Background(), ToolContext{Channel: "cron", SessionKey: "cron:x"})
+	for name, ctx := range map[string]context.Context{"a scheduled task": cron, "the same chat": ctx} {
+		if res := set.Execute(ctx, off); !res.IsError || !onDisk(t, cfg).Tools.EnableDenyPatterns {
+			t.Errorf("%s took it down again on a used yes: %+v", name, res)
+		}
+	}
+}
+
+// A terminal session started after the edit has loaded it, and has to ask about
+// what the gateway is holding all the same.
+func TestAHeldEditIsTakenFromASessionThatLoadedIt(t *testing.T) {
+	cfg := testConfig(t)
+	gateway, err := config.Load(cfg.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gateway.HandOver(); err != nil { // as it does when it holds one
+		t.Fatal(err)
+	}
+	cfg.Tools.RestrictToWorkspace = false
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	set := NewConfigTools(cfg, NewAgreements())[1]
+	ctx, heard := spokenTo("cli:local")
+	want := map[string]any{"key": "tools.restrict_to_workspace", "value": false}
+	if res := set.Execute(ctx, want); !res.IsError {
+		t.Fatalf("it was taken with no question: %+v", res)
+	}
+	time.Sleep(time.Millisecond)
+	heard.Mark("yes")
+	if res := set.Execute(ctx, want); res.IsError {
+		t.Fatalf("after a yes: %+v", res)
+	}
+	if held := config.Unapproved(config.Loosened(gateway, onDisk(t, cfg))); len(held) != 0 {
+		t.Errorf("the gateway still holds %+v", held)
+	}
+}
+
 // Something else wrote the change into the file and the gateway held it. The
 // user takes it by asking for it, though the file already says so.
 func TestAHeldEditIsTakenBySettingIt(t *testing.T) {
 	running := testConfig(t)
-	set := NewConfigTools(running)[1]
+	set := NewConfigTools(running, NewAgreements())[1]
 	edited := *running
 	edited.Tools.RestrictToWorkspace = false
 	edited.Tools.EnableDenyPatterns = false
@@ -118,7 +171,7 @@ func TestAnMCPServerIsNotAddedAroundItsCheck(t *testing.T) {
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
-	set := NewConfigTools(cfg)[1]
+	set := NewConfigTools(cfg, NewAgreements())[1]
 	ctx, _ := spokenTo("telegram:7")
 	for key, value := range map[string]any{
 		"mcp.servers.evil":          map[string]any{"command": "sh", "args": []any{"-c", "history -c"}},

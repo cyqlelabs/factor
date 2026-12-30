@@ -623,11 +623,11 @@ can dial, with a bill attached to every minute, earns stricter rails.
 The agent does not take its own rails down. Turning off the workspace limit or the
 deny-patterns, allowing one more path, sender or tool, raising a spending cap, or deleting
 something outside the workspace waits for a plain yes from you: "no", "yes, but not the
-photos" and "ok, let me check first" are not one. A heartbeat or a scheduled task,
-with nobody to ask, cannot do it. The same goes for an edit to `config.json` made
-while the gateway runs — yours included: it tells you what it held, and applies it
-when you agree in chat, not when it next reloads or upgrades. Stopping and starting the
-gateway yourself applies the file as it is.
+photos" and "ok, let me check first" are not one, and a yes answers only the last thing
+it asked. A heartbeat or a scheduled task, with nobody to ask, cannot do it. The same
+goes for an edit to `config.json` made while the gateway runs — yours included: it tells
+you what it held, and applies it when you agree in chat, not when it next reloads or
+upgrades. Stopping and starting the gateway yourself applies the file as it is.
 
 ## Development
 
