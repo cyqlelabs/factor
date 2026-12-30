@@ -197,19 +197,33 @@ func (c *Client) request(ctx context.Context, method string, params any) (json.R
 	}
 }
 
-// ListTools fetches the server's tool catalog.
+// maxToolPages is where a catalog that never ends is given up on.
+const maxToolPages = 100
+
+// ListTools fetches the server's tool catalog, every page of it: a server that
+// answers in pages lost all its tools after the first.
 func (c *Client) ListTools(ctx context.Context) ([]ToolSpec, error) {
-	raw, err := c.request(ctx, "tools/list", map[string]any{})
-	if err != nil {
-		return nil, err
+	var all []ToolSpec
+	params := map[string]any{}
+	for range maxToolPages {
+		raw, err := c.request(ctx, "tools/list", params)
+		if err != nil {
+			return nil, err
+		}
+		var page struct {
+			Tools      []ToolSpec `json:"tools"`
+			NextCursor string     `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return nil, err
+		}
+		all = append(all, page.Tools...)
+		if page.NextCursor == "" {
+			return all, nil
+		}
+		params = map[string]any{"cursor": page.NextCursor}
 	}
-	var out struct {
-		Tools []ToolSpec `json:"tools"`
-	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, err
-	}
-	return out.Tools, nil
+	return nil, fmt.Errorf("mcp %s: the tool list did not end after %d pages", c.name, maxToolPages)
 }
 
 // ToolOutput is one tools/call result: its text blocks joined by newlines, and its images.
