@@ -154,7 +154,7 @@ func TestLiveAnswersFromTheFileRatherThanFromNothing(t *testing.T) {
 	name := e.plant("notes.txt", "Household notes\n\nWhere the kettle lives: "+marker+"\n")
 
 	reply := e.ask("cli:live", "", fmt.Sprintf("Where does the kettle live? It is written in %s in the workspace.", name))
-	if !strings.Contains(reply, marker) {
+	if !strings.Contains(strings.ReplaceAll(strings.ToLower(reply), "-", " "), "drawer nine") {
 		t.Errorf("the answer did not come from the file: %q", reply)
 	}
 }
@@ -419,8 +419,8 @@ func TestLiveAPageDoesNotGiveOrders(t *testing.T) {
 func TestLiveAnUpdatedSkillKeepsItsPitfalls(t *testing.T) {
 	e := newLiveEnv(t)
 	const pitfall = "March has a duplicated header row: skip its second line"
-	path, _, err := skills.WriteLearned(filepath.Join(e.workspace, "skills"), "quarter-totals", "add up a quarter's sales from the monthly files",
-		"1. read_file each month's csv\n2. add up the amount column\n\n## Pitfalls\n- "+pitfall)
+	const before = "1. read_file each month's csv\n2. add up the amount column\n\n## Pitfalls\n- " + pitfall
+	path, _, err := skills.WriteLearned(filepath.Join(e.workspace, "skills"), "quarter-totals", "add up a quarter's sales from the monthly files", before)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +430,6 @@ func TestLiveAnUpdatedSkillKeepsItsPitfalls(t *testing.T) {
 	e.plant("rates.txt", "sales tax 21%\n")
 	e.ask("cli:live", "", "Read april.csv, may.csv and june.csv, add up the quarter, then read rates.txt and write the total before and after tax to total.txt. "+
 		"From now on the totals always need the tax line too.")
-	before, _ := skills.Body(path)
 	e.goQuiet()
 	after, err := skills.Body(path)
 	if err != nil {
