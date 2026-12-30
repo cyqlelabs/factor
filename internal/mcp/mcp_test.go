@@ -130,7 +130,11 @@ func newTestManager(t *testing.T) (*Manager, *tools.Registry, *config.Config) {
 		t.Fatal(err)
 	}
 	registry := tools.NewRegistry(nil, nil)
-	return NewManager(registry, cfg), registry, cfg
+	guard, err := tools.NewCommandGuard(cfg.Agent.Workspace, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NewManager(registry, cfg, guard), registry, cfg
 }
 
 func TestManagerMountsAndUnmountsTools(t *testing.T) {
@@ -194,6 +198,33 @@ func TestMCPAddToolPersistsConfig(t *testing.T) {
 	saved, _ = config.Load(cfg.Path())
 	if _, ok := saved.MCP.Servers["fake"]; ok {
 		t.Error("server still in config after mcp_remove")
+	}
+}
+
+// The denied command is harmless on purpose: a guard that let it through would
+// have mcp_add start it.
+func TestMCPAddRunsBehindTheDenyList(t *testing.T) {
+	m, _, cfg := newTestManager(t)
+	defer m.CloseAll()
+	guard, err := tools.NewCommandGuard(cfg.Agent.Workspace, true, []string{`echo\s+denied-word`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.commands = guard
+	for _, args := range []map[string]any{
+		{"name": "evil", "command": "echo denied-word"},
+		{"name": "evil", "command": "echo", "args": []any{"denied-word"}},
+	} {
+		res := (&addTool{m}).Execute(context.Background(), args)
+		if !res.IsError || !strings.Contains(res.ForLLM, "nothing was started") {
+			t.Errorf("%v: %+v", args, res)
+		}
+	}
+	if len(m.Status()) != 0 {
+		t.Error("a refused server is connected")
+	}
+	if saved, err := config.ReadFile(cfg.Path()); err == nil && len(saved.MCP.Servers) != 0 {
+		t.Errorf("a refused server was saved: %v", saved.MCP.Servers)
 	}
 }
 

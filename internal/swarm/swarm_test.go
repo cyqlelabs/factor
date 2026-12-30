@@ -201,7 +201,8 @@ func TestDelegateQuickAnswer(t *testing.T) {
 	if rt.Peer != desk.svc.ID() || rt.Name != "desk" || !rt.Private || rt.Content != "how much disk?" {
 		t.Errorf("remote turn %+v", rt)
 	}
-	for _, name := range []string{"config_set", "upgrade", "pkg_install", AdminToolName, SendToolName, "job_start", "room"} {
+	for _, name := range []string{"config_set", "upgrade", "pkg_install", AdminToolName, SendToolName, "job_start", "room",
+		"mcp_add", "mcp_remove", "mcp_approve", "skill_write", "skill_install", "skill_remove"} {
 		if rt.Allowed(name) {
 			t.Errorf("%s is allowed to another agent", name)
 		}

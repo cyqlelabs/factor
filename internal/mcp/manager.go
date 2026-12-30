@@ -19,6 +19,9 @@ import (
 type Manager struct {
 	registry *tools.Registry
 	cfg      *config.Config
+	// commands is the deny-list exec and job_start run behind. mcp_add runs a
+	// command line of the model's choosing as they do.
+	commands *tools.CommandGuard
 
 	mu         sync.Mutex
 	clients    map[string]*Client
@@ -26,10 +29,11 @@ type Manager struct {
 	connecting map[string]bool
 }
 
-func NewManager(registry *tools.Registry, cfg *config.Config) *Manager {
+func NewManager(registry *tools.Registry, cfg *config.Config, commands *tools.CommandGuard) *Manager {
 	return &Manager{
 		registry:   registry,
 		cfg:        cfg,
+		commands:   commands,
 		clients:    map[string]*Client{},
 		toolNames:  map[string][]string{},
 		connecting: map[string]bool{},
@@ -222,6 +226,9 @@ func (t *addTool) Execute(ctx context.Context, args map[string]any) *tools.Resul
 				srv.Env[k] = s
 			}
 		}
+	}
+	if err := t.m.commands.Check(ctx, strings.Join(append([]string{srv.Command}, srv.Args...), " "), ""); err != nil {
+		return tools.Errorf("nothing was started or saved: %v", err)
 	}
 	if err := t.m.Connect(ctx, name, srv); err != nil {
 		return tools.Errorf("connect failed (nothing saved): %v", err)

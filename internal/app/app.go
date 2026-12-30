@@ -399,7 +399,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		}
 	}
 
-	mcpManager := mcp.NewManager(registry, cfg)
+	mcpManager := mcp.NewManager(registry, cfg, execTool.Commands())
 	registry.Register(mcp.NewTools(mcpManager)...)
 	go mcpManager.StartAll(ctx) // dead servers must not stall startup
 
