@@ -76,7 +76,7 @@ var (
 		tack takk
 		شكرا תודה`)
 	noWords = wordSet(`
-		no nope nah not don't dont doesn't never stop wait cancel hold keep leave but except unless later won't cannot can't shouldn't
+		no nope nah not don't dont doesn't never stop wait cancel hold keep leave but except unless later won't wont cannot can't cant shouldn't wouldn't mustn't didn't haven't
 		nunca jamás espera esperá cancela cancelá deja dejá déjalo dejalo dejala dejalos dejalas menos salvo excepto pero todavía después
 		não nao espere deixa deixe mas exceto depois
 		non ne pas jamais attends attendez annule arrête sauf mais
@@ -110,15 +110,18 @@ var (
 	yesEmoji   = regexp.MustCompile(`[👍✅👌]`)
 
 	// Languages written without spaces run their words together, so a word there
-	// has to be made of these from end to end: 你好 is a greeting that holds the
-	// yes 好, and 그래서 is a "so" that starts with the yes 그래. A refusal is
+	// has to be made of these from end to end, with a yes among them: 你好 is a
+	// greeting that holds the yes 好, and 좋아해요 is "I like them". A refusal is
 	// matched anywhere in the text, as is the one in a Korean ending.
-	yesParts = regexp.MustCompile(`^(好|可以|是|同意|确认|確認|行|的|啊|吧|请|請|删除?|刪除?|` +
-		`はい|うん|了解|お願い|します|いいよ|です|削除|して|ください|` +
-		`네|예|응|그래|좋아|동의|요|합니다|해|삭제|지워|주세요|` +
-		`ใช่|ตกลง|โอเค|ครับ|ค่ะ|ลบ|ได้|เลย)+$`)
+	yesParts = regexp.MustCompile(`^(` + besideParts + `)*(好|可以|是|同意|确认|確認|行|删除?|刪除?|` +
+		`はい|うん|了解|お願い|いいよ|削除|` +
+		`네|예|응|그래요?|좋아요?|동의(해요?|합니다)?|삭제(해요?|해주세요|하세요)?|지워(요|주세요)?|` +
+		`ใช่|ตกลง|โอเค|ได้|ลบ)(` + besideParts + `|好|可以|是|删除?|刪除?|ลบ|ได้)*$`)
 	noParts = []string{"👎", "❌", "🚫", "不", "别", "別", "没", "沒", "勿", "取消", "等一", "いいえ", "いや", "だめ", "ダメ", "やめ", "ない", "待っ", "아니", "안 ", "지마", "지 마", "말아", "취소", "ไม่", "อย่า"}
 )
+
+// besideParts are besideAYes for the languages yesParts reads.
+const besideParts = `的|啊|吧|请|請|します|です|して|ください|ครับ|ค่ะ|เลย`
 
 func wordSet(list string) map[string]bool {
 	set := map[string]bool{}

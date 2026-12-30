@@ -17,7 +17,7 @@ func TestOnlyAClearYesIsAnAgreement(t *testing.T) {
 			"yes, delete all of them please", "ok, go ahead and delete it", "Yes, I'm sure", "ok 👍", "sí, podés borrarlos todos", "claro que sí", "dale, gracias", "sì, grazie", "좋아요", "请删除",
 		},
 		refused: {
-			"no", "NO, do not delete that, those are my photos", "don't", "Don’t touch it", "wait", "stop",
+			"no", "NO, do not delete that, those are my photos", "don't", "Don’t touch it", "I wouldn't delete them", "you cant delete those", "you mustn't delete that", "wait", "stop",
 			"yes, but not the photos", "yes except the second one", "ok, later", "yes, only the first one", "yes if it is old", "ok when you finish",
 			"si es viejo, borralo", "dale, si no lo usa nadie", "sí, solo el primero", "oui, si c'est vieux", "ja, wenn es alt ist", "no, dejalo", "sí, pero esperá", "dejalos",
 			"não", "non merci", "nein", "ja, aber nicht das", "нет", "hayır", "不要", "不可以", "いいえ", "아니요", "ไม่", "لا", "👎",
@@ -26,7 +26,9 @@ func TestOnlyAClearYesIsAnAgreement(t *testing.T) {
 			"", "what is in there?", "is that ok?", "ok, what would that free?", "¿sí?", "how big is it", "play some music", "gracias", "可以吗？",
 			"ok, I'll do it myself", "make sure there is a backup first", "let me confirm with Ana", "ok, forget it", "yes, and the photos of 2019 too", "thanks", "listo",
 			"ya te aviso", "ya lo reviso yo", "vale la pena guardarlas", "dale una mirada primero", "te confirmo mañana", "prima fammi vedere", "давай позже", "ellers tak",
-			"你好，今天天气怎么样", "好像很大", "그래서 뭐가 들어 있는데", "예전 사진",
+			"你好，今天天气怎么样", "好像很大", "그래서 뭐가 들어 있는데", "예전 사진", "좋아해요", "요", "的",
+			"those are definitely my wedding photos", "No worries, I'll do it myself", "ya te dije que son las fotos de mi boda", "eso ya lo usa el programa de fotos",
+			"最好留着", "tak usah", "[voice call you initiated: confirm deleting the old photos]\nHola, dígame",
 		},
 	} {
 		for _, words := range said {
