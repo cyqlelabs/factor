@@ -239,7 +239,7 @@ func (l *Loop) induceIdleSessions(ctx context.Context) {
 		l.wg.Add(1)
 		go func(key string, cand induceCandidate) {
 			defer l.wg.Done()
-			cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			cctx, cancel := context.WithTimeout(ctx, 4*time.Minute) // up to two calls
 			defer cancel()
 			// The induction is spent on this session's behalf, so the tool
 			// context bills it there, same as compaction.
@@ -330,28 +330,7 @@ func (l *Loop) induce(ctx context.Context, sessionKey string, cand induceCandida
 	case inductUpdate:
 		input += "\nA screening judged this trajectory a refinement of one of the learned skills; update that one rather than minting another.\n"
 	}
-	resp, err := l.utilityChat().Chat(ctx, &provider.Request{
-		Messages: []provider.Message{
-			{Role: "system", Content: inducePrompt},
-			{Role: "user", Content: input},
-		},
-		MaxTokens:   induceMaxTokens,
-		NoReasoning: true,
-	})
-	if err != nil {
-		// A cap is a decision the user made; hitting it here is the feature
-		// yielding, not breaking.
-		if cost.BudgetStop(err) != "" {
-			slog.Debug("skill induction skipped by budget", "session", sessionKey)
-			return nil
-		}
-		return fmt.Errorf("induce: %w", err)
-	}
-	if summaryTruncated(resp.FinishReason) {
-		return fmt.Errorf("induction reply hit its token cap; a half-written recipe is worse than none")
-	}
-
-	name, desc, body, learn, err := parseInduction(resp.Content)
+	name, desc, body, learn, err := l.askForSkill(ctx, inducePrompt, input, induceMaxTokens)
 	if err != nil {
 		return err
 	}
@@ -359,20 +338,24 @@ func (l *Loop) induce(ctx context.Context, sessionKey string, cand induceCandida
 		slog.Debug("nothing worth learning from turn", "session", sessionKey)
 		return nil
 	}
-	if tool := stepOnFailedTool(body, strings.Fields(cand.failedTools)); tool != "" {
-		return fmt.Errorf("induction made a step of %s, which failed every time this turn called it; refusing %q", tool, name)
+	failed := strings.Fields(cand.failedTools)
+	if err := refuseFailedSteps(name, body, failed); err != nil {
+		return err
 	}
-	if atCap {
-		isUpdate := false
-		for _, s := range learned {
-			if s.Name == name {
-				isUpdate = true
-				break
-			}
+	if at := slices.IndexFunc(learned, func(s skills.Skill) bool { return s.Name == name }); at >= 0 {
+		desc, body, learn, err = l.mergeSkill(ctx, learned[at], desc, body, failed)
+		if err != nil {
+			return fmt.Errorf("keeping the version of %q there is: %w", name, err)
 		}
-		if !isUpdate {
-			return fmt.Errorf("learned library is at its cap of %d; refusing to add %q", maxLearnedSkills, name)
+		if !learn {
+			slog.Debug("nothing to add to a learned skill", "session", sessionKey, "skill", name)
+			return nil
 		}
+		if err := refuseFailedSteps(name, body, failed); err != nil {
+			return err
+		}
+	} else if atCap {
+		return fmt.Errorf("learned library is at its cap of %d; refusing to add %q", maxLearnedSkills, name)
 	}
 	path, existed, err := skills.WriteLearned(root, name, desc, body)
 	if err != nil {
@@ -387,6 +370,75 @@ func (l *Loop) induce(ctx context.Context, sessionKey string, cand induceCandida
 	l.noteWorkspaceChange("induction " + action + " " + name)
 	return nil
 }
+
+// askForSkill puts a case to the model that writes skills and reads its answer.
+func (l *Loop) askForSkill(ctx context.Context, system, input string, maxTokens int) (name, desc, body string, learn bool, err error) {
+	resp, err := l.utilityChat().Chat(ctx, &provider.Request{
+		Messages: []provider.Message{
+			{Role: "system", Content: system},
+			{Role: "user", Content: input},
+		},
+		MaxTokens:   maxTokens,
+		NoReasoning: true,
+	})
+	if err != nil {
+		// A cap is a decision the user made; hitting it here is the feature
+		// yielding, not breaking.
+		if cost.BudgetStop(err) != "" {
+			slog.Debug("skill induction skipped by budget")
+			return "", "", "", false, nil
+		}
+		return "", "", "", false, fmt.Errorf("induce: %w", err)
+	}
+	if summaryTruncated(resp.FinishReason) {
+		return "", "", "", false, fmt.Errorf("induction reply hit its token cap; a half-written recipe is worse than none")
+	}
+	return parseInduction(resp.Content)
+}
+
+// refuseFailedSteps refuses a recipe that leans on what did not work.
+func refuseFailedSteps(name, body string, failed []string) error {
+	if tool := stepOnFailedTool(body, failed); tool != "" {
+		return fmt.Errorf("induction made a step of %s, which failed every time this turn called it; refusing %q", tool, name)
+	}
+	return nil
+}
+
+// mergeSkill folds an update into the version it is about to replace. The model
+// that wrote the update was shown that skill's name and description and never
+// its body, so writing its answer over the file lost every step it did not
+// happen to rediscover. It costs a call, on updates only.
+func (l *Loop) mergeSkill(ctx context.Context, old skills.Skill, desc, body string, failed []string) (string, string, bool, error) {
+	was, err := skills.Body(old.Path)
+	if err != nil {
+		return "", "", false, err
+	}
+	input := fmt.Sprintf("# The skill now\nname: %s\ndescription: %s\n---\n%s\n\n# What the latest use taught\ndescription: %s\n---\n%s\n",
+		old.Name, old.Description, was, desc, body)
+	if len(failed) > 0 {
+		input += "\nThese tools failed every time the latest use called them: " + strings.Join(failed, ", ") +
+			". A step that uses one goes under Pitfalls, or uses what worked in its place.\n"
+	}
+	_, desc, body, learn, err := l.askForSkill(ctx, mergePrompt, input, 2*induceMaxTokens)
+	return desc, body, learn, err
+}
+
+// mergePrompt answers in the form induction does, so one parser reads both.
+const mergePrompt = `A skill is about to be updated with what its latest use taught. Write the version that replaces it.
+
+Rules:
+- Keep every step, check, value and pitfall of the skill as it is now, word for word where you can, unless the latest use shows it to be wrong or gives a better way. What the latest use does not mention is not a reason to drop it.
+- Add what the latest use taught where it belongs in the order of the steps. Do not say anything twice, and do not write a history of the changes.
+- Keep any line that names a saved script exactly as it is.
+- The description has to cover every case either one covers.
+
+If the latest use adds nothing, reply with the one word SKIP. Otherwise reply in exactly this form and nothing else:
+
+LEARN
+name: the same name
+description: one line saying when to use it
+---
+the whole merged markdown body`
 
 // renderTurn flattens a turn for a judgement about it. Results are clipped
 // hard on purpose: what matters is which tools were called with what, and a
@@ -496,7 +548,7 @@ Rules:
 - Extract the reusable sub-routine, not this task. Replace task-specific values with {placeholder} names; keep invariant identifiers — tool names, URLs, paths, commands that worked — exactly as they appear.
 - Write the body as numbered steps naming the tools to call, at least two. A step is something the trajectory shows working: a result starting with ERROR: is a failure, so that call belongs in a Pitfalls section saying what not to repeat, never in the steps.
 - The skill is read in every future conversation: no personal data, no secrets — procedure only.
-- To improve a skill from the learned list, reply with its exact name; the new body replaces the old, so carry forward what it already gets right. Never use any other existing skill's name.
+- To improve a skill from the learned list, reply with its exact name. Your body is merged into what it says now, so write the whole procedure as this trajectory shows it. Never use any other existing skill's name.
 
 Reply in exactly one of these two forms and nothing else:
 

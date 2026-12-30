@@ -119,6 +119,16 @@ func Learned(root string) []Skill {
 	return out
 }
 
+// Body is what a skill says below its frontmatter.
+func Body(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	_, body := parseFrontmatter(string(data))
+	return strings.TrimSpace(body), nil
+}
+
 // LearnedFile reports which learned skill path is the SKILL.md of — its
 // directory name under root — and a hash of what the file says now. ok is
 // false for any other file, for a skill somebody wrote, and for one already
