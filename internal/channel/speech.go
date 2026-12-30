@@ -32,6 +32,23 @@ type Speech interface {
 	Delivered()
 }
 
+type saidKey struct{}
+
+// WithSaid returns ctx carrying the user's own words, for a turn whose message
+// puts something of Factor's before them.
+func WithSaid(ctx context.Context, words string) context.Context {
+	return context.WithValue(ctx, saidKey{}, words)
+}
+
+// Said is the user's own words in the message a turn runs on: the whole of it,
+// unless the channel said otherwise.
+func Said(ctx context.Context, message string) string {
+	if words, ok := ctx.Value(saidKey{}).(string); ok {
+		return words
+	}
+	return message
+}
+
 type speechKey struct{}
 
 // WithSpeech returns ctx carrying s for the turn that runs under it.

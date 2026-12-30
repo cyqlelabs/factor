@@ -265,6 +265,8 @@ func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no user message in the request", http.StatusBadRequest)
 		return
 	}
+	// The goal is Factor's wording, and a yes in it is not the caller's.
+	ctx := channel.WithSaid(r.Context(), content)
 	content = b.brief(info, content)
 
 	// A turn that stops to use tools would otherwise be dead air on the line.
@@ -272,7 +274,6 @@ func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 	// moment it says it, as an ordinary content delta — the caller hears
 	// "let me look that up" while the looking up happens.
 	notice := func(string) {}
-	ctx := r.Context()
 	var stream *sseStream
 	if req.Stream {
 		stream = &sseStream{w: w, id: completionID(callID), created: time.Now().Unix()}

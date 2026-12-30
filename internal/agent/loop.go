@@ -697,7 +697,7 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 	// And one that does what cannot be undone asks whether the user has had a
 	// say since they were told of it.
 	if in.toolCtx.ByPerson() {
-		t.heard.Mark(in.content)
+		t.heard.Mark(channel.Said(ctx, in.content))
 	}
 	ctx = tools.WithHeard(ctx, &t.heard)
 	l.emit(in.sessionKey, PhaseContext, "")
