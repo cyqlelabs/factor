@@ -2,6 +2,7 @@ package evals
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -81,6 +82,10 @@ func TestWorkspaceSkillsAreListedInThePrompt(t *testing.T) {
 	whole := systemText(req) + userText(req)
 	if !strings.Contains(whole, "deploy-notes") {
 		t.Errorf("the skill was not offered to the model:\n%s", whole)
+	}
+	// It has to be able to find the file from what the catalog says.
+	if !strings.Contains(whole, "<folder>/<skill>/SKILL.md") || !strings.Contains(whole, "In "+filepath.Join(e.workspace, "skills")+":") {
+		t.Error("the catalog does not say where a skill's file is")
 	}
 	// The catalog is a catalog: the body stays on disk until asked for.
 	if strings.Contains(whole, "Run make check first") {

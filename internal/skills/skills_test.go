@@ -74,6 +74,13 @@ func TestSummaryProgressiveDisclosure(t *testing.T) {
 	if !strings.Contains(summary, "weather: Get forecasts") {
 		t.Errorf("summary = %q", summary)
 	}
+	other := t.TempDir()
+	writeSkill(t, other, "backup", "---\ndescription: Back up\n---\n\nbody")
+	writeSkill(t, root, "wiki", "---\ndescription: Edit the wiki\n---\n\nbody")
+	both := NewLoader(root, other).Summary()
+	if want := "\nIn " + root + ":\n- weather: Get forecasts\n- wiki: Edit the wiki\n\nIn " + other + ":\n- backup: Back up\n"; !strings.Contains(both, want) {
+		t.Errorf("each folder is not named once, over its own skills:\n%s", both)
+	}
 	if strings.Contains(summary, "SECRET-BODY-DETAIL") {
 		t.Error("skill body leaked into summary")
 	}

@@ -100,17 +100,22 @@ func (l *Loader) Summary() string {
 	if list := l.List(); len(list) == 0 {
 		b.WriteString("No skills yet.\n")
 	} else {
-		b.WriteString("Available skills (read the SKILL.md with read_file before using one):\n")
-		unproven := false
+		b.WriteString("Available skills. Before using one, read its SKILL.md with read_file: <folder>/<skill>/SKILL.md\n")
+		unproven, folder := false, ""
 		for _, s := range list {
+			// Named once and not on every line: this is in every request.
+			if root := filepath.Dir(filepath.Dir(s.Path)); root != folder {
+				folder = root
+				fmt.Fprintf(&b, "\nIn %s:\n", folder)
+			}
 			mark := ""
 			if s.Unproven {
 				mark, unproven = "[unproven] ", true
 			}
-			fmt.Fprintf(&b, "- %s: %s%s (%s)\n", s.Name, mark, s.Description, s.Path)
+			fmt.Fprintf(&b, "- %s: %s%s\n", s.Name, mark, s.Description)
 		}
 		if unproven {
-			b.WriteString("An unproven skill was written down from one task and has not been used since: check each step's result before going on to the next.\n")
+			b.WriteString("\nAn unproven skill was written down from one task and has not been used since: check each step's result before going on to the next.\n")
 		}
 	}
 	b.WriteString("\nA skill is a directory here holding a SKILL.md, and skill_write is how you create one and update it in place — assembling the directory by hand is how one skill ends up as two. Nothing here for the job at hand? skill_find searches the public registry before you build one from nothing.\n")
