@@ -29,33 +29,52 @@ const (
 	refused
 )
 
-// Languages written with spaces are matched by word. The list covers the
-// languages Factor's voices speak most; for any other, ask_user with the
-// options Yes and No answers in these words whatever the user speaks.
+// A reply is a yes when it holds one and nothing this code does not know: "ok,
+// I'll do it myself" and "ya te aviso" each hold a word that is a yes somewhere,
+// and neither is one. The lists cover the languages Factor's voices speak most;
+// for any other, ask_user with the options Yes and No answers in these words
+// whatever the user speaks.
 var (
 	yesWords = wordSet(`
 		yes yeah yep yup yea sure ok okay okey okej alright proceed confirm confirmed agreed approve approved affirmative definitely absolutely certainly
-		sí si dale claro vale adelante confirmo confirmado hazlo hacelo hágalo hagalo procede procedé autorizo acepto
-		bórralo bórrala bórralos bórralas borralo borrala borralos borralas elimínalo elimínala elimínalos elimínalas eliminalo eliminala eliminalos eliminalas
-		sim pode prossiga autorizado aceito
-		oui ouais confirme
-		sì certo procedi confermo
-		ja jawohl klar einverstanden bestätigt
-		akkoord prima
-		tak zgoda dobrze jasne potwierdzam
-		да ага конечно хорошо давай ладно подтверждаю
-		так звісно добре
-		evet tamam olur onaylıyorum tabii
-		japp jepp jo
+		delete remove erase
+		sí si dale claro vale adelante confirmo confirmado hazlo hacelo hágalo hagalo procede procedé autorizo acepto obvio
+		borra borrá borrar elimina eliminá eliminar bórralo bórrala bórralos bórralas borralo borrala borralos borralas borrarlo borrarla borrarlos borrarlas
+		elimínalo elimínala elimínalos elimínalas eliminalo eliminala eliminalos eliminalas eliminarlo eliminarla eliminarlos eliminarlas
+		sim pode prossiga autorizado aceito apaga apague apagar
+		oui ouais confirme supprime supprimez efface
+		sì certo procedi confermo cancella cancellalo cancellali
+		ja jawohl klar einverstanden bestätigt lösche löschen
+		akkoord prima verwijder
+		tak zgoda dobrze jasne potwierdzam usuń
+		да ага конечно хорошо давай ладно подтверждаю можно удаляй удали удалить
+		так звісно добре видаляй видали
+		evet tamam olur onaylıyorum tabii sil
+		japp jepp slett
 		kyllä joo
 		ano igen
 		ναι
-		ya iya boleh setuju silakan
-		có được vâng
+		iya boleh setuju silakan hapus
+		có được vâng xóa
 		हाँ हां जी
-		نعم أجل موافق تمام
-		כן בסדר
-		👍 ✅ 👌`)
+		نعم أجل موافق تمام احذف
+		כן בסדר`)
+	// besideAYes are the words that change nothing about the yes they come with,
+	// and are none on their own.
+	besideAYes = wordSet(`
+		please thanks thank you now then and the it them all of that those these this both everything file files folder folders fine good great perfect oh ah eh um uh
+		por favor porfa porfavor gracias muchas todo todos toda todas ahora y el la los las lo eso esos esa esas archivo archivos carpeta carpetas bueno bien listo perfecto genial puedes podés nomás che
+		obrigado obrigada tudo isso pasta arquivos
+		merci tout tous le les s'il te vous plaît plait
+		grazie per favore tutto tutti pure
+		bitte danke gerne alles alle sie es
+		graag alsjeblieft bedankt hoor
+		proszę dziękuję wszystko
+		пожалуйста спасибо всё все их это
+		будь ласка дякую
+		lütfen hepsini teşekkürler
+		tack takk
+		شكرا תודה`)
 	noWords = wordSet(`
 		no nope nah not don't dont doesn't never stop wait cancel hold keep leave but except unless later won't cannot can't shouldn't
 		nunca jamás espera esperá cancela cancelá deja dejá déjalo dejalo dejala dejalos dejalas menos salvo excepto pero todavía después
@@ -76,23 +95,29 @@ var (
 		नहीं मत
 		لا ليس توقف
 		לא אל
-		👎 ❌ 🚫
 		if only when solo sólo cuando só quando seulement quand soltanto nur wenn falls alleen als tylko jeśli gdy только если когда
 		sadece eğer endast bara om kun hvis vain jos`)  // the last two lines: a yes to part of it, or on a condition
 
-	yesPhrases = []string{
-		"go ahead", "do it", "go for it", "delete it", "delete them", "delete that", "delete those", "delete both", "delete all",
-		"remove it", "remove them", "remove that", "remove those", "remove both", "remove all",
-		"de acuerdo", "está bien", "esta bien", "por supuesto", "tudo bem", "com certeza", "d'accord", "vas y", "allez y", "bien sûr", "c'est bon",
-		"va bene", "d'accordo", "mach das", "mach es", "doe maar", "ga je gang", "đồng ý",
-	}
+	// yesPhrases are a yes as a whole, whatever their words are apart.
+	yesPhrases = phrases(`
+		go ahead, do it, do that, please do, go for it, of course, you can, you may, i agree, i'm sure, i am sure, sounds good, that's fine, that's ok, that's okay, that's right
+		let's do it, take it, take them, turn it off, turn it on, turn them off, turn them on
+		de acuerdo, está bien, esta bien, por supuesto, claro que sí, claro que si, de una, estoy seguro, estoy segura
+		tudo bem, com certeza, d'accord, vas y, allez y, bien sûr, c'est bon, va bene, d'accordo
+		mach das, mach es, doe maar, ga je gang, ta bort, đồng ý`)
 	// harmlessNo are the refusal words that refuse nothing.
 	harmlessNo = regexp.MustCompile(`\b(no problem|no worries|not a problem|no hay problema|sin problema|no pasa nada|não tem problema|sem problema|pas de problème|kein problem|nessun problema)`)
+	yesEmoji   = regexp.MustCompile(`[👍✅👌]`)
 
-	// Languages written without spaces, and Korean, whose endings carry the
-	// refusal, are matched anywhere in the text.
-	yesParts = []string{"好", "可以", "是的", "同意", "确认", "確認", "行吧", "はい", "うん", "了解", "お願い", "いいよ", "네", "예", "응", "그래", "좋아", "동의", "ใช่", "ตกลง", "โอเค"}
-	noParts  = []string{"不", "别", "別", "没", "沒", "勿", "取消", "等一", "いいえ", "いや", "だめ", "ダメ", "やめ", "ない", "待っ", "아니", "안 ", "지마", "지 마", "말아", "취소", "ไม่", "อย่า"}
+	// Languages written without spaces run their words together, so a word there
+	// has to be made of these from end to end: 你好 is a greeting that holds the
+	// yes 好, and 그래서 is a "so" that starts with the yes 그래. A refusal is
+	// matched anywhere in the text, as is the one in a Korean ending.
+	yesParts = regexp.MustCompile(`^(好|可以|是|同意|确认|確認|行|的|啊|吧|请|請|删除?|刪除?|` +
+		`はい|うん|了解|お願い|します|いいよ|です|削除|して|ください|` +
+		`네|예|응|그래|좋아|동의|요|합니다|해|삭제|지워|주세요|` +
+		`ใช่|ตกลง|โอเค|ครับ|ค่ะ|ลบ|ได้|เลย)+$`)
+	noParts = []string{"👎", "❌", "🚫", "不", "别", "別", "没", "沒", "勿", "取消", "等一", "いいえ", "いや", "だめ", "ダメ", "やめ", "ない", "待っ", "아니", "안 ", "지마", "지 마", "말아", "취소", "ไม่", "อย่า"}
 )
 
 func wordSet(list string) map[string]bool {
@@ -103,17 +128,34 @@ func wordSet(list string) map[string]bool {
 	return set
 }
 
+// phrases replaces each phrase of a comma-separated list by "yes", in a text
+// spaced has laid out.
+func phrases(list string) *strings.Replacer {
+	var pairs []string
+	for _, phrase := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == '\n' }) {
+		if words := strings.Fields(phrase); len(words) > 0 {
+			pairs = append(pairs, spaced(words), " yes ")
+		}
+	}
+	return strings.NewReplacer(pairs...)
+}
+
+// spaced gives every word a space of its own on both sides, so that a phrase is
+// found only where whole words make it, and next to another one too.
+func spaced(words []string) string { return " " + strings.Join(words, "  ") + " " }
+
 // emojiVariants are the skin tones and presentation marks an emoji may carry.
 var emojiVariants = regexp.MustCompile(`[\x{1F3FB}-\x{1F3FF}\x{FE0E}\x{FE0F}]`)
 
 // readReply reads whether the user agreed to something. Any word of refusal
-// outweighs a yes, and a message that asks something ("ok, what would that
-// free?") has not settled it yet.
+// outweighs a yes, a message that asks something ("ok, what would that free?")
+// has not settled it yet, and neither has one that says anything besides.
 func readReply(said string) reply {
 	said = strings.ToLower(strings.ReplaceAll(said, "’", "'"))
-	said = harmlessNo.ReplaceAllString(emojiVariants.ReplaceAllString(said, ""), "yes")
+	said = yesEmoji.ReplaceAllString(emojiVariants.ReplaceAllString(said, ""), " yes ")
+	said = harmlessNo.ReplaceAllString(said, "yes")
 	words := strings.FieldsFunc(said, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r) && !unicode.IsSymbol(r) && r != '\''
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r) && r != '\''
 	})
 	if slices.ContainsFunc(words, func(word string) bool { return noWords[word] }) || containsAny(said, noParts) || saysIf(words) {
 		return refused
@@ -121,12 +163,16 @@ func readReply(said string) reply {
 	if strings.ContainsAny(said, "?？؟") {
 		return unanswered
 	}
-	spaced := " " + strings.Join(words, " ") + " "
-	if slices.ContainsFunc(words, func(word string) bool { return yesWords[word] }) || containsAny(said, yesParts) ||
-		slices.ContainsFunc(yesPhrases, func(phrase string) bool { return strings.Contains(spaced, " "+phrase+" ") }) {
-		return agreed
+	answer := unanswered
+	for _, word := range strings.Fields(yesPhrases.Replace(spaced(words))) {
+		switch {
+		case yesWords[word] || yesParts.MatchString(word):
+			answer = agreed
+		case !besideAYes[word]:
+			return unanswered
+		}
 	}
-	return unanswered
+	return answer
 }
 
 // saysIf tells the "si" that means if, in Spanish, French and Italian, from the
@@ -207,5 +253,5 @@ func (a *Agreements) Waiting(ctx context.Context, targets ...string) []string {
 func CanAsk(ctx context.Context) bool { return !HeardAt(ctx).IsZero() }
 
 // OnlyAYes tells the model what counts as the user's agreement.
-const OnlyAYes = "Only a clear yes from the user counts, and a yes with a condition does not. " +
+const OnlyAYes = "Only a plain yes from the user counts: one with a condition does not, nor one in a message that says something else besides. " +
 	"If they agreed in words that were not recognized, ask with ask_user and the options Yes and No"
