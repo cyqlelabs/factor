@@ -114,6 +114,7 @@ type Loop struct {
 	lastChats      []chatAddr // the last chat on each channel, most recent first
 	reachable      func(channel string) bool
 	unprompted     func(channel string) bool
+	scheduled      func(taskID string) (channel, chatID string, ok bool)
 	conversational func(channel string) bool
 	languageOf     func(channel string) string
 	audienceOf     func(channel, chatID string) string
@@ -425,12 +426,21 @@ func (l *Loop) dispatch(ctx context.Context, msg bus.InboundMessage) {
 		slog.Warn("dropped a bus message for another agent's session", "session", key)
 		return
 	}
+	// What a scheduled task started — a call, a job — ends after the task has
+	// reported, and a schedule is no chat to answer in: it goes where the task
+	// itself reports.
+	to, outlet := chatAddr{Channel: msg.Channel, ChatID: msg.ChatID}, ""
+	if msg.Channel == "cron" {
+		if ch, chat, ok := l.scheduledChat(msg.ChatID); ok {
+			to, outlet = chatAddr{Channel: ch, ChatID: chat}, ch
+		}
+	}
 	// Who can hear this is asked again here rather than trusted from the
 	// publisher. A background job's completion was queued when the work
 	// started and a channel's own reading of the room is current, so a
 	// result composed for an empty room is rescoped before it is composed
 	// rather than withheld after.
-	if now := l.audienceAt(msg.Channel, msg.ChatID); widensAudience(now, msg.Audience) {
+	if now := l.audienceAt(to.Channel, to.ChatID); widensAudience(now, msg.Audience) {
 		slog.Info("widening a message's audience to the room it will be answered in",
 			"session", key, "was", msg.Audience, "now", now)
 		msg.Audience = now
@@ -456,13 +466,13 @@ func (l *Loop) dispatch(ctx context.Context, msg bus.InboundMessage) {
 			return
 		}
 
-		reply, err := l.runTurn(ctx, msg, t, "", nil)
+		reply, err := l.runTurn(ctx, msg, t, outlet, nil)
 		if err != nil {
 			slog.Error("turn failed", "session", key, "error", err)
 			reply = fmt.Sprintf("Something went wrong: %v", err)
 		}
 		if strings.TrimSpace(reply) != "" {
-			l.bus.PublishOutbound(bus.OutboundMessage{Channel: msg.Channel, ChatID: msg.ChatID, Content: reply})
+			l.bus.PublishOutbound(bus.OutboundMessage{Channel: to.Channel, ChatID: to.ChatID, Content: reply})
 		}
 	}()
 }
@@ -1533,6 +1543,24 @@ func (l *Loop) language(channel string) string {
 		return ""
 	}
 	return l.languageOf(channel)
+}
+
+// SetScheduledChat tells the loop which chat a scheduled task reports to, by the
+// task's id. Unset, that is the last chat the user used.
+func (l *Loop) SetScheduledChat(fn func(taskID string) (channel, chatID string, ok bool)) {
+	l.lastMu.Lock()
+	defer l.lastMu.Unlock()
+	l.scheduled = fn
+}
+
+func (l *Loop) scheduledChat(taskID string) (channel, chatID string, ok bool) {
+	l.lastMu.Lock()
+	fn := l.scheduled
+	l.lastMu.Unlock()
+	if fn == nil {
+		return l.LastChannel()
+	}
+	return fn(taskID)
 }
 
 // SetAudience teaches the loop how to ask a channel who can hear a reply

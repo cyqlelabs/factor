@@ -4,10 +4,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/cyqlelabs/factor/internal/bus"
+	"github.com/cyqlelabs/factor/internal/provider"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
 
@@ -67,6 +69,31 @@ func TestSomebodyFactorCalledIsNotTheUser(t *testing.T) {
 	}
 	if !strings.Contains(h.loop.builder.SystemPrompt(), "secret appointment") {
 		t.Error("the user's own turns lost USER.md")
+	}
+}
+
+// A call or a job a scheduled task started ends after the task has reported,
+// and its outcome was composed and then dropped: a schedule is no chat.
+func TestWhatAScheduledTaskStartedReportsToTheLastChat(t *testing.T) {
+	h := newHarness(t)
+	h.loop.SetAudience(func(channel, _ string) string {
+		if channel == "voice" {
+			return tools.AudienceShared
+		}
+		return ""
+	})
+	h.loop.recordLastChannel(bus.InboundMessage{Channel: "voice", ChatID: "local"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go h.loop.Run(ctx)
+
+	h.bus.PublishInbound(bus.InboundMessage{Channel: "cron", ChatID: "cron-1", Content: "[system] Outbound call finished", System: true})
+	if out := awaitOutbound(t, h); out.Channel != "voice" || out.ChatID != "local" {
+		t.Errorf("the outcome went to %s:%s, want the last chat", out.Channel, out.ChatID)
+	}
+	brief := h.chat.requests[0].Messages
+	if !slices.ContainsFunc(brief, func(m provider.Message) bool { return strings.Contains(m.Content, "besides the user is in the room") }) {
+		t.Error("the outcome was not composed for the room it is heard in")
 	}
 }
 

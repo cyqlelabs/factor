@@ -476,8 +476,12 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	}
 	registry.Register(media.NewTool(mediaPlayer, guard))
 
+	// The tasks that have run, by id. What one started — a call, a job — can end
+	// after a one-shot is gone from the schedule.
+	var ran sync.Map
 	cronService, err := cron.NewService(filepath.Join(ws, "cron"),
 		func(ctx context.Context, job cron.Job) (string, error) {
+			ran.Store(job.ID, job)
 			// Resolved before the turn as well as after it: the reply is
 			// composed for the chat it lands in, which the turn has to be
 			// told, since a cron session is nowhere the user reads.
@@ -505,6 +509,11 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		cronService.SetJobTimeout(time.Duration(cfg.Cron.JobTimeoutMinutes) * time.Minute)
 	}
 	registry.Register(&cron.Tool{Service: cronService})
+	loop.SetScheduledChat(func(taskID string) (string, string, bool) {
+		task, _ := ran.Load(taskID)
+		job, _ := task.(cron.Job)
+		return cronTarget(job.Channel, job.ChatID, loop.Reachable, loop.LastChannel)
+	})
 
 	// The swarm opens nothing here: its state is read and its key made, and
 	// the gateway is what connects it, since a second process holding the
