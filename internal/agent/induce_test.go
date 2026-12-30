@@ -3,8 +3,11 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -126,7 +129,7 @@ func TestRenderRecipeKeepsACommandWhole(t *testing.T) {
 		{Name: "write_file", Args: map[string]any{"content": body}},
 		{Name: "list"},
 	}}}
-	out := renderRecipe(turn)
+	out, _ := renderRecipe(turn, func(shellRun) bool { return false })
 	for _, want := range []string{"tool call: exec(command=" + command + ", working_dir=/srv)\n", "tool call: list\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
@@ -534,5 +537,91 @@ func TestInduceInputDoesNotClaimTheCorrectedTurnWorked(t *testing.T) {
 	}
 	if !strings.Contains(got, "SKIP if none do") {
 		t.Errorf("the prompt does not tie steps to results:\n%s", got)
+	}
+}
+
+// shellTurn is a turn that ran these commands, each answered with a result.
+func shellTurn(results map[string]string, commands ...string) []provider.Message {
+	turn := []provider.Message{{Role: "user", Content: "do it"}}
+	for i, command := range commands {
+		id := fmt.Sprint("c", i)
+		result := results[command]
+		if result == "" {
+			result = "fine"
+		}
+		turn = append(turn,
+			provider.Message{Role: "assistant", ToolCalls: []provider.ToolCall{{ID: id, Name: "exec", Args: map[string]any{"command": command, "working_dir": "/srv"}}}},
+			provider.Message{Role: "tool", ToolCallID: id, Content: result})
+	}
+	return append(turn, provider.Message{Role: "assistant", Content: "done"})
+}
+
+// A skill can keep a command as a script only if it worked, is worth a file,
+// would pass the shell's guard with nobody to ask, and holds nothing private.
+// No command here is ever run.
+func TestOnlyACommandFitToRunAgainIsKept(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("scripts are not kept on Windows")
+	}
+	long := func(s string) string { return s + " # " + strings.Repeat("-", scriptMinChars) }
+	good := long("echo report\necho 'it is 100% done'")
+	failedRun, denied, private, secret := long("echo broken"), long("echo denied-word"), long("mail ana@correo.es"), long("echo my-provider-key")
+
+	h := newHarness(t)
+	h.loop.cfg.Provider.APIKey = "my-provider-key"
+	turn := shellTurn(map[string]string{failedRun: "ERROR: exit code 1"}, "echo short", failedRun, denied, private, secret, good)
+	numbered := func() []shellRun {
+		text, runs := renderRecipe(turn, h.loop.savable)
+		if strings.Count(text, " [run ") != len(runs) {
+			t.Errorf("%d commands are kept and the model is shown\n%s", len(runs), text)
+		}
+		return runs
+	}
+	if runs := numbered(); len(runs) != 0 {
+		t.Errorf("kept with no shell to check them: %+v", runs)
+	}
+	shell, err := tools.NewExecTool(tools.NewPathGuard(h.loop.cfg.Agent.Workspace, true, false, nil), time.Second, true, []string{"denied-word"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.registry.Register(shell)
+	if runs := numbered(); !slices.Equal(runs, []shellRun{{Command: good, Dir: "/srv"}}) {
+		t.Errorf("kept %+v", runs)
+	}
+
+	h.loop.noteInduceCandidate(turnInput{sessionKey: "cli:x"}, turn, len(turn), "done", false)
+	h.chat.script = append(h.chat.script, final("LEARN\nname: report\ndescription: d\n---\n1. exec the report\nscript: run 1"))
+	if err := h.loop.induce(context.Background(), "cli:x", h.loop.pendingInduce["cli:x"]); err != nil {
+		t.Fatal(err)
+	}
+	scripts, _ := filepath.Glob(filepath.Join(skillsRoot(h), "report", "run-*.sh"))
+	if len(scripts) != 1 {
+		t.Fatalf("scripts = %v", scripts)
+	}
+	if data, _ := os.ReadFile(scripts[0]); string(data) != good+"\n" {
+		t.Errorf("the script holds %q", data)
+	}
+	body, _ := skills.Body(filepath.Join(skillsRoot(h), "report", "SKILL.md"))
+	if !strings.Contains(body, "exec `sh \""+scripts[0]+"\"` with working_dir /srv") || strings.Contains(body, "script: run") {
+		t.Errorf("the skill says\n%s", body)
+	}
+}
+
+func TestAScriptThatWasNotOfferedIsNotKept(t *testing.T) {
+	runs := `[{"Command":"one"},{"Command":"two"}]`
+	for body, want := range map[string]string{
+		"1. a\nscript: run 2":   "two",
+		"1. a\nScript: Run 1\n": "one",
+		"1. a\nscript: run 3":   "",
+		"1. a\nscript: run 0":   "",
+		"1. a":                  "",
+	} {
+		got, script := takeScript(body, runs)
+		if script.Command != want || strings.TrimSpace(got) != "1. a" {
+			t.Errorf("%q gave %q and kept %q", body, got, script.Command)
+		}
+	}
+	if succeeded([]provider.Message{{Role: "tool", ToolCallID: "other"}}, "x") || succeeded([]provider.Message{{Role: "assistant"}}, "x") {
+		t.Error("a call with no result counts as one that worked")
 	}
 }
