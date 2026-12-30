@@ -183,6 +183,9 @@ func (s *speechSupervisor) resolveCommand(ctx context.Context) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("the speech engines installed but %s is still not usable", SpeechVenvDir(s.home))
 	}
+	// Only a failed install counts against the next one, and what tells voices
+	// apart is installed after the engines, on its own.
+	s.installTried.Store(false)
 	if err := s.ensureSherpa(ctx, path); err != nil {
 		return "", err
 	}

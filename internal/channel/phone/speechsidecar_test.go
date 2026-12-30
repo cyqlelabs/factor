@@ -370,6 +370,55 @@ func TestSpeechSupervisorInstallsWhenTheEnginesAreMissing(t *testing.T) {
 	}
 }
 
+// What tells voices apart is optional, so it goes in after the engines, and
+// the engines having gone in must not read as its own install having failed.
+func TestAFirstInstallAlsoGetsWhatTellsVoicesApart(t *testing.T) {
+	home := t.TempDir()
+	restorePath, restoreCmd, restoreEnv := lookPath, runCmd, runCmdEnv
+	t.Cleanup(func() { lookPath, runCmd, runCmdEnv = restorePath, restoreCmd, restoreEnv })
+	lookPath = func(name string) (string, error) { return "/usr/bin/" + name, nil }
+
+	var engines, sherpa bool
+	runCmd = func(_ context.Context, argv []string) (string, error) {
+		line := strings.Join(argv, " ")
+		missing := errors.New("PackageNotFoundError")
+		switch {
+		case strings.Contains(line, "-m venv"):
+			python := speechVenvPython(home)
+			if err := os.MkdirAll(filepath.Dir(python), 0o755); err != nil {
+				return "", err
+			}
+			return "", os.WriteFile(python, []byte("#!/bin/sh\nexit 0\n"), 0o755)
+		case strings.HasSuffix(line, "install "+sherpaOnnxSpec):
+			sherpa = true
+		case len(argv) > 1 && argv[1] == "install":
+			engines = true
+		case strings.Contains(line, "sherpa-onnx"):
+			if !sherpa {
+				return "", missing
+			}
+		case len(argv) > 1 && argv[1] == "-c" && !strings.Contains(line, "version_info"):
+			if !engines {
+				return "", missing
+			}
+		}
+		return "", nil
+	}
+	runCmdEnv = func(context.Context, []string, []string) (string, error) {
+		return `{"stt_engine":"parakeet","stt_model":"m","piper_voice":"en_US-lessac-medium"}`, nil
+	}
+
+	s := newSpeechSupervisor(SpeechConfig{Port: freePort(t)}, home, "en", "tok", true, true, true)
+	s.speakerOptional = true
+	t.Cleanup(s.stop)
+	if _, err := s.resolveCommand(context.Background()); err != nil {
+		t.Fatalf("resolveCommand: %v", err)
+	}
+	if !sherpa || !s.needSpeaker {
+		t.Errorf("installed what tells voices apart = %v, still wanted = %v", sherpa, s.needSpeaker)
+	}
+}
+
 // A failed install must be attempted once, not on every restart: a machine
 // that cannot install must not re-run a half-hour download in a loop.
 func TestSpeechSupervisorInstallsAtMostOnce(t *testing.T) {
