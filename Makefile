@@ -25,7 +25,7 @@ export CGO_ENABLED=0
 
 COVER_MIN := 90
 
-.PHONY: build build-all build-tiny install test test-race cover vet fmt lint check hooks diagrams og site clean version version-next win-setup test-windows test-windows-race sign-release
+.PHONY: build build-all build-tiny install test test-race e2e cover vet fmt lint check hooks diagrams og site clean version version-next win-setup test-windows test-windows-race sign-release
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/factor
@@ -59,6 +59,12 @@ test:
 # The race detector needs cgo; release builds stay CGO-free.
 test-race:
 	CGO_ENABLED=1 go test -race ./...
+
+# Phone calls and conversations in a room, held with the real gateway binary
+# and the real Patter; see test/e2e/main_test.go. Linux only, and outside
+# `make check` because the first run installs Patter where Factor has not.
+e2e:
+	go test -tags e2e -count=1 ./test/e2e
 
 # Statement coverage across every package that has tests, gated at COVER_MIN.
 # Test-less packages are listed out explicitly: they contribute nothing to the

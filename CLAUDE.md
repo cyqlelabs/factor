@@ -13,6 +13,7 @@ make check                                  # gate: vet + race tests + coverage 
 go test ./internal/evals                    # the behavioural evals (scripted, no API key)
 go test ./internal/agent -run TestName      # single test
 make test-race                              # race detector (needs CGO_ENABLED=1; everything else is CGO-free)
+make e2e                                    # spoken conversations with the real gateway and the real Patter (test/e2e) — its own CI job, not in `make check`
 make cover                                  # statement coverage, fails under 90%
 make test-windows                           # the Go suite on real Windows in a VirtualBox guest — restores the guest's snapshot first, so ask before running it
 make test-windows-race                      # the same, under the race detector
@@ -28,6 +29,8 @@ make site                                   # build the homepage into _site/ as 
 ```
 
 The coverage gate is real: new code needs tests or `make check` fails. Live tests (real headless Chrome, real desktop round-trip) auto-skip in `-short` mode or when the machine can't host them; the rest of the suite runs against fakes — scripted providers, a fake smrti sidecar and a fake voice shell (both spawned by re-execing the test binary), a fake Telegram API, a fake carrier, a scripted microphone and speaker, a fake MCP server over real stdio JSON-RPC, and a scripted desktop backend.
+
+Spoken conversations are covered end to end in `test/e2e` (build tag `e2e`, Linux): the `factor gateway` binary, its voice shell on the real Patter, and a world played by the test — a fake Telnyx that places, answers and hangs up calls and carries their audio, a microphone and speakers behind `parec`/`paplay`, speech engines that hear what the test says was said, Telegram, and a scripted model. The harness writes down nothing that crosses between Factor's own parts, because the tests of those parts do, on both sides, and so agreed on a bridge that refused every sentence of somebody Factor had called. A change to the phone or voice channel, or to who may do what in a turn, belongs here as a scenario. What it does not run: a real carrier, Twilio, real speech engines, memory, speaker identification, or a real model (`internal/evals/live_test.go` does that last one).
 
 Grid vision is covered end to end at two levels, both of which locate the target and read the grid **out of the rendered pixels** rather than from the grid code, so an overlay or translation that is wrong cannot agree with the test:
 

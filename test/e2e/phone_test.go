@@ -1,0 +1,269 @@
+//go:build e2e && linux
+
+package e2e
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	greeting  = "soy tu asistente" // to whoever calls in
+	opening   = "Hola, te llamo de parte de Ana."
+	voicemail = "Te vuelvo a llamar más tarde"
+)
+
+// theApology is what a caller hears when something fails, as it is spoken.
+var theApology = []string{"algo falló de mi lado", "¿Me lo repetís?"}
+
+// askedToCall is a model that calls Marta when told to, says how the call
+// went, and otherwise thinks what the test says.
+func askedToCall(think func(asked) answer) func(asked) answer {
+	return func(a asked) answer {
+		switch {
+		case a.says("Outbound call to"):
+			return say("Hablé con Marta.")
+		case a.says("llamá a Marta"):
+			return use("phone_call", map[string]any{"to": martaNumber,
+				"goal": "avisarle que la cena es a las nueve", "first_message": opening})
+		case a.result && strings.HasPrefix(a.told, "Dialling"):
+			return say("La estoy llamando.")
+		}
+		return think(a)
+	}
+}
+
+// The user has Factor call somebody who is on the list of people it may call
+// and not on the list of people who may call it. Every sentence of hers was
+// refused as an unknown caller's, and answered with the same apology.
+func TestSomebodyFactorCallsIsAnswered(t *testing.T) {
+	w := start(t, setting{noVoice: true}, askedToCall(func(a asked) answer {
+		switch {
+		case a.says("quién habla"):
+			return say("Soy el asistente de Ana, te llamo por la cena.")
+		case a.says("a qué hora"):
+			return say("La cena es a las nueve.")
+		case a.says("llego a las diez"):
+			return say("Se lo digo. ¿Algo más?")
+		case a.says("nada más, chau"):
+			return use("phone_hang_up", map[string]any{"goodbye": "Gracias, hasta luego."})
+		}
+		return say("No sé de qué me hablan.")
+	}))
+	w.telegram.write("llamá a Marta y decile que la cena es a las nueve")
+	w.telegram.next(t, "Ana", "La estoy llamando")
+
+	marta := w.phones.rings(martaNumber)
+	marta.hears(opening)
+	for _, turn := range [][2]string{
+		{"¿Quién habla?, ¿quién habla?", "Soy el asistente de Ana"},
+		{"¿Y a qué hora es?", "La cena es a las nueve"},
+		{"Decile que llego a las diez", "Se lo digo"},
+	} {
+		marta.isQuiet()
+		marta.says(turn[0])
+		marta.hears(turn[1])
+	}
+	heard := w.model.once(t, "a qué hora")
+	marta.isQuiet()
+	marta.says("No, nada más, chau")
+	marta.hears("hasta luego")
+	marta.isHungUp()
+	marta.speech.nothingMore(t, "Marta")
+
+	// She is not the user: none of the user's things, nor what works them.
+	if strings.Contains(heard.context+heard.told, aboutTheUser) {
+		t.Error("the model was told about the user while talking to somebody else")
+	}
+	if !strings.Contains(heard.context, `"es"`) {
+		t.Error("the model was not told which language the call's voice speaks")
+	}
+	if !slices.Equal(heard.tools, []string{"phone_hang_up"}) {
+		t.Errorf("somebody Factor called could have it use %q", heard.tools)
+	}
+
+	w.telegram.next(t, "Ana", "Hablé con Marta")
+	if outcome := w.model.once(t, "Outbound call to"); !strings.Contains(outcome.told, "llego a las diez") {
+		t.Errorf("what Marta said never reached Ana: %q", outcome.told)
+	}
+}
+
+// One thing going wrong costs one apology, and the call goes on.
+func TestACallOutlivesAFailure(t *testing.T) {
+	failed := false
+	w := start(t, setting{noVoice: true}, func(a asked) answer {
+		if a.says("primera") && !failed {
+			failed = true
+			return broken
+		}
+		return say("Ahora sí te escucho bien.")
+	})
+	owner := w.phones.call(ownerNumber)
+	owner.hears(greeting)
+
+	owner.isQuiet()
+	owner.says("Esta es la primera pregunta")
+	owner.hears(theApology...)
+	owner.isQuiet()
+	owner.says("Esta es la segunda")
+	owner.hears("Ahora sí")
+
+	owner.isQuiet()
+	owner.speech.deaf.Store(2) // the early read and the one after it
+	owner.says("Esta no se transcribe")
+	owner.hears(strings.Join(theApology, ". ")) // no turn to stream it: one piece
+	owner.isQuiet()
+	owner.says("Esta es la cuarta")
+	owner.hears("Ahora sí")
+	owner.isQuiet()
+	owner.speech.nothingMore(t, "the caller")
+	owner.isStillUp()
+}
+
+// Being somebody Factor may call is not being somebody who may call it.
+func TestWhoMayNotCallIsHungUpOn(t *testing.T) {
+	w := start(t, setting{noVoice: true}, func(asked) answer { return say("Hola.") })
+	marta := w.phones.call(martaNumber)
+	marta.isHungUp()
+	if spoken := marta.speech.all(); len(spoken) != 0 {
+		t.Errorf("a caller who may not call was told %q", spoken)
+	}
+	if len(w.model.when("")) != 0 {
+		t.Error("the model was asked about a caller who may not call")
+	}
+}
+
+// The user calling is the user: their Factor knows them and can do things.
+func TestTheOwnerCallsIn(t *testing.T) {
+	w := start(t, setting{noVoice: true}, func(a asked) answer {
+		if a.says("qué hora") {
+			return say("Son las tres.")
+		}
+		return use("phone_hang_up", map[string]any{"goodbye": "Hasta mañana."})
+	})
+	owner := w.phones.call(ownerNumber)
+	owner.hears(greeting)
+	owner.isQuiet()
+	owner.says("¿Me decís qué hora es?")
+	owner.hears("Son las tres")
+	owner.isQuiet()
+	owner.says("Bueno, chau")
+	owner.hears("Hasta mañana")
+	owner.isHungUp()
+
+	heard := w.model.once(t, "qué hora")
+	if !strings.Contains(heard.context, aboutTheUser) {
+		t.Error("the model was not told whose call it was on")
+	}
+	if !heard.mayUse("exec") || !heard.mayUse("phone_call") {
+		t.Errorf("the owner's call could use only %q", heard.tools)
+	}
+}
+
+// Talking over an answer stops it at once and is answered instead.
+func TestACallerTalksOverAnAnswer(t *testing.T) {
+	long := strings.Repeat("Esto sigue y sigue un buen rato más. ", 8)
+	w := start(t, setting{noVoice: true}, func(a asked) answer {
+		if a.says("contame todo") {
+			return say(long)
+		}
+		return say("Te decía que son las tres.")
+	})
+	owner := w.phones.call(ownerNumber)
+	owner.hears(greeting)
+	owner.isQuiet()
+	owner.says("Dale, contame todo")
+	owner.hears("Esto sigue y sigue")
+	time.Sleep(time.Second) // some way into it
+	before := owner.cleared.Load()
+	owner.says("Pará, decime la hora")
+	eventually(t, "Factor going quiet", func() bool { return owner.cleared.Load() > before })
+	eventually(t, "the answer to what was said over it", func() bool {
+		return owner.speech.count("Te decía que son las tres") == 1
+	})
+	owner.isStillUp()
+}
+
+// A machine that beeps is left a message, and is nobody to talk to.
+func TestAnAnsweringMachineIsLeftAMessage(t *testing.T) {
+	w := start(t, setting{noVoice: true}, askedToCall(func(asked) answer { return say("¿Hola?") }))
+	w.telegram.write("llamá a Marta")
+	w.telegram.next(t, "Ana", "La estoy llamando")
+	machine := w.phones.rings(martaNumber)
+	machine.hears(opening)
+	machine.event("call.machine.greeting.ended", map[string]any{"result": "beep_detected"})
+	machine.hears(voicemail)
+	machine.isHungUp()
+	machine.speech.nothingMore(t, "the machine")
+
+	w.telegram.next(t, "Ana", "Hablé con Marta")
+	if outcome := w.model.once(t, "Outbound call to"); !strings.Contains(outcome.told, "reached voicemail") {
+		t.Errorf("Ana's Factor was told %q", outcome.told)
+	}
+}
+
+// A scheduled task is no chat to answer in, so what became of the call it
+// placed goes where the task reports: the chat it was set up in, wherever the
+// user has been since and though a task that runs once is gone by then.
+func TestACallAScheduledTaskPlacesIsReported(t *testing.T) {
+	w := start(t, setting{}, askedToCall(func(a asked) answer {
+		switch {
+		case a.says("en un rato"):
+			return use("cron", map[string]any{"action": "add", "message": "Ahora sí, llamá a Marta",
+				"at": time.Now().Add(3 * time.Second).Format(time.RFC3339)})
+		case a.result:
+			return say("Dale, en un rato.")
+		case a.says("buen día"):
+			return say("Buen día, Ana.")
+		}
+		return say("Se lo digo.")
+	}))
+	w.telegram.write("en un rato acordate de avisarle a Marta")
+	w.telegram.next(t, "Ana", "en un rato")
+	w.telegram.next(t, "Ana", "La estoy llamando")
+	marta := w.phones.rings(martaNumber)
+	marta.hears(opening)
+	w.room.says("Factor, buen día")
+	w.room.hears("Buen día, Ana")
+	marta.isQuiet()
+	marta.says("Decile que llego a las diez")
+	marta.hears("Se lo digo")
+	marta.isQuiet()
+	marta.end() // she hangs up
+	w.telegram.next(t, "Ana", "Hablé con Marta")
+	w.telegram.nothingMore(t, "Ana")
+	w.room.nothingMore(t, "the room")
+}
+
+// Adding somebody to the list from the chat. A setting written where there is
+// none is refused rather than reported as saved, the right one waits for the
+// user's yes, and from the next message on they can be called.
+func TestSomebodyIsPutOnTheList(t *testing.T) {
+	put := func(key string) answer {
+		return use("config_set", map[string]any{"key": key, "value": []any{martaNumber}})
+	}
+	w := start(t, setting{noVoice: true, phone: map[string]any{"allow_call_to": []string{}}},
+		func(a asked) answer {
+			switch {
+			case a.says("agregá a Marta"):
+				return put("phone.allow_call_to")
+			case a.result && strings.Contains(a.told, `unknown field "phone"`), a.says("sí, dale"):
+				return put("channels.phone.allow_call_to")
+			case a.result && strings.Contains(a.told, "has to agree"):
+				return say("¿Querés que pueda llamar a Marta?")
+			case a.result && strings.Contains(a.told, "Set channels.phone.allow_call_to"):
+				return say("Listo, pedímelo.")
+			}
+			return askedToCall(func(asked) answer { return say("¿Hola?") })(a)
+		})
+	w.telegram.write("agregá a Marta a la gente que podés llamar")
+	w.telegram.next(t, "Ana", "¿Querés que pueda llamar a Marta?")
+	w.telegram.write("sí, dale")
+	w.telegram.next(t, "Ana", "Listo, pedímelo")
+	w.telegram.next(t, "Ana", "Config change applied")
+	w.canCall()
+	w.telegram.write("llamá a Marta")
+	w.phones.rings(martaNumber).hears(opening)
+}

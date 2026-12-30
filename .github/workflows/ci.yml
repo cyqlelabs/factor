@@ -140,6 +140,23 @@ jobs:
             exit 1
           fi
 
+  # Whole conversations, on the phone and in a room, with the gateway binary
+  # and the Patter it runs on. The suite installs Patter itself, and fails
+  # rather than skips where it cannot.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: ci-e2e-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: spoken conversations
+        run: make e2e
+
   lint:
     runs-on: ubuntu-latest
     concurrency:
@@ -231,7 +248,7 @@ jobs:
   # behind with no release attached to it.
   tag:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [test, lint, govulncheck, installer]
+    needs: [test, e2e, lint, govulncheck, installer]
     runs-on: ubuntu-latest
     permissions:
       contents: write
