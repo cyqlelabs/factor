@@ -157,7 +157,7 @@ func (c *callVoices) hear(line *lineVoices, voice sentenceVoice) {
 	line.mu.Lock()
 	defer line.mu.Unlock()
 	alone := c.store.OnCall(voice.Embedding)
-	line.current = line.whose(voice, alone)
+	line.current = line.whose(c.store, voice, alone)
 	p := line.current
 	if len(p.heard) == maxHeard {
 		p.heard = p.heard[1:]
@@ -176,7 +176,7 @@ func (c *callVoices) hear(line *lineVoices, voice sentenceVoice) {
 }
 
 // whose finds the person on this call a sentence belongs to, or adds one.
-func (l *lineVoices) whose(voice sentenceVoice, alone speakers.Caller) *person {
+func (l *lineVoices) whose(store *speakers.Store, voice sentenceVoice, alone speakers.Caller) *person {
 	var nearest *person
 	closest := speakers.SameCaller
 	for _, p := range l.people {
@@ -186,7 +186,7 @@ func (l *lineVoices) whose(voice sentenceVoice, alone speakers.Caller) *person {
 			}
 			continue
 		}
-		if like := speakers.Alike(voice.Embedding, p.mean()); like >= closest {
+		if like := store.Alike(voice.Embedding, p.mean()); like >= closest {
 			nearest, closest = p, like
 		}
 	}

@@ -104,7 +104,11 @@ type Store struct {
 	// with them.
 	model    string
 	profiles []*Profile
-	renamed  []func(from, to string)
+	// others are the profiles made with every other model.
+	others map[string][]*Profile
+	// byMicrophone says the microphone chose the model, in this process.
+	byMicrophone bool
+	renamed      []func(from, to string)
 }
 
 // onDisk is the file's shape.
@@ -112,6 +116,8 @@ type onDisk struct {
 	Enrolled int        `json:"enrolled"`
 	Model    string     `json:"model,omitempty"`
 	Profiles []*Profile `json:"profiles"`
+	// Others are the profiles made with other models, by the model's name.
+	Others map[string][]*Profile `json:"other_models,omitempty"`
 }
 
 var (
@@ -147,38 +153,76 @@ func load(home string) *Store {
 	s.enrolled = disk.Enrolled
 	s.model = disk.Model
 	s.profiles = disk.Profiles
+	s.others = disk.Others
 	return s
 }
 
-// UseModel records which embedding model produced these centroids, and drops
-// them when it changes.
+// UseModel records which embedding model the microphone is read with, and
+// changes to the profiles made with it.
 //
 // Two models' vectors are not comparable. Where the dimensions differ the
 // cosine is a flat zero, and where they happen to agree it is noise — so a
 // profile carried across a model change would never match its owner again,
 // and every person in the house would quietly be enrolled a second time while
-// their old profile sat there answering nothing. Losing the enrollments is
-// the honest outcome of changing the model; saying so plainly is what turns
-// it from a mystery into one line and a re-introduction.
+// their old profile sat there answering nothing. So everybody is introduced
+// again to a new model, and what the last one knew is kept for the day it
+// comes back.
 func (s *Store) UseModel(name string) {
 	if name == "" {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.byMicrophone = true
+	s.use(name)
+}
+
+func (s *Store) use(name string) {
 	if s.model == name {
 		return
 	}
 	was, count := s.model, len(s.profiles)
-	s.model, s.profiles = name, nil
+	if count > 0 {
+		if s.others == nil {
+			s.others = map[string][]*Profile{}
+		}
+		s.others[was] = s.profiles
+	}
+	s.model, s.profiles = name, s.others[name]
+	delete(s.others, name)
 	s.saveLocked()
-	if count == 0 {
-		slog.Info("voice profiles will be built with this embedding model", "model", name)
+	if count == 0 || len(s.profiles) > 0 {
+		slog.Info("voices are told apart with this embedding model", "model", name, "known", len(s.profiles))
 		return
 	}
-	slog.Warn("the speaker embedding model changed, so the voice profiles were cleared — "+
-		"they cannot be compared against vectors from another model; introduce everyone again",
-		"was", was, "now", name, "forgotten", count)
+	slog.Warn("the speaker embedding model changed, and the saved voices cannot be compared with what it hears — "+
+		"introduce everyone again, the owner first",
+		"was", was, "now", name, "set_aside", count)
+}
+
+// StartedOver reports whether another model knew voices this one had to be
+// introduced to from nothing.
+func (s *Store) StartedOver() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.others) > 0
+}
+
+// SetAside names the people another model knew and this one has not been
+// introduced to.
+func (s *Store) SetAside() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var names []string
+	for _, profiles := range s.others {
+		for _, p := range profiles {
+			if Named(p.Name) && s.named(p.Name) == nil && !slices.Contains(names, p.Name) {
+				names = append(names, p.Name)
+			}
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 // Match is how one embedding scored against the store: the closest
@@ -208,7 +252,7 @@ func (s *Store) Match(embedding []float64) Match {
 		if len(p.Embedding) == 0 {
 			continue
 		}
-		sim := cosine(embedding, p.Embedding)
+		sim := Cosine(embedding, p.Embedding)
 		switch {
 		case m.Name == "" || sim > m.Best:
 			if m.Name != "" {
@@ -235,7 +279,7 @@ func (s *Store) Scores(embedding []float64) string {
 	}
 	scored := make([]score, 0, len(s.profiles))
 	for _, p := range s.profiles {
-		scored = append(scored, score{p.Name, cosine(embedding, p.Embedding)})
+		scored = append(scored, score{p.Name, Cosine(embedding, p.Embedding)})
 	}
 	s.mu.Unlock()
 	if len(scored) == 0 {
@@ -333,7 +377,7 @@ func (s *Store) rename(from, to string) error {
 		if len(p.Embedding) == 0 {
 			mic, called = other, p
 		}
-		if !mic.soundsLike(called.Called) {
+		if !mic.soundsLike(called.Called, averages[s.model]) {
 			return notThem(other.Name)
 		}
 		p.absorb(other)
@@ -464,7 +508,7 @@ func (s *Store) find(name string) *Profile {
 // history, not the conversation.
 func (s *Store) saveLocked() {
 	raw, err := json.MarshalIndent(
-		onDisk{Enrolled: s.enrolled, Model: s.model, Profiles: s.profiles}, "", "  ")
+		onDisk{Enrolled: s.enrolled, Model: s.model, Profiles: s.profiles, Others: s.others}, "", "  ")
 	if err != nil {
 		return
 	}
@@ -475,9 +519,9 @@ func (s *Store) saveLocked() {
 	_ = os.Rename(tmp, s.path)
 }
 
-// cosine is the similarity of two vectors; the store keeps its centroids at
+// Cosine is the similarity of two vectors; the store keeps its centroids at
 // unit length, so against them it is a plain dot product with a guard.
-func cosine(a, b []float64) float64 {
+func Cosine(a, b []float64) float64 {
 	if len(a) == 0 || len(b) == 0 || len(a) != len(b) {
 		return 0
 	}

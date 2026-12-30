@@ -27,7 +27,7 @@ embedding of this clip": a clip is whatever the caller's voice-activity
 detector kept open, and a patient detector holds one segment across a whole
 exchange between two people, so one vector over it belongs to neither of them.
 Diarization splits the clip first. The route is served only when need_speaker
-is set, off two sherpa-onnx models.
+is set, off the two models voiceprint.py runs.
 
 Speech-to-text is one of four engines, chosen by prepare() for the machine and
 the language: faster-whisper on a GPU, Parakeet TDT (a transducer — it encodes
@@ -287,51 +287,66 @@ TINYASR_OVER_PARAKEET = {
     "sv",
 }
 
-# The models behind /v1/audio/voices, both served by sherpa-onnx.
+# The models behind /v1/audio/voices. voiceprint.py runs them, and only models
+# it knows the front end of belong here.
 #
-# The embedding model turns a stretch of one person's speech into a vector
-# Factor matches voice profiles against. The catalogue is the sherpa-onnx
-# project's, keyed by its own file name so the config value names exactly what
-# gets downloaded; the digests are pinned because "the download finished" and
-# "the model is the one this code was written for" are different claims.
+# The first turns a stretch of one person's speech into a vector Factor matches
+# voice profiles against. Factor names it: the best one the machine keeps up
+# with (pickSpeakerModel in speech.go), or the one in the config. The digests
+# are pinned because "the download finished" and "the model is the one this
+# code was written for" are different claims.
 #
-# The files come from the project's Hugging Face mirror at a fixed commit, not
-# from its GitHub release: on 2026-11-19 the release's copies of the two
-# 3dspeaker models were replaced in place, under the same names, and every new
-# install died on the digest. The commit below still holds the files these
-# digests were taken from.
-# Only models that have been checked against known same-speaker and
-# different-speaker recordings belong here. The two WeSpeaker exports this
-# server used to ship — plain CAM++ and its large-margin variant — do not:
-# through sherpa-onnx's extractor they score the vendor's own verification
-# pairs no better than chance, putting two different people above 0.7 while
-# leaving two recordings of one person at 0.2, and they were measured no
-# better on this machine's own microphone. Whatever the export disagrees with
-# the runtime about, the result is a feature that cannot work, so they are
-# gone rather than merely not the default. Anything added here must clear the
-# same bar: same-speaker scores strictly above different-speaker ones, tested,
-# not assumed from a model card.
-SPEAKER_MODELS = {
-    # 192 dimensions, ~28 MB. Trained bilingually on a large multi-domain set;
-    # the widest margin measured on both the vendor's Mandarin pairs (+0.34)
-    # and on real Argentinean Spanish off a USB microphone (+0.41).
-    "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced":
-        "aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2",
-    # 192 dimensions, ~26 MB. Local-and-global feature fusion, steadier on
-    # very short utterances; margin +0.32 on the same recordings.
-    "3dspeaker_speech_eres2net_sv_en_voxceleb_16k":
-        "c59158379255ad66e161679cca6af8d52d51e389e3224ab7d7a7baae295c2db5",
-    # 192 dimensions, ~40 MB. English-trained and still separates every pair,
-    # which is the reassurance that these models generalise past their
-    # training language; the narrowest margin of the three, +0.19.
-    "nemo_en_titanet_small":
-        "ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e",
-}
-DEFAULT_SPEAKER_MODEL = "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced"
-SPEAKER_SOURCE = (
+# Measured on 100 people a few steps from a microphone (AMI) and 40 Argentinian
+# Spanish speakers over a phone line (SLR61), four people of one sex saved, and
+# the bar where one stranger in fifty is given a name. Named right, and the time
+# one core takes over three seconds of speech:
+#
+#                 1 s   2 s   3 s   phone
+#   redimnet2-b6  75%   93%   95%   98%    786 ms
+#   redimnet2-b3  69%   91%   93%   95%    193 ms
+#   redimnet2-b2  60%   83%   89%   91%     92 ms
+#   CAM++         59%   80%   85%   82%     49 ms
+#
+# ReDimNet2 (Palabra, MIT) is published by its authors only as release files,
+# which can be replaced under the same name. The 3D-Speaker and NeMo models were,
+# on 2026-11-19, and every new install died on the digest, so those come from
+# their exporter's Hugging Face mirror at a commit.
+REDIMNET2_SOURCE = "https://github.com/PalabraAI/redimnet2/releases/download/v1.0.0/"
+SHERPA_SOURCE = (
     "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/"
     "8be2a75c9ed7a590538b268e46fbb65e1aa9d208/"
 )
+SPEAKER_MODELS = {
+    "redimnet2-b6": (REDIMNET2_SOURCE + "b6-vb2%2Bvox2_v0-lm.pt",
+                     "e0a7d340a92f798720d1208949aa6a6bd0cddcb0ba7d4cec33596a17a484e6a2"),
+    "redimnet2-b3": (REDIMNET2_SOURCE + "b3-vb2%2Bvox2%2Bcnc2_v0-lm.pt",
+                     "b64989536ef8822447d72517ad9019b870a951e85a3f176f0ed42d2a4c3d811d"),
+    "redimnet2-b2": (REDIMNET2_SOURCE + "b2-vox2-lm.pt",
+                     "0545a29679a87fe1c662d2bbd05e3b3fe0d1b392832729abaa135e4079a2f77a"),
+    "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced": (
+        SHERPA_SOURCE + "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+        "aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2"),
+    "3dspeaker_speech_eres2net_sv_en_voxceleb_16k": (
+        SHERPA_SOURCE + "3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx",
+        "c59158379255ad66e161679cca6af8d52d51e389e3224ab7d7a7baae295c2db5"),
+    "nemo_en_titanet_small": (
+        SHERPA_SOURCE + "nemo_en_titanet_small.onnx",
+        "ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e"),
+}
+
+# The second says who is talking when, up to eight people at once: NVIDIA's
+# Nemotron-3-Diarization, in 8 bits, at a fixed commit. It is what answers "how
+# many people are in this recording, and when was each of them talking", which
+# the first cannot, because one vector over two voices is neither of them. Over
+# 740 clips of one to three people it heard company in seven of ten recordings
+# that held some, against six for pyannote's segmentation and a clustering,
+# which it replaced; imagined company in one of a hundred that did not, against
+# three; and what it gave to one person was theirs 95% of the time against 81%.
+SEPARATOR_URL = (
+    "https://huggingface.co/Younicorn/Nemotron-3-Diarization-ONNX/resolve/"
+    "710169136c5fcaf6d9c948aa637c5f2ea83b48d8/onnx/model_q8.onnx"
+)
+SEPARATOR_SHA256 = "2ab8d7097c3808484dd798ee73f95a70dac88b25cee790ac46fd4615fcb6c2a3"
 
 # Which engines this process serves. A tier that keeps one half in the cloud
 # must not pay for the other half's weights or memory: the flags follow the
@@ -339,41 +354,21 @@ SPEAKER_SOURCE = (
 NEED_STT = bool(CFG.get("need_stt"))
 NEED_TTS = bool(CFG.get("need_tts")) and bool(PIPER_VOICE)
 NEED_SPEAKER = bool(CFG.get("need_speaker"))
-SPEAKER_MODEL = CFG.get("speaker_model") or DEFAULT_SPEAKER_MODEL
+SPEAKER_MODEL = CFG.get("speaker_model") or "redimnet2-b2"
 if NEED_SPEAKER and SPEAKER_MODEL not in SPEAKER_MODELS:
     die(f"unknown speaker_model {SPEAKER_MODEL!r} (want one of {', '.join(SPEAKER_MODELS)})")
-SPEAKER_MODEL_FILE = f"{SPEAKER_MODEL}.onnx"
-SPEAKER_MODEL_URL = SPEAKER_SOURCE + urllib.parse.quote(SPEAKER_MODEL_FILE)
-SPEAKER_MODEL_SHA256 = SPEAKER_MODELS.get(SPEAKER_MODEL, "")
-
-# The segmentation half: pyannote's segmentation-3.0, exported to ONNX by the
-# sherpa-onnx project. It is what answers "how many people are in this
-# recording, and when was each of them talking" — the question an embedding
-# alone cannot answer, because one vector over two voices is neither of them.
-# Without it two people holding a conversation collapse into whichever profile
-# their mixture lands nearest.
-SEGMENT_MODEL_DIR = "sherpa-onnx-pyannote-segmentation-3-0"
-SEGMENT_MODEL_URL = (
-    "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
-    f"speaker-segmentation-models/{SEGMENT_MODEL_DIR}.tar.bz2"
-)
-SEGMENT_MODEL_SHA256 = "24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488"
-
-# Diarization knobs. min_duration_on drops a blip too short to be anybody;
-# min_duration_off keeps one person's two sentences from becoming two turns
-# across a breath. The clustering threshold decides how far apart two
-# stretches of speech have to sit to be different people — with num_clusters
-# at -1 the count is discovered rather than assumed, which is the only honest
-# setting for a room whose occupancy nobody declared.
-DIARIZE_MIN_ON = 0.3
-DIARIZE_MIN_OFF = 0.5
-DIARIZE_THRESHOLD = 0.5
+SPEAKER_DIR = DATA_DIR / "speaker"
+SPEAKER_FILE = SPEAKER_DIR / (SPEAKER_MODEL + (".pt" if SPEAKER_MODEL.startswith("redimnet2-") else ".onnx"))
+SEPARATOR_FILE = SPEAKER_DIR / "nemotron-3-diarization.onnx"
+# Four threads halve the largest model's time and gain the others little. More
+# would come out of the transcription running beside it.
+SPEAKER_THREADS = min(4, os.cpu_count() or 1)
 
 # How much speech of their own a track needs before it counts as a person.
-# The segmentation model reports concurrent tracks, and on a short recording
-# it routinely opens a second one wholly inside the first: a hypothesis about
-# overlap rather than somebody else in the room. Such a track never speaks
-# alone, and taking it at face value is worse than ignoring it — subtracting
+# The model reports concurrent tracks, and on a short recording it can open a
+# second one wholly inside the first: a hypothesis about overlap rather than
+# somebody else in the room. Such a track never speaks alone, and taking it at
+# face value is worse than ignoring it — subtracting
 # its range from the speaker it sits inside punches a hole through the middle
 # of the one voice that is really there, and the two disconnected fragments
 # left behind embed as nobody.
@@ -384,7 +379,7 @@ DIARIZE_MIN_EXCLUSIVE = 0.3
 _stt = None
 _tts = None
 _speaker = None
-_diarizer = None
+_separator = None
 _stt_lock = threading.Lock()
 _tts_lock = threading.Lock()
 
@@ -410,7 +405,7 @@ def load_models() -> None:
     Factor waits on /health before it starts the voice shell, so paying the
     load here is what keeps the first call of the day from opening with a
     twenty-second silence while a model is read off disk."""
-    global _stt, _tts, _speaker, _diarizer
+    global _stt, _tts, _speaker, _separator
 
     if NEED_STT:
         _stt = load_stt()
@@ -432,23 +427,20 @@ def load_models() -> None:
         _tts = PiperVoice.load(str(onnx))
 
     if NEED_SPEAKER:
-        _speaker, _diarizer = _telling_apart.submit(load_speaker).result()
+        _speaker, _separator = _telling_apart.submit(load_speaker).result()
 
     log("ready", stt=stt_name() if NEED_STT else "disabled", tts=PIPER_VOICE if NEED_TTS else "disabled",
-        speaker=SPEAKER_MODEL_FILE if NEED_SPEAKER else "disabled",
-        diarization="on" if _diarizer is not None else "off", rate=OUTPUT_RATE)
+        speaker=SPEAKER_MODEL if NEED_SPEAKER else "disabled",
+        diarization="on" if _separator is not None else "off", rate=OUTPUT_RATE)
 
 
 def load_speaker():
-    import sherpa_onnx
+    from voiceprint import Voiceprint
 
-    model = DATA_DIR / "speaker" / SPEAKER_MODEL_FILE
-    if not model.exists():
-        die(f"the speaker model is not downloaded ({model})")
-    log("loading speaker embedding", model=SPEAKER_MODEL_FILE)
-    return sherpa_onnx.SpeakerEmbeddingExtractor(
-        sherpa_onnx.SpeakerEmbeddingExtractorConfig(
-            model=str(model), num_threads=1, provider="cpu")), load_diarizer(model)
+    if not SPEAKER_FILE.exists():
+        die(f"the speaker model is not downloaded ({SPEAKER_FILE})")
+    log("loading speaker embedding", model=SPEAKER_MODEL)
+    return Voiceprint(SPEAKER_MODEL, SPEAKER_DIR, SPEAKER_THREADS), load_separator()
 
 
 def load_stt():
@@ -476,37 +468,20 @@ def load_stt():
     )
 
 
-def load_diarizer(embedding_model: Path):
-    """The diarizer, or None where its model is missing or refuses to load.
+def load_separator():
+    """What tells the voices in a recording apart, or None where its model is
+    missing or refuses to load.
 
     Absence is survivable and must not take the server down: without it a
     recording is read as one voice, which is what this server did before
     diarization existed. It is worth a loud line, though — the failure it
     leaves behind is two people answering as one, which reads as a speaker
     identification bug rather than a missing model."""
-    import sherpa_onnx
+    from voiceprint import Separator
 
-    segmentation = DATA_DIR / "speaker" / SEGMENT_MODEL_DIR / "model.onnx"
-    if not segmentation.exists():
-        log("no segmentation model; every recording will be read as one voice",
-            expected=str(segmentation))
-        return None
     try:
-        config = sherpa_onnx.OfflineSpeakerDiarizationConfig(
-            segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
-                pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(
-                    model=str(segmentation)),
-                num_threads=2, provider="cpu"),
-            embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(
-                model=str(embedding_model), num_threads=2, provider="cpu"),
-            clustering=sherpa_onnx.FastClusteringConfig(
-                num_clusters=-1, threshold=DIARIZE_THRESHOLD),
-            min_duration_on=DIARIZE_MIN_ON, min_duration_off=DIARIZE_MIN_OFF)
-        if not config.validate():
-            log("the diarization config was rejected; reading every recording as one voice")
-            return None
-        log("loading speaker diarization", model=SEGMENT_MODEL_DIR)
-        return sherpa_onnx.OfflineSpeakerDiarization(config)
+        log("loading speaker diarization", model=SEPARATOR_FILE.name)
+        return Separator(SEPARATOR_FILE, SPEAKER_THREADS)
     except Exception as err:  # noqa: BLE001 - any failure here is survivable
         log("speaker diarization failed to load; reading every recording as one voice",
             error=str(err))
@@ -815,9 +790,9 @@ def voices(
 
     raw = file.file.read()
     if not raw or wav_duration(raw) < MIN_TRANSCRIBE_SECONDS:
-        return {"voices": [], "model": SPEAKER_MODEL, "dim": _speaker.dim}
+        return {"voices": [], "model": _speaker.name, "dim": _speaker.dim}
     found = _telling_apart.submit(read_voices, wav_to_float32(raw), line).result()
-    return {"voices": found, "model": SPEAKER_MODEL, "dim": _speaker.dim}
+    return {"voices": found, "model": _speaker.name, "dim": _speaker.dim}
 
 
 def read_voices(waveform, line: str) -> list[dict]:
@@ -835,10 +810,10 @@ def read_voices(waveform, line: str) -> list[dict]:
             # number a caller's "enough voice to name somebody" bar belongs
             # against.
             "seconds": round(len(speech) / 16000, 3),
-            "embedding": embed_speech(phoned if line == "phone" else speech),
+            "embedding": _speaker(phoned if line == "phone" else speech),
         }
         if line != "phone":
-            voice["phoned_embedding"] = embed_speech(phoned)
+            voice["phoned_embedding"] = _speaker(phoned)
         found.append(voice)
     return found
 
@@ -854,43 +829,29 @@ def phone_band(speech):
     return np.fft.irfft(spectrum * np.clip((4000 - hertz) / 300, 0, 1), len(speech)).astype(np.float32)
 
 
-def embed_speech(speech) -> list[float]:
-    """One stretch of a single person's speech as a vector."""
-    stream = _speaker.create_stream()
-    stream.accept_waveform(sample_rate=16000, waveform=speech)
-    stream.input_finished()
-    return [float(x) for x in _speaker.compute(stream)]
-
-
 def diarize(waveform):
     """Split a recording into one span of speech per person.
 
     Returns (start, end, samples) per speaker, ordered by who spoke first,
     where samples is that person's speech with the gaps and every overlap with
-    somebody else removed. Without a diarizer the whole recording is one span,
+    somebody else removed. Without a separator the whole recording is one span,
     which is what this server answered before it had one.
 
     A track only counts as a person if it says something nobody else was
-    saying at the time. That test is what keeps the segmentation model's
-    concurrent-track hypotheses from being read as extra people, and — more
+    saying at the time. That test is what keeps the model's concurrent-track
+    hypotheses from being read as extra people, and — more
     important — what keeps them from damaging the speaker who is really
     there."""
     import numpy as np
 
-    if _diarizer is None:
+    if _separator is None:
         return [(0.0, len(waveform) / 16000, waveform)]
-    segments = _diarizer.process(waveform).sort_by_start_time()
-    if not segments:
+    spans: dict[int, list[tuple[float, float]]] = {}
+    for start, end, person in _separator(waveform):
+        spans.setdefault(person, []).append((start, end))
+    if not spans:
         return []
-
-    # Speaker labels are sparse — a two-person recording can come back as 0
-    # and 3 — so group by the label rather than by counting.
-    order, spans = [], {}
-    for seg in segments:
-        if seg.speaker not in spans:
-            order.append(seg.speaker)
-            spans[seg.speaker] = []
-        spans[seg.speaker].append((seg.start, seg.end))
+    order = list(spans)
 
     alone = exclusive_speech(order, spans, order)
     real = [who for who in order if span_seconds(alone[who]) >= DIARIZE_MIN_EXCLUSIVE]
@@ -1521,14 +1482,12 @@ def prepare() -> None:
     result["piper_voice"] = voice
 
     if CFG.get("need_speaker"):
-        target = DATA_DIR / "speaker" / SPEAKER_MODEL_FILE
-        if not target.exists():
-            log("downloading the speaker model", model=SPEAKER_MODEL_FILE)
-            fetch_pinned(SPEAKER_MODEL_URL, target, SPEAKER_MODEL_SHA256, "speaker model")
-        segmentation = DATA_DIR / "speaker" / SEGMENT_MODEL_DIR / "model.onnx"
-        if not segmentation.exists():
-            log("downloading the segmentation model", model=SEGMENT_MODEL_DIR)
-            fetch_segmentation(segmentation.parent.parent)
+        url, digest = SPEAKER_MODELS[SPEAKER_MODEL]
+        if not SPEAKER_FILE.exists():
+            log("downloading the speaker model", model=SPEAKER_MODEL)
+            fetch_pinned(url, SPEAKER_FILE, digest, "speaker model")
+        if not SEPARATOR_FILE.exists():
+            fetch_separator()
     result["speaker_model"] = SPEAKER_MODEL if CFG.get("need_speaker") else ""
 
     if CFG.get("need_stt"):
@@ -1587,26 +1546,16 @@ def fetch_gzipped(url: str, target: Path, digest: str) -> None:
     packed.unlink()
 
 
-def fetch_segmentation(into: Path) -> None:
-    """Download and unpack the segmentation model beside the embedding one.
+def fetch_separator() -> None:
+    from voiceprint import run_on_older_runtimes
 
-    It ships as a tarball rather than a bare .onnx, so the digest is checked
-    on the archive and the unpacking is filtered — an archive is a list of
-    paths somebody else wrote, and one of them escaping this directory is not
-    a failure mode worth leaving open for the sake of two lines."""
-    import tarfile
-    import tempfile
-
-    into.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=str(into)) as work:
-        archive = Path(work) / "segmentation.tar.bz2"
-        fetch_pinned(SEGMENT_MODEL_URL, archive, SEGMENT_MODEL_SHA256, "segmentation model")
-        with tarfile.open(archive, "r:bz2") as tar:
-            tar.extractall(work, filter="data")
-        unpacked = Path(work) / SEGMENT_MODEL_DIR
-        if not (unpacked / "model.onnx").exists():
-            die(f"the segmentation archive has no {SEGMENT_MODEL_DIR}/model.onnx in it")
-        shutil.move(str(unpacked), str(into / SEGMENT_MODEL_DIR))
+    log("downloading the diarization model", model=SEPARATOR_FILE.name)
+    fetched = SEPARATOR_FILE.with_suffix(".fetched")
+    fetch_pinned(SEPARATOR_URL, fetched, SEPARATOR_SHA256, "diarization model")
+    run_on_older_runtimes(fetched)
+    fetched.replace(SEPARATOR_FILE)
+    # What it took over from.
+    shutil.rmtree(SPEAKER_DIR / "sherpa-onnx-pyannote-segmentation-3-0", ignore_errors=True)
 
 
 def read_token() -> str:

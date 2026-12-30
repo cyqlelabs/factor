@@ -41,7 +41,7 @@ type scripted struct {
 func newCallVoices(t *testing.T) (c *callVoices, say func(scripted) caller, late chan struct{}) {
 	t.Helper()
 	store, line := speakers.Open(t.TempDir()), &lineVoices{}
-	store.UseModel(defaultSpeakerModel)
+	store.UseModel(speakerModelSmall)
 	late = make(chan struct{})
 	c = &callVoices{store: store, read: func(_ context.Context, pcm []byte) ([]speakers.Reading, string, error) {
 		var s scripted
@@ -54,7 +54,7 @@ func newCallVoices(t *testing.T) (c *callVoices, say func(scripted) caller, late
 		if s.Broken {
 			return nil, "", errors.New("no speaker model")
 		}
-		return s.Voices, defaultSpeakerModel, nil
+		return s.Voices, speakerModelSmall, nil
 	}}
 	return c, func(s scripted) caller {
 		pcm, err := json.Marshal(s)
@@ -247,7 +247,7 @@ func TestBridgeTellsTheAgentWhoIsCalling(t *testing.T) {
 		if r.URL.Path != "/audio/voices" || r.FormValue("line") != LinePhone {
 			t.Errorf("asked %s for a %q", r.URL.Path, r.FormValue("line"))
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"model": defaultSpeakerModel,
+		writeJSON(w, http.StatusOK, map[string]any{"model": speakerModelSmall,
 			"voices": []map[string]any{{"start": 0, "end": 3, "seconds": 3, "embedding": voiceOf(0)}}})
 	}))
 	defer speech.Close()
@@ -267,7 +267,7 @@ func TestBridgeTellsTheAgentWhoIsCalling(t *testing.T) {
 	})
 	tb.bindHearing(Transcriber{Endpoint: AudioEndpoint{Provider: providerLocalOpenAI, BaseURL: speech.URL}, Token: "speech-secret"})
 	store := speakers.Open(t.TempDir())
-	store.UseModel(defaultSpeakerModel)
+	store.UseModel(speakerModelSmall)
 	if err := store.Introduce("Ana", []speakers.Reading{said(voiceOf(0), 5)}); err != nil {
 		t.Fatal(err)
 	}

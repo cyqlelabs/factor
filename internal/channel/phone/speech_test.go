@@ -776,25 +776,164 @@ else:
 	}
 }
 
-// The embedded server's speaker-identification pieces, same reasoning as the
-// engine test above: their silent loss the Go side would never notice.
-func TestEmbeddedSpeechServerKnowsTheSpeakerModel(t *testing.T) {
-	script := string(speechServerScript)
-	for _, want := range []string{
-		"/v1/audio/voices",
-		"import sherpa_onnx",
-		"OfflineSpeakerDiarization",
-		// The Go constants and the script's must name the same files, or
-		// needsPrepare would stat paths prepare never writes.
-		`DEFAULT_SPEAKER_MODEL = "` + defaultSpeakerModel + `"`,
-		`SEGMENT_MODEL_DIR = "` + segmentationModelDir + `"`,
-		"SEGMENT_MODEL_SHA256",
-		// The download is only trusted against its pinned digest.
-		"SPEAKER_MODEL_SHA256",
-	} {
-		if !strings.Contains(script, want) {
-			t.Errorf("speechserver.py lost %q", want)
+// Go names the model that tells voices apart, looks for its files, and leaves
+// the rest to the script: the two have to mean the same model and the same
+// files, or it would be fetched again on every start.
+func TestBothHalvesAgreeOnTheSpeakerModel(t *testing.T) {
+	home := t.TempDir()
+	for _, model := range []string{speakerModelBest, speakerModelGood, speakerModelSmall,
+		"3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced"} {
+		cfg := SpeechConfig{SpeakerModel: model}
+		out := runSpeechSnippetWith(t, map[string]any{"need_speaker": true, "speaker_model": model}, `
+print(mod.SPEAKER_FILE.relative_to(mod.DATA_DIR), mod.SEPARATOR_FILE.relative_to(mod.DATA_DIR))
+`)
+		var want []string
+		for _, path := range []string{speakerModelPath(cfg, home), separatorModelPath(cfg, home)} {
+			rel, err := filepath.Rel(speechDataDir(cfg, home), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want = append(want, rel)
 		}
+		if got := lastLine(out); got != strings.Join(want, " ") {
+			t.Errorf("%s: the script keeps %s, Go looks for %s", model, got, want)
+		}
+		if _, err := voiceprintFiles.ReadFile("redimnet2/" + model + ".onnx.gz"); (err == nil) != strings.HasPrefix(model, "redimnet2-") {
+			t.Errorf("%s: its graph is not where it should be: %v", model, err)
+		}
+	}
+}
+
+// The largest model that answers while somebody waits, and the smallest where
+// even that is a stretch.
+func TestTheSpeakerModelFitsTheMachine(t *testing.T) {
+	for _, tc := range []struct {
+		what  string
+		avx2  bool
+		cpus  int
+		mb    int
+		known bool
+		want  string
+	}{
+		{"a desktop", true, 24, 64000, true, speakerModelBest},
+		{"a machine sold with 8 GB", true, 8, 7700, true, speakerModelBest},
+		{"a Mac, whose memory is not read", true, 8, 0, false, speakerModelBest},
+		{"many cores and little memory", true, 8, 3900, true, speakerModelGood},
+		{"four cores", true, 4, 16000, true, speakerModelGood},
+		{"a dual core", true, 2, 8000, true, speakerModelSmall},
+		{"no AVX2", false, 16, 64000, true, speakerModelSmall},
+	} {
+		if got := pickSpeakerModel(tc.avx2, tc.cpus, tc.mb, tc.known); got != tc.want {
+			t.Errorf("%s gets %s, want %s", tc.what, got, tc.want)
+		}
+	}
+	if got := speakerModel(SpeechConfig{SpeakerModel: "nemo_en_titanet_small"}); got != "nemo_en_titanet_small" {
+		t.Errorf("the config's model gave way to %s", got)
+	}
+	if got := renderSpeechConfig(SpeechConfig{}, t.TempDir(), "es", true, true, true).SpeakerModel; got != speakerModel(SpeechConfig{}) || got == "" {
+		t.Errorf("the server was told to run %q", got)
+	}
+}
+
+// numpySnippet runs a snippet that needs numpy, which the speech engines bring
+// and a bare Python lacks.
+func numpySnippet(t *testing.T, snippet string) string {
+	t.Helper()
+	out := runSpeechSnippet(t, `
+try:
+    import numpy as np
+except ImportError:
+    print("no numpy")
+    raise SystemExit
+import voiceprint
+from pathlib import Path
+`+snippet)
+	if lastLine(out) == "no numpy" {
+		t.Skip("this python has no numpy")
+	}
+	return lastLine(out)
+}
+
+// 3D-Speaker trained on sound up to 8,000 Hz, and a filter bank that stops
+// short of that hears less of a voice than the model expects.
+func TestVoiceprintHearsUpToEightThousandHertz(t *testing.T) {
+	got := numpySnippet(t, `
+filters, _ = voiceprint.kaldi_filters()
+at = np.arange(16000) / 16000
+sound = np.where(at < 0.5, np.sin(2 * np.pi * 440 * at), np.sin(2 * np.pi * 7900 * at)).astype(np.float32)
+heard = voiceprint.kaldi_features(sound)[0]
+print(heard.shape, round(voiceprint.FEATURES["redimnet2-b2"](sound).shape[2]), bool(filters[253:].max() > 0.1), int(heard[-20].argmax()))
+`)
+	if want := "(98, 80) 72 True 79"; got != want {
+		t.Errorf("features = %s, want %s", got, want)
+	}
+}
+
+// Both repairs are made on the bytes of a model: an average that counted
+// samples past the end of a clip, and a signed kernel older runtimes refuse.
+func TestVoiceprintRepairsTheModelsItLoads(t *testing.T) {
+	got := numpySnippet(t, `
+import gzip
+folder = mod.DATA_DIR
+folder.mkdir(parents=True)
+pads = b"\x11count_include_pad\x18"
+(folder / "old.onnx").write_bytes(b"a" + pads + b"\x01b")
+print("pads", voiceprint.loadable("old", folder) == b"a" + pads + b"\x00b")
+graph = Path(voiceprint.loadable("redimnet2-b2", folder))
+packed = Path(voiceprint.__file__).parent / "redimnet2" / "redimnet2-b2.onnx.gz"
+print("graph", graph.parent == folder, graph.read_bytes() == gzip.decompress(packed.read_bytes()), len(list(folder.iterdir())))
+
+zero = b"\x10\x03*\x01\x00B&model.upsampler.conv.weight_zero_point"
+name = b"\x10\x03B%model.upsampler.conv.weight_quantizedJ\x80\x806"
+weights = np.resize(np.arange(-127, 128), 884736).astype(np.int8)
+model = folder / "separator.onnx"
+model.write_bytes(b"head" + name + weights.tobytes() + b"between" + zero + b"tail")
+voiceprint.run_on_older_runtimes(model)
+now = model.read_bytes()
+at = now.index(name[2:]) + len(name) - 2
+unsigned = np.frombuffer(now[at:at + weights.size], np.uint8)
+print(now[4:6] == b"\x10\x02", b"\x10\x02*\x01\x7fB&model" in now, bool((unsigned.astype(int) - 127 == weights).all()), now.endswith(b"tail"))
+`)
+	if want := "True True True True"; got != want {
+		t.Errorf("repairs = %s", got)
+	}
+}
+
+// Who spoke when, off what the model says of every ten milliseconds.
+func TestVoiceprintReadsWhoSpokeWhen(t *testing.T) {
+	got := numpySnippet(t, `
+said = np.full((1, 400, 8), -5.0, np.float32)
+said[0, 10:100, 0] = said[0, 130:200, 0] = 5  # a breath between them
+said[0, 250:390, 1] = 5
+said[0, 50:55, 2] = 5  # a click
+asked = {}
+class Session:
+    def run(self, _, feed):
+        asked.update({k: v.shape for k, v in feed.items()})
+        return [said]
+separator = object.__new__(voiceprint.Separator)
+separator._session = Session()
+print(separator(np.zeros(64000, np.float32)), asked["input_features"], asked["attention_mask"])
+`)
+	if want := "[(0.1, 2.0, 0), (2.5, 3.9, 1)] (1, 401, 128) (1, 51)"; got != want {
+		t.Errorf("who spoke when = %s, want %s", got, want)
+	}
+}
+
+// What the server answers from: one stretch per person who said something
+// nobody else was saying, with the shared part left out of both.
+func TestEmbeddedSpeechServerSplitsARecordingByPerson(t *testing.T) {
+	got := numpySnippet(t, `
+sound = np.arange(80000, dtype=np.float32)
+mod._separator = lambda _: [(0.0, 2.0, 3), (0.5, 0.9, 1), (1.5, 4.0, 0)]
+print([(who[0], who[1], len(who[2])) for who in mod.diarize(sound)], end=" ")
+mod._separator = lambda _: []
+print(mod.diarize(sound), end=" ")
+mod._separator = None
+print([who[:2] for who in mod.diarize(sound)])
+`)
+	if want := "[(0.0, 2.0, 24000), (1.5, 4.0, 32000)] [] [(0.0, 5.0)]"; got != want {
+		t.Errorf("split = %s, want %s", got, want)
 	}
 }
 
@@ -1034,26 +1173,25 @@ print(heard())
 // have to be about the same file for good. A GitHub release is not such an
 // address: its assets can be replaced under the same name, which is what
 // happened to the speaker models and stopped every new install at the
-// checksum. A repository at a commit is.
+// checksum. A repository at a commit is. ReDimNet2 is the exception: its
+// authors publish it nowhere else.
 func TestEmbeddedSpeechServerFetchesWeightsFromAFixedCommit(t *testing.T) {
 	out := runSpeechSnippet(t, `
-print(mod.SPEAKER_MODEL_URL)
+print(*(url for name, (url, _) in mod.SPEAKER_MODELS.items() if not name.startswith("redimnet2-")))
+print(mod.SEPARATOR_URL)
 print(mod.SENSEVOICE_SOURCE)
 print(mod.TINYASR_SOURCE)
 print(mod.SMALL_VOICE_SOURCE)
 `)
 	atCommit := regexp.MustCompile(`^https://huggingface\.co/[^/]+/[^/]+/resolve/[0-9a-f]{40}/`)
 	lines := strings.Fields(out)
-	if len(lines) != 4 {
-		t.Fatalf("printed %q, want four addresses", out)
+	if len(lines) != 7 {
+		t.Fatalf("printed %q, want seven addresses", out)
 	}
 	for _, url := range lines {
 		if !atCommit.MatchString(url) {
 			t.Errorf("%s can change under its digest; name a commit", url)
 		}
-	}
-	if !strings.HasSuffix(lines[0], "/"+defaultSpeakerModel+".onnx") {
-		t.Errorf("the speaker model comes from %s, want %s.onnx", lines[0], defaultSpeakerModel)
 	}
 }
 

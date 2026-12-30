@@ -5,6 +5,9 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/cyqlelabs/factor/internal/channel/phone"
+	"github.com/cyqlelabs/factor/internal/speakers"
 )
 
 // Early transcription: the transcript is read during the pause that ends an
@@ -20,7 +23,7 @@ import (
 // while the rest of the pause runs out. If the user speaks again the read is
 // thrown away — what it heard is no longer the whole of it — and another
 // starts at the next pause. When the utterance closes, its transcript is
-// usually already in hand.
+// usually already in hand, and so is whose voices it holds, which is read next.
 //
 // It costs a transcription the user resumed speaking after. That is free on
 // a speech server running on this machine and billed per request on a cloud
@@ -41,6 +44,11 @@ type earlyRead struct {
 	done   chan struct{}
 	text   string
 	err    error
+	// heard closes once the voices have been read as well.
+	heard     chan struct{}
+	voices    []speakers.Reading
+	model     string
+	voicesErr error
 	// bytes is how much of the segment it read, for the log.
 	bytes int
 }
@@ -64,18 +72,25 @@ func (v *Voice) earlyTranscription() bool {
 	return client != nil && client.cfg.STT.Provider == providerLocalOpenAI
 }
 
-// readEarly starts transcribing pcm, a copy of the segment so far.
-func (v *Voice) readEarly(ctx context.Context, pcm []byte) *earlyRead {
+// readEarly starts transcribing pcm, a copy of the segment so far, and then
+// reads whose voices are in it.
+func (v *Voice) readEarly(ctx context.Context, pcm []byte, voices bool) *earlyRead {
 	ctx, cancel := context.WithCancel(ctx)
-	e := &earlyRead{cancel: cancel, done: make(chan struct{}), bytes: len(pcm)}
+	e := &earlyRead{cancel: cancel, done: make(chan struct{}), heard: make(chan struct{}),
+		voicesErr: errEarlyNotStarted, bytes: len(pcm)}
 	client := v.speechClient()
 	if client == nil || !v.spawn(func() {
-		defer close(e.done)
+		defer close(e.heard)
 		e.text, e.err = client.transcribe(ctx, pcm)
+		close(e.done)
+		if voices && v.speakers != nil && e.err == nil && strings.TrimSpace(e.text) != "" && !phone.NoiseOnly(e.text) {
+			e.voices, e.model, e.voicesErr = client.voices(ctx, pcm)
+		}
 	}) {
 		cancel()
 		e.err = errEarlyNotStarted
 		close(e.done)
+		close(e.heard)
 	}
 	return e
 }
@@ -114,6 +129,22 @@ func (v *Voice) transcribeUtterance(ctx context.Context, u capturedUtterance) (t
 	return text, false, 0, err
 }
 
+// voicesOf is whose voices an utterance holds: the early read's, where it got
+// that far, and a read of the whole recording otherwise.
+func (v *Voice) voicesOf(ctx context.Context, u capturedUtterance) ([]speakers.Reading, string, error) {
+	if e := u.early; e != nil {
+		select {
+		case <-e.heard:
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		}
+		if e.voicesErr == nil {
+			return e.voices, e.model, nil
+		}
+	}
+	return v.speechClient().voices(ctx, u.pcm)
+}
+
 // earlyTracker follows one open segment's early read. It belongs to the
 // capture goroutine and nothing else touches it.
 type earlyTracker struct {
@@ -127,7 +158,7 @@ type earlyTracker struct {
 // step is called after every frame of an open segment, and reads it once the
 // segment has ended on earlyQuietMs of quiet: silence, or the steady noise
 // the segmenter counts as silence.
-func (t *earlyTracker) step(ctx context.Context, v *Voice, seg *segmenter, enabled bool) {
+func (t *earlyTracker) step(ctx context.Context, v *Voice, seg *segmenter, enabled, voices bool) {
 	quiet := seg.quiet
 	broken := quiet == 0 || quiet < t.last
 	t.last = quiet
@@ -137,7 +168,7 @@ func (t *earlyTracker) step(ctx context.Context, v *Voice, seg *segmenter, enabl
 		t.read.drop()
 		t.read = nil
 	case enabled && t.read == nil && quiet*frameMs >= earlyQuietMs && seg.speechFrames*frameMs >= minUtteranceMs:
-		t.read = v.readEarly(ctx, append([]byte(nil), seg.buf...))
+		t.read = v.readEarly(ctx, append([]byte(nil), seg.buf...), voices)
 	}
 }
 

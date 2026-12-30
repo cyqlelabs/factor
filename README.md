@@ -194,8 +194,8 @@ and one that takes down a safety rail is held until you agree to it
       "tts": { "provider": "elevenlabs" },     // elevenlabs | local-openai
       "elevenlabs_api_key": "...",
       "speaker_id": false,                     // tell the room apart; needs a local speech tier
-      "speaker_threshold": 0.35,               // similarity below which a voice is nobody enrolled
-      "unknown_speaker": "anonymous",          // anonymous | enroll
+      "speaker_threshold": 0.5,                // similarity below which a voice is not named
+      "unknown_speaker": "anonymous",          // anonymous = saved once they say their name | enroll = saved at once
       "room_isolation": null,                  // null = on wherever speaker_id is
       "room_timeout_minutes": 30,              // how long a voice counts as still in the room
       "output_volume": 100,                    // 1–100; lower it when the speakers reach the mic
@@ -476,8 +476,14 @@ speech tiers are the [phone's](#phone-calls-and-sms).
 **It tells voices apart.** With `speaker_id` on, which needs a local speech tier, the
 speech server splits each recording by speaker before matching voices to profiles.
 The owner keeps the main conversation, and a recognized guest gets one of their own.
-Say "I'm Roxana" and the profile born `speaker-2` takes your name, here and
+Say "I'm Roxana" and your voice is saved under your name, here and
 [on the phone](#phone-calls-and-sms).
+
+Factor picks the largest voice model the machine keeps up with. Set
+`speech_server.speaker_model` to `redimnet2-b6`, `redimnet2-b3` or `redimnet2-b2`,
+from the most accurate to the fastest, to choose it yourself. Saved voices belong to
+the model that heard them, so after a change everybody says who they are again. The
+owner speaks first, because the first voice saved is taken for the owner's.
 
 **And it knows who is listening.** A second voice in one recording, or about three
 seconds of a voice that isn't yours over a couple of minutes, makes the room shared.

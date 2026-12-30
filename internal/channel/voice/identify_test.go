@@ -3,7 +3,9 @@ package voice
 import (
 	"context"
 	"math"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/cyqlelabs/factor/internal/speakers"
 )
@@ -58,6 +60,7 @@ func TestNameVoiceKnowsSomebodyIntroducedOnACall(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.openSpeakers()
+	v.speakers.UseModel("redimnet2-b2")
 	axis := func(i int) []float64 {
 		e := make([]float64, 192) // the size calls are compared in
 		e[i] = 1
@@ -88,66 +91,152 @@ func TestNameVoiceKnowsSomebodyIntroducedOnACall(t *testing.T) {
 	}
 }
 
-// How much a similarity is worth depends on how much voice it was computed
-// over: measured here, a true match under a second and a half falls below
-// 0.50 eighteen percent of the time, while past six seconds it never does —
-// and a different person has been measured within 0.45 of a profile. So the
-// bar a reading has to clear rises as the reading shortens.
-func TestMatchBarRisesAsTheReadingShortens(t *testing.T) {
+// Around the threshold: a voice just short of it is an unreadable moment and
+// not a stranger, who would be company in the room and one more profile; and
+// one just over it is named and taught nothing.
+func TestNameVoiceAroundTheThreshold(t *testing.T) {
 	t.Setenv("FACTOR_HOME", t.TempDir())
 	cfg := validConfig()
-	cfg.SpeakerThreshold = 0.35
-	v, err := New(cfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		seconds, want float64
-	}{
-		{speakerMatchMinSeconds, 0.35 + speakerShortMargin}, // the shortest read at all
-		{2.0, 0.35 + speakerShortMargin/2},
-		{speakerConfidentSeconds, 0.35}, // long enough to be judged on the threshold
-		{30.0, 0.35},
-	} {
-		if got := v.matchBar(tc.seconds); math.Abs(got-tc.want) > 1e-9 {
-			t.Errorf("matchBar(%.1fs) = %.3f, want %.3f", tc.seconds, got, tc.want)
-		}
-	}
-}
-
-// A score over the threshold on a reading too brief for that to mean much is
-// an unreadable moment, not a stranger — a couple of seconds is the ordinary
-// shape of a reply once a conversation is under way, and answering it as
-// nobody would move whoever never stopped talking into another session.
-func TestNameVoiceDistrustsAWeakScoreOnABriefReading(t *testing.T) {
-	t.Setenv("FACTOR_HOME", t.TempDir())
-	cfg := validConfig()
-	cfg.SpeakerThreshold = 0.35
+	cfg.SpeakerThreshold = defaultSpeakerThreshold
 	cfg.UnknownSpeaker = unknownEnroll
 	v, err := New(cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	v.speakers = speakers.Open(v.home)
+	v.openSpeakers()
 	v.speakers.Enroll(speakers.Reading{Embedding: vec(1, 0, 0)})
 
-	// Similarity 0.40: over the configured threshold either way.
-	weak := vec(0.4, math.Sqrt(1-0.4*0.4), 0)
+	for _, tc := range []struct {
+		similarity float64
+		via, name  string
+		utterances int
+	}{
+		{0.62, viaMatch, "speaker-1", 2},
+		{0.55, viaMatch, "speaker-1", 1},
+		{0.45, viaUnsure, "", 1},
+		{0.36, viaUnsure, "", 1},
+		{0.30, viaEnrolled, "speaker-2", 1},
+	} {
+		home := t.TempDir()
+		v.speakers = speakers.Open(home)
+		v.speakers.Enroll(speakers.Reading{Embedding: vec(1, 0, 0)})
+		reading := speakers.Reading{Seconds: 4, Embedding: vec(tc.similarity, math.Sqrt(1-tc.similarity*tc.similarity), 0)}
+		who := v.nameVoice(context.Background(), reading, true)
+		if who.via != tc.via || who.name != tc.name {
+			t.Errorf("at %.2f: %+v, want %s %q", tc.similarity, who, tc.via, tc.name)
+		}
+		if who.unreadable() != (tc.via == viaUnsure) {
+			t.Errorf("at %.2f: inherits whoever was talking = %v", tc.similarity, who.unreadable())
+		}
+		if got := v.speakers.List()[0].Utterances; got != tc.utterances {
+			t.Errorf("at %.2f the profile holds %d sentences, want %d", tc.similarity, got, tc.utterances)
+		}
+	}
+}
 
-	brief := v.nameVoice(context.Background(), speakers.Reading{Seconds: 1.2, Embedding: weak}, true)
-	if brief.via != viaUnsure || brief.name != "" {
-		t.Errorf("a weak score on a brief reading named somebody: %+v", brief)
+// Once the model that knew the household is gone, the first voice saved is the
+// owner's, and that is said out loud, once.
+func TestVoiceSaysWhoItTakesForTheOwnerAfterAModelChange(t *testing.T) {
+	h := newVoiceHarness(t, nil)
+	h.enableSpeakerID(unknownEnroll)
+	h.v.speakers.UseModel("the last one")
+	h.v.speakers.Enroll(speakers.Reading{Embedding: vec(0, 0, 1)})
+	if err := h.v.speakers.Rename("speaker-1", "Ana"); err != nil {
+		t.Fatal(err)
 	}
-	if brief.bar <= cfg.SpeakerThreshold {
-		t.Errorf("the bar did not rise for a brief reading: %+v", brief)
+	h.start()
+
+	h.setEmbedding([]float64{1, 0, 0})
+	h.say()
+	h.turn(10 * time.Second)
+	h.waitQuiet()
+	h.say()
+	h.turn(10 * time.Second)
+	h.waitQuiet()
+
+	said := 0
+	for _, line := range h.synthesized() {
+		if strings.HasPrefix(newOwnerLine(""), line) {
+			said++
+		}
 	}
-	if !brief.unreadable() {
-		t.Error("an unsure reading has to inherit, not declare a stranger")
+	if said != 1 || !h.v.speakers.IsPrimary("speaker-2") {
+		t.Errorf("said %d times, in %q; saved %+v", said, h.synthesized(), h.v.speakers.List())
+	}
+	if newOwnerLine("es-AR") == newOwnerLine("en") || namesAgainLine("es") == namesAgainLine("en") {
+		t.Error("the line is not in the voice's language")
+	}
+}
+
+// Where nobody is saved until they say who they are, saying it is enough: the
+// voice is saved from what it said on the way, and from nothing anybody else
+// did.
+func TestVoiceSavesSomebodyWhoSaysTheirName(t *testing.T) {
+	h := newVoiceHarness(t, nil)
+	h.enableSpeakerID(unknownAnonymous)
+	h.v.speakers.UseModel("the last one")
+	h.v.speakers.Enroll(speakers.Reading{Embedding: vec(0, 0, 1)})
+	h.start()
+
+	hear := func(readings ...speakers.Reading) {
+		t.Helper()
+		h.setVoices(readings...)
+		h.say()
+		h.turn(10 * time.Second)
+		h.waitQuiet()
+	}
+	who := talker{h.v}
+	ana, bob := vec(1, 0, 0), vec(0, 1, 0)
+
+	hear(speakers.Reading{Embedding: ana, Seconds: 2})
+	if _, err := who.Introduce("Ana"); err == nil || !strings.Contains(err.Error(), "a little more") {
+		t.Errorf("a voice was saved from two seconds: %v", err)
+	}
+	// Somebody else speaking up is not more of the same voice, and what two
+	// people said together is nobody's.
+	hear(speakers.Reading{Embedding: bob, Seconds: 2})
+	if _, err := who.Introduce("Bob"); err == nil {
+		t.Error("two people were saved as one")
+	}
+	hear(speakers.Reading{Embedding: bob, Seconds: 2}, speakers.Reading{Embedding: ana, Seconds: 2})
+	if _, err := who.Introduce("Bob"); err == nil {
+		t.Error("a voice was saved out of a conversation between two")
+	}
+	hear(speakers.Reading{Embedding: ana, Seconds: 2})
+	hear(speakers.Reading{Embedding: vec(0.9, 0.1, 0.1), Seconds: 2})
+	if done, err := who.Introduce("Ana"); err != nil || !strings.Contains(done, "the owner") {
+		t.Fatalf("Ana, the first to say her name: %q, %v", done, err)
+	}
+	if got := h.v.speakers.List(); len(got) != 1 || got[0].Name != "Ana" || !got[0].Primary || got[0].Utterances != 2 || who.Name() != "Ana" {
+		t.Errorf("saved %+v, speaking %q", got, who.Name())
 	}
 
-	// The same score, on a reading long enough to have earned it.
-	settled := v.nameVoice(context.Background(), speakers.Reading{Seconds: 4, Embedding: weak}, true)
-	if settled.via != viaMatch || settled.name != "speaker-1" {
-		t.Errorf("a long reading over the threshold was not named: %+v", settled)
+	hear(speakers.Reading{Embedding: bob, Seconds: 4})
+	if _, err := who.Introduce("ana"); err == nil || len(h.v.speakers.List()) != 1 {
+		t.Errorf("another voice took a name that is taken: %v, %+v", err, h.v.speakers.List())
+	}
+	h.v.mu.Lock()
+	h.v.lastSpeakerAt = time.Now().Add(-2 * speakerStickyWindow)
+	h.v.mu.Unlock()
+	if _, err := who.Introduce("Bob"); err == nil {
+		t.Error("a voice was saved long after it fell silent")
+	}
+	hear(speakers.Reading{Embedding: bob, Seconds: 4})
+	if done, err := who.Introduce("Bob"); err != nil || strings.Contains(done, "the owner") {
+		t.Errorf("Bob: %q, %v", done, err)
+	}
+	hear(speakers.Reading{Embedding: bob, Seconds: 4})
+	if who.Name() != "Bob" {
+		t.Errorf("the next sentence was %q's", who.Name())
+	}
+
+	asked := 0
+	for _, line := range h.synthesized() {
+		if strings.HasPrefix(namesAgainLine(""), line) {
+			asked++
+		}
+	}
+	if asked != 1 {
+		t.Errorf("asked for the names %d times, in %q", asked, h.synthesized())
 	}
 }

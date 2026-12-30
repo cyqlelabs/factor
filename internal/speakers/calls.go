@@ -18,30 +18,33 @@ import (
 // the average voice of a line is subtracted before two voices are compared, so
 // what is left is the person.
 //
-// The averages, and the numbers below, come from 44 speakers of OpenSLR's
-// Argentinian Spanish set (SLR61, CC BY-SA 4.0), in households of four people
-// of one sex, played through the phone channel's own code in sentences of two
-// and a half seconds, each over a random noise and codec. Named, after so many
-// sentences of a call:
+// The averages come from 40 speakers of OpenSLR's Argentinian Spanish set
+// (SLR61, CC BY-SA 4.0), their sentences put through a simulated call: the
+// phone's band, a random noise and one of its codecs. The numbers below were
+// checked on half of those people with averages from the other half, in
+// households of four of one sex and sentences of two and a half seconds. In
+// percent, named after so many sentences of a call, with the largest model,
+// the middle one and the smallest:
 //
-//	                          1      2      4
-//	saved at the mic         66%    84%    95%
-//	saved on a call          66%    87%    89%
-//	somebody not saved        2%     3%     5%
-//	by somebody else's name   2%     0%     0%
+//	                          1           2             4
+//	saved at the mic     100/99/92   100/100/100   100/100/100
+//	saved on a call       99/96/86   100/99/97     100/100/98
+//	somebody not saved     1/1/1       1/1/2         2/1/2
+//	by another's name          0             0             0
 //
-// Compared plainly, without the filter or the averages, one sentence in eleven
-// landed on the wrong side of the best bar there was.
+// Without the averages, and with as many strangers named, the smallest model
+// misses seven more first sentences in a hundred.
 
 //go:embed averages.json
 var averagesJSON []byte
 
-var averages = func() (a struct {
-	Model  string    `json:"model"`
-	Mic    []float64 `json:"mic"`
+// lines is the average voice of each kind of line, as one model hears it.
+type lines struct {
 	Phoned []float64 `json:"phoned"`
 	Called []float64 `json:"called"`
-}) {
+}
+
+var averages = func() (a map[string]lines) {
 	if err := json.Unmarshal(averagesJSON, &a); err != nil {
 		panic(err)
 	}
@@ -64,12 +67,8 @@ const (
 	// callLearnBar is for a voice to teach the profile it matched. It is
 	// higher because a mistake here is not over when the call is.
 	callLearnBar = 0.55
-	// unfiltered is how much lower a profile scores that has only been heard
-	// at the microphone since before it was also read as a phone would.
-	unfiltered = 0.07
-
 	// claimBar is the similarity a voice needs to be saved as somebody who
-	// already is. Their own voice clears it 99 times in 100, and nobody should
+	// already is. Their own voice always cleared it, and nobody should
 	// become the owner by giving the owner's name.
 	claimBar = 0.35
 
@@ -101,37 +100,39 @@ type Caller struct {
 }
 
 // CallsReadBy reports whether calls can be recognized from this model's
-// vectors: the averages belong to one model, and a store keeps one model's
-// voices.
+// vectors: it needs the averages, and the saved voices have to be its own. The
+// microphone decides whose they are, where there is one.
 func (s *Store) CallsReadBy(model string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if model != averages.Model || (s.model != model && len(s.profiles) > 0) {
+	if _, ok := averages[model]; !ok || (s.model != model && s.byMicrophone) {
 		return false
 	}
-	s.model = model
+	s.use(model)
 	return true
 }
 
 // OnCall says whose voice a call carried.
 func (s *Store) OnCall(embedding []float64) Caller {
-	voice := without(embedding, averages.Called)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.judge(func(p *Profile) (float64, bool) { return p.onCall(voice) })
+	average := averages[s.model]
+	voice := without(embedding, average.Called)
+	return s.judge(func(p *Profile) (float64, bool) { return p.onCall(voice, average) })
 }
 
 // Introduced looks a microphone reading up among the people who have only ever
 // been introduced on a call, and so have no voice there to match.
 func (s *Store) Introduced(r Reading) Caller {
-	voice := without(r.Phoned, averages.Phoned)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	average := averages[s.model]
+	voice := without(r.Phoned, average.Phoned)
 	return s.judge(func(p *Profile) (float64, bool) {
 		if len(p.Embedding) > 0 || len(voice) == 0 {
 			return 0, false
 		}
-		return p.onCall(voice)
+		return p.onCall(voice, average)
 	})
 }
 
@@ -157,25 +158,25 @@ func (s *Store) judge(score func(*Profile) (float64, bool)) Caller {
 }
 
 // onCall is how close a voice is to this profile as a phone would carry it.
-func (p *Profile) onCall(voice []float64) (float64, bool) {
+func (p *Profile) onCall(voice []float64, average lines) (float64, bool) {
 	best, ok := -1.0, false
 	for _, print := range []struct {
 		*Print
 		average []float64
-	}{{p.Called, averages.Called}, {p.Phoned, averages.Phoned}} {
+	}{{p.Called, average.Called}, {p.Phoned, average.Phoned}} {
 		if print.Print != nil {
-			best, ok = max(best, cosine(voice, without(print.Embedding, print.average))), true
+			best, ok = max(best, Cosine(voice, without(print.Embedding, print.average))), true
 		}
-	}
-	if !ok && len(p.Embedding) > 0 {
-		return cosine(voice, without(p.Embedding, averages.Mic)) + unfiltered, true
 	}
 	return best, ok
 }
 
 // Alike is how close two readings from calls are to one another.
-func Alike(a, b []float64) float64 {
-	return cosine(without(a, averages.Called), without(b, averages.Called))
+func (s *Store) Alike(a, b []float64) float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	average := averages[s.model].Called
+	return Cosine(without(a, average), without(b, average))
 }
 
 // Heard folds what a call carried into the profile it was recognized as.
@@ -214,7 +215,7 @@ func (s *Store) Introduce(name string, readings []Reading) error {
 	if p == nil {
 		p = &Profile{Name: name}
 		s.profiles = append(s.profiles, p)
-	} else if !p.soundsLike(&Print{Embedding: Mean(readings)}) {
+	} else if !p.soundsLike(&Print{Embedding: Mean(readings)}, averages[s.model]) {
 		return notThem(p.Name)
 	}
 	for _, r := range readings {
@@ -227,11 +228,11 @@ func (s *Store) Introduce(name string, readings []Reading) error {
 
 // soundsLike reports whether a voice off a call may be this person's, for one
 // that claims to be. With nothing to compare, the claim stands.
-func (p *Profile) soundsLike(called *Print) bool {
+func (p *Profile) soundsLike(called *Print, average lines) bool {
 	if called == nil {
 		return true
 	}
-	sim, heard := p.onCall(without(called.Embedding, averages.Called))
+	sim, heard := p.onCall(without(called.Embedding, average.Called), average)
 	return !heard || sim >= claimBar
 }
 

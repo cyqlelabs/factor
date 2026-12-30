@@ -10,14 +10,25 @@ import (
 // moves them all by its own average, which is what a real one does. "mix" puts
 // a voice at a known similarity from its owner.
 
+const model = "redimnet2-b3"
+
+var line = averages[model]
+
+// reader is an empty store of a machine that reads voices with that model.
+func reader(home string) *Store {
+	s := load(home)
+	s.UseModel(model)
+	return s
+}
+
 func person(axis int) []float64 {
-	v := make([]float64, len(averages.Called))
+	v := make([]float64, len(line.Called))
 	v[axis] = 1
 	return v
 }
 
 func mix(axis int, similarity float64, other int) []float64 {
-	v := make([]float64, len(averages.Called))
+	v := make([]float64, len(line.Called))
 	v[axis], v[other] = similarity, math.Sqrt(1-similarity*similarity)
 	return v
 }
@@ -36,10 +47,10 @@ func over(line, voice []float64) []float64 {
 	return out
 }
 
-func called(voice []float64) []float64 { return over(averages.Called, voice) }
+func called(voice []float64) []float64 { return over(line.Called, voice) }
 
 func atMic(voice []float64) Reading {
-	return Reading{Embedding: over(averages.Mic, voice), Phoned: over(averages.Phoned, voice), Seconds: 4}
+	return Reading{Embedding: voice, Phoned: over(line.Phoned, voice), Seconds: 4}
 }
 
 func onCall(voice []float64, seconds float64) Reading {
@@ -47,7 +58,7 @@ func onCall(voice []float64, seconds float64) Reading {
 }
 
 func TestSomebodySavedAtTheMicrophoneIsKnownOnACall(t *testing.T) {
-	s := load(t.TempDir())
+	s := reader(t.TempDir())
 	owner := s.Enroll(atMic(person(0)))
 	other := s.Enroll(atMic(person(1)))
 
@@ -73,28 +84,14 @@ func TestSomebodySavedAtTheMicrophoneIsKnownOnACall(t *testing.T) {
 	}
 	// The averages of the lines are what carries this: read plainly, the same
 	// voices are further apart than the bar.
-	if plain := cosine(called(mix(0, 0.60, 5)), s.profiles[1].Embedding); plain < 0.1 {
+	if plain := Cosine(called(mix(0, 0.60, 5)), s.profiles[1].Embedding); plain < 0.1 {
 		t.Skipf("the lines have nothing in common here (%.2f), so the test proves less than it says", plain)
-	}
-}
-
-// A profile from before the microphone's audio was also read as a phone would
-// carry it still answers, from its plain voice.
-func TestAnOldProfileIsKnownOnACall(t *testing.T) {
-	s := load(t.TempDir())
-	name := s.Enroll(Reading{Embedding: over(averages.Mic, person(0))})
-	if got := s.OnCall(called(mix(0, 0.45, 5))); got.Verdict != Known || got.Name != name {
-		t.Errorf("an old profile = %+v", got)
-	}
-	s.Learn(name, atMic(person(0)))
-	if s.profiles[0].Phoned == nil {
-		t.Error("it did not learn how a phone would carry it")
 	}
 }
 
 func TestIntroducingSomebodyOnACall(t *testing.T) {
 	home := t.TempDir()
-	s := load(home)
+	s := reader(home)
 	s.Enroll(atMic(person(0)))
 	if err := s.Rename("speaker-1", "Ana"); err != nil {
 		t.Fatal(err)
@@ -143,7 +140,7 @@ func TestIntroducingSomebodyOnACall(t *testing.T) {
 
 // Nothing learned on one line touches how a voice sounds on the other.
 func TestACallTeachesOnlyTheVoiceOnCalls(t *testing.T) {
-	s := load(t.TempDir())
+	s := reader(t.TempDir())
 	name := s.Enroll(atMic(person(0)))
 	mic, phoned := s.profiles[0].Embedding, s.profiles[0].Phoned
 
@@ -174,7 +171,7 @@ func TestACallTeachesOnlyTheVoiceOnCalls(t *testing.T) {
 // Enrolled at the microphone before anybody asked, and introduced on a call
 // since: once named, the two are one person.
 func TestNamingJoinsTheTwoHalvesOfOnePerson(t *testing.T) {
-	s := load(t.TempDir())
+	s := reader(t.TempDir())
 	if err := s.Introduce("Ana", []Reading{onCall(person(0), 5)}); err != nil {
 		t.Fatal(err)
 	}
@@ -205,21 +202,62 @@ func TestNamingJoinsTheTwoHalvesOfOnePerson(t *testing.T) {
 	}
 }
 
-func TestCallsAreReadOnlyByTheModelTheAveragesBelongTo(t *testing.T) {
+// The microphone's model is the one everybody is saved with, and calls follow
+// it. Without a microphone, the calls' own is.
+func TestCallsAreReadByTheModelTheVoicesWereSavedWith(t *testing.T) {
 	s := load(t.TempDir())
 	if s.CallsReadBy("nemo_en_titanet_small") {
-		t.Error("another model's vectors were accepted")
+		t.Error("a model with no averages was accepted")
 	}
-	if !s.CallsReadBy(averages.Model) {
-		t.Error("the averages' own model was refused")
+	if !s.CallsReadBy(model) || !s.CallsReadBy("redimnet2-b2") || !s.CallsReadBy(model) {
+		t.Error("a store that only hears calls did not follow the model they are read with")
 	}
-	s.UseModel("nemo_en_titanet_small")
-	s.Enroll(Reading{Embedding: []float64{1, 0}})
-	if s.CallsReadBy(averages.Model) {
+	s.UseModel("redimnet2-b2")
+	s.Enroll(Reading{Embedding: person(0)})
+	if s.CallsReadBy(model) {
 		t.Error("voices saved by one model were compared with another's")
+	}
+	if !s.CallsReadBy("redimnet2-b2") || !s.HasProfiles() {
+		t.Error("calls did not follow the microphone's model")
 	}
 	if got := s.OnCall([]float64{1, 0}); got.Verdict != Stranger {
 		t.Errorf("a vector of another size = %+v", got)
+	}
+}
+
+// One person speaking twice, against two people, with what the line does to
+// both taken out.
+func TestAlike(t *testing.T) {
+	s := reader(t.TempDir())
+	if same := s.Alike(called(person(0)), called(mix(0, 0.6, 5))); same < SameCaller {
+		t.Errorf("one voice against itself = %.2f", same)
+	}
+	if apart := s.Alike(called(person(0)), called(person(1))); apart > 0.1 {
+		t.Errorf("two voices = %.2f", apart)
+	}
+}
+
+// Every model Factor picks for itself can tell callers apart, and no average is
+// long enough to swallow the voice it is taken out of.
+func TestTheAveragesFitTheirModels(t *testing.T) {
+	for _, picked := range []string{"redimnet2-b2", model, "redimnet2-b6"} {
+		if _, ok := averages[picked]; !ok {
+			t.Errorf("%s has no averages", picked)
+		}
+	}
+	for name, a := range averages {
+		if len(a.Called) == 0 || len(a.Called) != len(a.Phoned) {
+			t.Errorf("%s: averages of %d and %d", name, len(a.Phoned), len(a.Called))
+		}
+		for _, average := range [][]float64{a.Phoned, a.Called} {
+			var square float64
+			for _, x := range average {
+				square += x * x
+			}
+			if square <= 0 || square >= 1 {
+				t.Errorf("%s: an average of length %.2f", name, math.Sqrt(square))
+			}
+		}
 	}
 }
 

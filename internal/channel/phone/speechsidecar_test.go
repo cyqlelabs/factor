@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -370,18 +371,17 @@ func TestSpeechSupervisorInstallsWhenTheEnginesAreMissing(t *testing.T) {
 	}
 }
 
-// What tells voices apart is optional, so it goes in after the engines, and
-// the engines having gone in must not read as its own install having failed.
+// What tells voices apart is optional and runs on what the engines brought, so
+// a first install is the engines alone and its models follow them.
 func TestAFirstInstallAlsoGetsWhatTellsVoicesApart(t *testing.T) {
 	home := t.TempDir()
 	restorePath, restoreCmd, restoreEnv := lookPath, runCmd, runCmdEnv
 	t.Cleanup(func() { lookPath, runCmd, runCmdEnv = restorePath, restoreCmd, restoreEnv })
 	lookPath = func(name string) (string, error) { return "/usr/bin/" + name, nil }
 
-	var engines, sherpa bool
+	var installed []string
 	runCmd = func(_ context.Context, argv []string) (string, error) {
 		line := strings.Join(argv, " ")
-		missing := errors.New("PackageNotFoundError")
 		switch {
 		case strings.Contains(line, "-m venv"):
 			python := speechVenvPython(home)
@@ -389,18 +389,10 @@ func TestAFirstInstallAlsoGetsWhatTellsVoicesApart(t *testing.T) {
 				return "", err
 			}
 			return "", os.WriteFile(python, []byte("#!/bin/sh\nexit 0\n"), 0o755)
-		case strings.HasSuffix(line, "install "+sherpaOnnxSpec):
-			sherpa = true
 		case len(argv) > 1 && argv[1] == "install":
-			engines = true
-		case strings.Contains(line, "sherpa-onnx"):
-			if !sherpa {
-				return "", missing
-			}
-		case len(argv) > 1 && argv[1] == "-c" && !strings.Contains(line, "version_info"):
-			if !engines {
-				return "", missing
-			}
+			installed = append(installed, argv...)
+		case len(argv) > 1 && argv[1] == "-c" && !strings.Contains(line, "version_info") && installed == nil:
+			return "", errors.New("PackageNotFoundError")
 		}
 		return "", nil
 	}
@@ -414,8 +406,26 @@ func TestAFirstInstallAlsoGetsWhatTellsVoicesApart(t *testing.T) {
 	if _, err := s.resolveCommand(context.Background()); err != nil {
 		t.Fatalf("resolveCommand: %v", err)
 	}
-	if !sherpa || !s.needSpeaker {
-		t.Errorf("installed what tells voices apart = %v, still wanted = %v", sherpa, s.needSpeaker)
+	if slices.Contains(installed, sherpaOnnxSpec) || !slices.Contains(installed, onnxAsrSpec) {
+		t.Errorf("installed %v", installed)
+	}
+	if !s.needSpeaker || !s.needsPrepare() {
+		t.Error("the models that tell voices apart are not going to be fetched")
+	}
+}
+
+// Where telling voices apart is optional, a call goes on without it.
+func TestSpeechGoesOnWithoutTellingVoicesApart(t *testing.T) {
+	s := newSpeechSupervisor(SpeechConfig{}, t.TempDir(), "es", "tok", true, true, true)
+	if s.goWithoutSpeaker(errors.New("no model")) || !s.needSpeaker {
+		t.Error("what was asked for by name was given up")
+	}
+	s.speakerOptional = true
+	if !s.goWithoutSpeaker(errors.New("no model")) || s.needSpeaker {
+		t.Error("speech stopped over what was optional")
+	}
+	if s.goWithoutSpeaker(errors.New("again")) {
+		t.Error("it was given up twice")
 	}
 }
 
@@ -519,16 +529,16 @@ func TestSpeechSupervisorSpeakerModelNeedsPrepare(t *testing.T) {
 	if err := os.WriteFile(speakerModelPath(cfg, home), []byte("onnx"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// The embedding model alone is not enough: without the segmentation model
+	// The embedding model alone is not enough: without the separator
 	// beside it, two people in one recording answer as one person — a wrong
 	// answer rather than a missing feature, so it must not start that way.
 	if !s.needsPrepare() {
-		t.Error("a missing segmentation model was treated as prepared")
+		t.Error("a missing separator was treated as prepared")
 	}
-	if err := os.MkdirAll(filepath.Dir(segmentationModelPath(cfg, home)), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(separatorModelPath(cfg, home)), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(segmentationModelPath(cfg, home), []byte("onnx"), 0o600); err != nil {
+	if err := os.WriteFile(separatorModelPath(cfg, home), []byte("onnx"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if s.needsPrepare() {
@@ -536,102 +546,57 @@ func TestSpeechSupervisorSpeakerModelNeedsPrepare(t *testing.T) {
 	}
 }
 
-// Speaker identification is the one engine that can be turned on after the
-// venv was built, so it is backfilled rather than treated as a broken
-// install: a venv from before the feature existed is still a working speech
-// venv, and reinstalling the lot to add one wheel costs a gigabyte.
-func TestEnsureSherpaBackfillsForSpeakers(t *testing.T) {
-	home := t.TempDir()
-	python := speechVenvPython(home)
+// A virtualenv from before SenseVoice was an option is still a working one, and
+// reinstalling the lot to add one wheel costs a gigabyte.
+func TestEnsureSherpaInstallsOneWheelOnce(t *testing.T) {
+	python := speechVenvPython(t.TempDir())
 	restore := runCmd
 	t.Cleanup(func() { runCmd = restore })
-
-	// Not wanted: nothing is probed and nothing installed.
 	var calls []string
-	runCmd = func(_ context.Context, argv []string) (string, error) {
-		calls = append(calls, strings.Join(argv, " "))
-		return "", nil
-	}
-	off := newSpeechSupervisor(SpeechConfig{}, home, "es", "tok", true, true, false)
-	if err := off.ensureSherpa(context.Background(), python); err != nil || len(calls) != 0 {
-		t.Fatalf("err = %v, calls = %v; want it left alone", err, calls)
-	}
-
-	// Wanted and already there: probed once, installed never.
-	on := newSpeechSupervisor(SpeechConfig{}, home, "es", "tok", true, true, true)
-	if err := on.ensureSherpa(context.Background(), python); err != nil {
-		t.Fatal(err)
-	}
-	if len(calls) != 1 || !strings.Contains(calls[0], "sherpa-onnx") {
-		t.Fatalf("calls = %v, want one probe", calls)
-	}
-
-	// Wanted and missing: installed, once.
-	calls = nil
-	runCmd = func(_ context.Context, argv []string) (string, error) {
-		calls = append(calls, strings.Join(argv, " "))
-		if strings.Contains(strings.Join(argv, " "), "importlib") {
-			return "", errors.New("PackageNotFoundError")
+	answer := func(probe, install error) {
+		calls = nil
+		runCmd = func(_ context.Context, argv []string) (string, error) {
+			line := strings.Join(argv, " ")
+			calls = append(calls, line)
+			if strings.Contains(line, "importlib") {
+				return "", probe
+			}
+			return "error: no matching distribution", install
 		}
-		return "", nil
 	}
-	backfill := newSpeechSupervisor(SpeechConfig{}, home, "es", "tok", true, true, true)
-	if err := backfill.ensureSherpa(context.Background(), python); err != nil {
-		t.Fatal(err)
+	supervisor := func(cfg SpeechConfig) *speechSupervisor {
+		cfg.SttEngine = "sensevoice"
+		return newSpeechSupervisor(cfg, t.TempDir(), "ja", "tok", true, true, true)
 	}
-	if len(calls) != 2 || !strings.Contains(calls[1], "install") || !strings.Contains(calls[1], sherpaOnnxSpec) {
-		t.Fatalf("calls = %v, want the probe then the install", calls)
+	missing := errors.New("PackageNotFoundError")
+
+	answer(nil, nil)
+	if err := supervisor(SpeechConfig{}).ensureSherpa(context.Background(), python); err != nil || len(calls) != 1 {
+		t.Errorf("already there: err = %v, calls = %v; want one probe", err, calls)
 	}
 
-	// Where telling voices apart is optional, a call goes on without it.
-	restored := runCmd
-	runCmd = func(context.Context, []string) (string, error) { return "", errors.New("exit status 1") }
-	optional := newSpeechSupervisor(SpeechConfig{}, home, "es", "tok", true, true, true)
-	optional.speakerOptional = true
-	if err := optional.ensureSherpa(context.Background(), python); err != nil || optional.needSpeaker {
-		t.Errorf("err = %v, still wanted = %v; want speech without it", err, optional.needSpeaker)
+	answer(missing, nil)
+	if err := supervisor(SpeechConfig{}).ensureSherpa(context.Background(), python); err != nil ||
+		len(calls) != 2 || !strings.HasSuffix(calls[1], "install "+sherpaOnnxSpec) {
+		t.Errorf("missing: err = %v, calls = %v; want the probe then the install", err, calls)
 	}
-	if optional.goWithoutSpeaker(errors.New("again")) {
-		t.Error("it was given up twice")
-	}
-	runCmd = restored
 
-	// An install that fails is reported with what pip said, and is not
-	// retried for the rest of the run: a wheel that will not build here
-	// will not build on the next utterance either.
-	calls = nil
-	runCmd = func(_ context.Context, argv []string) (string, error) {
-		joined := strings.Join(argv, " ")
-		calls = append(calls, joined)
-		if strings.Contains(joined, "importlib") {
-			return "", errors.New("PackageNotFoundError")
-		}
-		return "error: no matching distribution", errors.New("exit status 1")
+	// A wheel that will not install is reported with what pip said, and not
+	// tried again for the rest of the run.
+	answer(missing, errors.New("exit status 1"))
+	failing := supervisor(SpeechConfig{})
+	if err := failing.ensureSherpa(context.Background(), python); err == nil || !strings.Contains(err.Error(), "no matching distribution") {
+		t.Errorf("err = %v, want what pip said", err)
 	}
-	failing := newSpeechSupervisor(SpeechConfig{}, home, "es", "tok", true, true, true)
-	err := failing.ensureSherpa(context.Background(), python)
-	if err == nil || !strings.Contains(err.Error(), "no matching distribution") {
-		t.Fatalf("err = %v, want what pip said", err)
+	if err := failing.ensureSherpa(context.Background(), python); err == nil || !strings.Contains(err.Error(), "already failed") {
+		t.Errorf("second call = %v, want it to stop trying", err)
 	}
-	again := failing.ensureSherpa(context.Background(), python)
-	if again == nil || !strings.Contains(again.Error(), "already failed") {
-		t.Errorf("second call = %v, want it to stop trying", again)
-	}
-}
 
-// With installing switched off, a missing engine is a sentence naming what
-// to install rather than a silent download.
-func TestEnsureSherpaRespectsAutoInstallOff(t *testing.T) {
-	home := t.TempDir()
-	restore := runCmd
-	t.Cleanup(func() { runCmd = restore })
-	runCmd = func(context.Context, []string) (string, error) { return "", errors.New("PackageNotFoundError") }
-
+	// With installing switched off, the package and the setting are named.
 	no := false
-	s := newSpeechSupervisor(SpeechConfig{AutoInstall: &no}, home, "es", "tok", true, true, true)
-	err := s.ensureSherpa(context.Background(), speechVenvPython(home))
-	if err == nil || !strings.Contains(err.Error(), sherpaOnnxSpec) || !strings.Contains(err.Error(), "auto_install") {
-		t.Fatalf("err = %v, want the package and the setting named", err)
+	if err := supervisor(SpeechConfig{AutoInstall: &no}).ensureSherpa(context.Background(), python); err == nil ||
+		!strings.Contains(err.Error(), sherpaOnnxSpec) || !strings.Contains(err.Error(), "auto_install") {
+		t.Errorf("err = %v, want the package and the setting named", err)
 	}
 }
 

@@ -22,14 +22,13 @@ const (
 	unknownAnonymous = "anonymous"
 	unknownEnroll    = "enroll"
 
-	// defaultSpeakerThreshold sits in the gap the embedding model actually
-	// leaves. Measured over real utterances from one microphone: the same
-	// person scores 0.49 to 0.68 against themselves, and different people
-	// -0.10 to 0.09. Anything at 0.5 clips the bottom of the same-speaker
-	// range — which is how a person gets recognized on one sentence and
-	// enrolled as a stranger on the next — while a bar this side of the gap
-	// still leaves four times the headroom over an impostor.
-	defaultSpeakerThreshold = 0.35
+	// defaultSpeakerThreshold keeps strangers out whichever model is running.
+	// A few steps from a microphone they pass it 0.1 to 0.3% of the time; in
+	// the household's own accent and a clean recording, 0.6 to 4%. The person
+	// who was saved passes it with 83 to 94% of their three-second sentences,
+	// the smallest model at the low end. At 0.35, where this was, the last
+	// model let those strangers through 6 and 29% of the time.
+	defaultSpeakerThreshold = 0.50
 )
 
 const (
@@ -114,7 +113,8 @@ type Config struct {
 	SpeakerThreshold float64 `json:"speaker_threshold,omitempty"`
 	// UnknownSpeaker decides what happens to a voice no profile matches:
 	// "enroll" creates a profile for it on the spot, "anonymous" (the
-	// default) treats the utterance as the primary conversation, unnamed.
+	// default) treats the utterance as the primary conversation, unnamed,
+	// until its owner says who they are.
 	UnknownSpeaker string `json:"unknown_speaker,omitempty"`
 
 	// RoomIsolation scopes each turn to who can hear the reply rather than
