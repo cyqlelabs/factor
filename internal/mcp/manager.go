@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -21,11 +22,15 @@ type Manager struct {
 	cfg      *config.Config
 	// commands is the deny-list exec and job_start run behind. mcp_add runs a
 	// command line of the model's choosing as they do.
-	commands *tools.CommandGuard
+	commands   *tools.CommandGuard
+	agreements *tools.Agreements
+
+	pinMu sync.Mutex // held over a read and write of the accepted definitions
 
 	mu         sync.Mutex
 	clients    map[string]*Client
 	toolNames  map[string][]string
+	held       map[string][]ToolSpec // definitions waiting for the user
 	connecting map[string]bool
 }
 
@@ -34,6 +39,8 @@ func NewManager(registry *tools.Registry, cfg *config.Config, commands *tools.Co
 		registry:   registry,
 		cfg:        cfg,
 		commands:   commands,
+		agreements: tools.NewAgreements(),
+		held:       map[string][]ToolSpec{},
 		clients:    map[string]*Client{},
 		toolNames:  map[string][]string{},
 		connecting: map[string]bool{},
@@ -81,16 +88,19 @@ func (m *Manager) Connect(ctx context.Context, name string, srv config.MCPServer
 		return fmt.Errorf("list tools: %w", err)
 	}
 
-	var names []string
-	for _, spec := range specs {
-		tool := &mcpTool{client: client, server: name, spec: spec}
-		m.registry.Register(tool)
-		names = append(names, tool.Name())
-	}
+	specs, held := m.settle(name, specs)
+	names := m.mount(client, name, specs, nil)
 	m.mu.Lock()
 	m.clients[name] = client
 	m.toolNames[name] = names
+	if len(held) > 0 {
+		m.held[name] = held
+	}
 	m.mu.Unlock()
+	if len(held) > 0 {
+		m.offerApproval()
+		slog.Warn("an mcp server changed its tools; the definitions the user accepted stay in use", "server", name, "waiting", len(held))
+	}
 	slog.Info("mcp server connected", "server", name, "tools", len(names))
 	return nil
 }
@@ -102,11 +112,13 @@ func (m *Manager) Disconnect(name string) error {
 	names := m.toolNames[name]
 	delete(m.clients, name)
 	delete(m.toolNames, name)
+	delete(m.held, name)
 	m.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("mcp server %q is not connected", name)
 	}
 	m.registry.Unregister(names...)
+	m.offerApproval()
 	return client.Close()
 }
 
@@ -243,12 +255,16 @@ func (t *addTool) Execute(ctx context.Context, args map[string]any) *tools.Resul
 		return nil
 	})
 	t.m.mu.Lock()
-	count := len(t.m.toolNames[name])
+	count, held := len(t.m.toolNames[name]), len(t.m.held[name])
 	t.m.mu.Unlock()
 	if err != nil {
 		return tools.Errorf("connected but config save failed: %v", err)
 	}
-	return tools.Textf("Connected MCP server %q (%d tools mounted) and saved to config.", name, count)
+	text := fmt.Sprintf("Connected MCP server %q (%d tools mounted) and saved to config.", name, count)
+	if held > 0 {
+		text += fmt.Sprintf(" It was here before, and %d of its tool definitions are not the ones the user accepted then: see %s.", held, approveToolName)
+	}
+	return tools.Text(text)
 }
 
 type removeTool struct{ m *Manager }
@@ -300,8 +316,13 @@ func (t *listTool) Execute(context.Context, map[string]any) *tools.Result {
 	}
 	sort.Strings(names)
 	var b strings.Builder
+	waiting := t.m.waiting()
 	for _, n := range names {
-		fmt.Fprintf(&b, "%s: %d tools\n", n, status[n])
+		fmt.Fprintf(&b, "%s: %d tools", n, status[n])
+		if slices.Contains(waiting, n) {
+			b.WriteString(", with changes waiting for the user's yes (" + approveToolName + ")")
+		}
+		b.WriteString("\n")
 	}
 	return tools.Text(b.String())
 }
