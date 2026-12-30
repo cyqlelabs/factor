@@ -357,6 +357,7 @@ func (l *Loop) induce(ctx context.Context, sessionKey string, cand induceCandida
 	} else if atCap {
 		return fmt.Errorf("learned library is at its cap of %d; refusing to add %q", maxLearnedSkills, name)
 	}
+	desc, body = l.withoutPrivate(name, desc), l.withoutPrivate(name, body)
 	path, existed, err := skills.WriteLearned(root, name, desc, body)
 	if err != nil {
 		return err
@@ -402,6 +403,19 @@ func refuseFailedSteps(name, body string, failed []string) error {
 		return fmt.Errorf("induction made a step of %s, which failed every time this turn called it; refusing %q", tool, name)
 	}
 	return nil
+}
+
+// withoutPrivate takes private details and Factor's own keys out of what a
+// skill is about to say.
+func (l *Loop) withoutPrivate(name, text string) string {
+	clean, found := skills.Redact(text)
+	if hidden := l.cfg.FilterSecrets(clean); hidden != clean {
+		clean, found = hidden, append(found, "configured secret")
+	}
+	if len(found) > 0 {
+		slog.Warn("private details were left out of a learned skill", "skill", name, "found", found)
+	}
+	return clean
 }
 
 // mergeSkill folds an update into the version it is about to replace. The model

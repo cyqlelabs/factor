@@ -274,6 +274,25 @@ func TestInduceCapBlocksNewAllowsUpdate(t *testing.T) {
 	}
 }
 
+func TestALearnedSkillHoldsNoPrivateDetail(t *testing.T) {
+	h := newHarness(t, final("LEARN\nname: call-ana\ndescription: call Ana at +34 600 000 001\n---\n1. phone_call +34 600 000 001\n2. mail ana@correo.es with my-provider-key"))
+	h.loop.cfg.Provider.APIKey = "my-provider-key"
+	if err := h.loop.induce(context.Background(), "cli:x", induceCandidate{task: "t", transcript: "tr"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(skillsRoot(h), "call-ana", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(data)
+	if strings.Contains(doc, "600 000") || strings.Contains(doc, "correo.es") || strings.Contains(doc, "my-provider-key") {
+		t.Errorf("the skill carries a private detail:\n%s", doc)
+	}
+	if !strings.Contains(doc, "1. phone_call {phone number}\n2. mail {email} with [redacted]") {
+		t.Errorf("the steps did not survive:\n%s", doc)
+	}
+}
+
 // An update is merged into the version it replaces, and a merge that does not
 // come back whole changes nothing.
 func TestAnUpdateIsMergedIntoTheVersionThereIs(t *testing.T) {
