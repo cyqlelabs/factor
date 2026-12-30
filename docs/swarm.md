@@ -202,8 +202,8 @@ may do.
   connections and cancel its tasks, and a member whose
   roster is more than seven days old stops accepting privileged tasks until it
   refreshes.
-- The `role` field exists from day one, with `member` now and `guest` in P5, so
-  a swarm two people share needs no schema change.
+- Each entry's `role` is `member` or `guest`, so two people can share a swarm
+  without giving each other everything.
 
 The signatures protect the swarm from its members, not from the rendezvous. A
 rendezvous that lies can withhold a roster or fork it. Defending against that
@@ -395,13 +395,10 @@ only when `swarm.agents.<name>.private` grants it. A worker pushes a task's
 changes to `https://<caller>.swarm/swarm/v1/push` over the tunnel and nowhere
 else, so a push wakes the caller instead of waiting for its next poll.
 
-Until P5, "A2A-compatible" means a spec 1.0 server that passes the conformance
-kit and answers Factor members only.
-
 ## Settled by measurement
 
 These numbers come from stripped, CGO-free builds. A plain `net/http` program
-is 5.38 MB, and Factor today is 17.06 MB.
+is 5.38 MB, and Factor was 17.06 MB before the swarm.
 
 | Library | Adds | Used for |
 |---|---|---|
@@ -412,7 +409,7 @@ is 5.38 MB, and Factor today is 17.06 MB.
 | `go-libp2p`, trimmed | +16.6 MB | Rejected: doubles the binary |
 | `tailscale.com/tsnet` | +17.2 MB | Rejected: doubles the binary and needs a coordination server |
 
-With the swarm built in, through P5, the same build is 19.00 MB: +1.94 MB, and
+With the swarm built in, through P5, the same build was 19.00 MB: +1.94 MB, and
 still no gRPC or protobuf linked.
 
 A2A 1.0 is final (1.0.0 on 2026-03-12, 1.0.1 on 2026-05-28). The SDK stops

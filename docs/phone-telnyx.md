@@ -10,7 +10,7 @@ more per minute.
 | | Where | Skip it if |
 |---|---|---|
 | A number with Voice (and SMS, for texts) | [portal.telnyx.com](https://portal.telnyx.com) → Numbers | — |
-| A Call Control Application, and its connection id | Voice → Call Control Applications | — |
+| A Call Control Application, and its connection id | Voice → Programmable Voice, as a Voice API application | — |
 | API key **and** public key | Auth → API Keys | — |
 | Deepgram API key | [console.deepgram.com](https://console.deepgram.com) | you pick a local speech-to-text tier |
 | ElevenLabs API key | [elevenlabs.io](https://elevenlabs.io) | you pick a local text-to-speech tier |
@@ -99,8 +99,8 @@ soon as it picks up, because silence on answer reads as a dropped call.
      Source: docs/assets/phone-telnyx.mmd — rebuild with: make diagrams -->
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/cyqlelabs/factor/main/docs/assets/phone-telnyx.png" width="498"
-       alt="Your phone dials Telnyx, which posts a signed webhook to a public URL — a tunnel or reverse proxy — in front of the voice shell on port 8723. The shell runs speech in and out through Deepgram and ElevenLabs or local engines, and reaches the Factor agent loop over loopback: an OpenAI-compatible brain on 127.0.0.1:8724, and a control API back on 127.0.0.1:8722. On every start the shell attaches the number and points its webhook at itself.">
+  <img src="https://raw.githubusercontent.com/cyqlelabs/factor/main/docs/assets/phone-telnyx.png" width="412"
+       alt="Your phone dials Telnyx, which posts a signed webhook to a public URL — a tunnel or reverse proxy — in front of the voice shell on port 8723. The shell sends the call's audio and the questions to the Factor agent loop over loopback, on 127.0.0.1:8724. Factor has the audio transcribed by Deepgram or a local speech server, which also renders a local voice; an ElevenLabs voice comes straight to the shell. Factor drives the shell through a control API on 127.0.0.1:8722. On every start the shell attaches the number and points its webhook at itself.">
 </p>
 
 Patter auto-configures Twilio and never Telnyx, so Factor does that part itself.
@@ -253,4 +253,4 @@ been pointed at this process.
 | Factor picks up but never speaks | no ElevenLabs key, or a local speech server that is not answering | `factor status` names the tier; the log says when it fell back to the cloud |
 | Texts are rejected | the number has no messaging profile | assign one in the portal |
 | Startup complains about `phone_number` or `user_number` | not E.164 | write them as `+15550001234` |
-| `getpatter` will not install | Python older than 3.11 | install a newer Python (Windows finds it through the `py` launcher), or set `channels.phone.command` to one |
+| `getpatter` will not install | Python older than 3.11, and no uv to fetch a newer one | install [uv](https://docs.astral.sh/uv/) or a newer Python (Windows finds it through the `py` launcher), or set `channels.phone.command` to one |

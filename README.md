@@ -48,7 +48,7 @@ read what they say ([Swarm](#swarm)).
 | ☎️ **Answers the phone** | A real number to call, or it calls and texts you — barge-in, voicemail detection, optional fully local speech ([Phone](#phone-calls-and-sms)) |
 | 🎙️ **Listens in the room** | Mic in, speakers out, barge-in, optional wake word, push-to-talk via `factor talk` ([PC voice](#pc-voice-mic-and-speakers)) |
 | 👥 **Tells voices apart** | A recording is read voice by voice, so each person holds their own conversation — and company in the room moves the answer to a memory space it can hear ([PC voice](#pc-voice-mic-and-speakers)) |
-| 🎵 **Plays your music** | Radio streams, audio links, YouTube or SoundCloud pages and local files, through an mpv it installs itself; it reports a song only once it is really playing, and turns the music down while you talk |
+| 🎵 **Plays your music** | Radio streams, audio links, YouTube, SoundCloud or Bandcamp pages and local files, through an mpv it installs itself, and Spotify links through the Spotify app on Linux; it reports a song only once it is really playing, and turns the music down while you talk |
 | 🖐️ **Hands on your desktop** | Windows, screenshots, mouse, keyboard, clipboard, notifications on X11/Wayland/macOS/Windows — plus grid vision with the accessibility tree tagged on top ([Desktop](#desktop)) |
 | 🌐 **A real browser, not just fetch** | CDP tools attach to your running Chrome/Chromium/Brave or launch a managed one ([Browser](#browser)) |
 | 🧩 **Extensible everything** | Channel connectors, Go tools, runtime-mounted MCP servers, markdown skills ([Extending](#extending-factor)) |
@@ -353,6 +353,10 @@ deletes or buys unless `allow_submit` is set. `press_key` refuses session shortc
 (alt+tab, locking the screen, alt+f4) without `force`, and `type_text` refuses a
 newline or tab sent as a keystroke, since Return would submit the form.
 
+One conversation works the desktop at a time, and any other is told which one has it.
+On X11 you come first: Factor sends no click or keystroke while you are moving the
+mouse, unless you asked it to.
+
 **On a Mac, grant Screen Recording first** (System Settings → Privacy & Security).
 Without it `screencapture` exits 0 with only the wallpaper, so a busy desktop reads
 as empty.
@@ -394,7 +398,7 @@ never leaves `127.0.0.1`.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/cyqlelabs/factor/main/docs/assets/speech-tiers.png" width="596"
-       alt="The voice shell hears with a speech-to-text engine and speaks with a text-to-speech one. Tiers 2 and 4 hear with Whisper, Parakeet, SenseVoice or TinyASR and tiers 3 and 4 speak with Piper, both on Factor's own speech server; tiers 1 and 3 hear with Deepgram and tiers 1 and 2 speak with ElevenLabs, off the machine.">
+       alt="Factor hears with a speech-to-text engine and speaks with a text-to-speech one. Tiers 2 and 4 hear with Whisper, Parakeet, SenseVoice or TinyASR and tiers 3 and 4 speak with Piper, both on Factor's own speech server; tiers 1 and 3 hear with Deepgram and tiers 1 and 2 speak with ElevenLabs, off the machine.">
 </p>
 
 Pick a local tier and Factor installs it, models included. To use your own server
@@ -470,8 +474,9 @@ factor status      # tier, activation, helpers, and whether anything is listenin
 | `push-to-talk` | nothing until `factor talk` arms the microphone |
 
 `factor talk` (or `/talk` in the chat) works in every mode and rescues a missed wake
-word. Talk over a reply and Factor stops mid-word and cancels the turn behind it. The
-speech tiers are the [phone's](#phone-calls-and-sms).
+word. Talk over a reply and Factor stops mid-word and cancels the turn behind it.
+"Stop", "pause the music", "next" and "louder" act at once, in English or Spanish,
+without a call to the model. The speech tiers are the [phone's](#phone-calls-and-sms).
 
 **It tells voices apart.** With `speaker_id` on, which needs a local speech tier, the
 speech server splits each recording by speaker before matching voices to profiles.
@@ -642,6 +647,7 @@ upgrades. Stopping and starting the gateway yourself applies the file as it is.
 make check        # gofmt + vet + race tests + coverage gate (≥90%, what CI runs)
 make lint         # golangci-lint (its own CI job, so check alone is not the gate)
 make hooks        # point git at .githooks: every commit lints first
+make e2e          # spoken conversations through the real gateway (Linux; its own CI job)
 make build        # local binary
 make build-all    # release cross-compile (incl. GOAMD64=v1 for old x86-64)
 make build-tiny   # -tags nobrowser: smallest binary
@@ -669,13 +675,15 @@ On its own, Factor contacts these services, sending none of your data:
 
 | Service | Why | Turned off by |
 |---|---|---|
-| GitHub | new Factor releases, and new images of a memory engine run as a container (ghcr.io); the decision model's weights; the browser engine's Firefox build; yt-dlp for the media player, checked daily; cloudflared for the phone's default tunnel | `upgrade.check: false`; `decision.mode: off`; `browser.engine: chromium`; `tools.allow_install: false`; `channels.phone.auto_install: false` |
+| GitHub | new Factor releases, and new images of a memory engine run as a container (ghcr.io); the decision model's weights; the browser engine's Firefox build; the Helium browser, on a Linux machine with no other; yt-dlp for the media player, checked daily; cloudflared for the phone's default tunnel | `upgrade.check: false`; `decision.mode: off`; `browser.engine: chromium`; `browser.enabled: false`; `tools.allow_install: false`; `channels.phone.auto_install: false` |
+| GitHub, through uv | a newer Python, where the machine's own is too old for the decision runtime or the phone's voice shell | `decision.auto_install: false`; `channels.phone.auto_install: false` |
 | PyPI | installing and updating the memory engine and the decision runtime; checking for new memory engine releases; installing the phone's voice shell | `memory.auto_install: false`; `decision.auto_install: false`; `upgrade.check: false`; `channels.phone.auto_install: false` |
 | Hugging Face | the memory engine's embedding and entity models | `memory.mode: off` |
 | Hugging Face, GitHub, PyPI, aka.ms | a local speech tier: the speech server, its voices and models, and on Windows the Visual C++ runtime | cloud speech (tier 1) |
 | npm, nodejs.org | installing the browser engine | `browser.engine: chromium` |
 | Your package manager (winget, apt, Homebrew) | installing the media player | `tools.allow_install: false` |
 | openrouter.ai | its public price list | `cost.track: false`, with no budget caps set |
+
 ## License
 
 MIT © CyqleLabs

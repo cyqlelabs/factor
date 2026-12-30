@@ -83,8 +83,8 @@ soon as it picks up, because silence on answer reads as a dropped call.
      Source: docs/assets/phone-twilio.mmd — rebuild with: make diagrams -->
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/cyqlelabs/factor/main/docs/assets/phone-twilio.png" width="498"
-       alt="Your phone dials Twilio, whose voice webhook — re-pointed on every start — reaches a public URL, a tunnel or reverse proxy, in front of the voice shell on port 8723. The shell runs speech in and out through Deepgram and ElevenLabs or local engines, and reaches the Factor agent loop over loopback: an OpenAI-compatible brain on 127.0.0.1:8724, and a control API back on 127.0.0.1:8722.">
+  <img src="https://raw.githubusercontent.com/cyqlelabs/factor/main/docs/assets/phone-twilio.png" width="412"
+       alt="Your phone dials Twilio, whose voice webhook — re-pointed on every start — reaches a public URL, a tunnel or reverse proxy, in front of the voice shell on port 8723. The shell sends the call's audio and the questions to the Factor agent loop over loopback, on 127.0.0.1:8724. Factor has the audio transcribed by Deepgram or a local speech server, which also renders a local voice; an ElevenLabs voice comes straight to the shell. Factor drives the shell through a control API on 127.0.0.1:8722.">
 </p>
 
 Patter terminates the media stream. Factor decides when you have finished a
@@ -214,4 +214,4 @@ place to look.
 | Factor picks up but never speaks | no ElevenLabs key, or a local speech server that is not answering | `factor status` names the tier; the log says when it fell back to the cloud |
 | Texts never arrive | the number has no SMS capability, or trial restrictions | check the number's capabilities in the console |
 | Startup complains about `phone_number` or `user_number` | not E.164 | write them as `+15550001234` |
-| `getpatter` will not install | Python older than 3.11 | install a newer Python (Windows finds it through the `py` launcher), or set `channels.phone.command` to one |
+| `getpatter` will not install | Python older than 3.11, and no uv to fetch a newer one | install [uv](https://docs.astral.sh/uv/) or a newer Python (Windows finds it through the `py` launcher), or set `channels.phone.command` to one |

@@ -1,6 +1,6 @@
 flowchart TD
-    SHELL["voice shell · Patter"] -->|hears with| STT{{speech-to-text}}
-    SHELL -->|speaks with| TTS{{text-to-speech}}
+    FA[Factor] -->|hears with| STT{{speech-to-text}}
+    FA -->|speaks with| TTS{{text-to-speech}}
     subgraph LOCAL ["Factor's own speech server"]
         WH["Whisper<br/>Parakeet<br/>SenseVoice<br/>TinyASR"]
         PI[Piper]
