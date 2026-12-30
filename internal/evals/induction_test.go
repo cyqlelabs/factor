@@ -2,6 +2,7 @@ package evals
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/agent"
 	"github.com/cyqlelabs/factor/internal/provider"
 	"github.com/cyqlelabs/factor/internal/skills"
+	"github.com/cyqlelabs/factor/internal/tools"
 )
 
 // These cases follow a skill through its life the way it happens on a machine:
@@ -121,3 +123,48 @@ func TestAnotherAgentsTaskIsNotLearnedFrom(t *testing.T) {
 		t.Error("the user's own task was not learned from")
 	}
 }
+
+// The model that writes a skill copies its steps out of what it is shown, so a
+// long turn has to reach it with its commands whole and its ending in place:
+// the attempts that failed come first and the one that worked comes last.
+func TestInductionSeesWholeCommandsAndHowTheTurnEnded(t *testing.T) {
+	const working = "tar --create --gzip --file /srv/backups/{date}.tar.gz --exclude node_modules --exclude .git " +
+		"--directory /home/ana/projects --verbose --one-file-system the-last-project"
+	var calls []provider.ToolCall
+	for i := range 60 {
+		id := fmt.Sprintf("c%d", i)
+		calls = append(calls, call(id, "note", map[string]any{"text": "attempt " + id + " " + strings.Repeat("x", 300)}))
+	}
+	calls = append(calls, call("last", "note", map[string]any{"text": working}))
+
+	e := newEnv(t, calling(calls, func(*provider.Request) string { return "SKIP" }))
+	e.cfg.Agent.MaxToolIterations = len(calls) + 1
+	e.registry.Register(noteTool{})
+	if _, err := e.say("cli:local", "back up my projects"); err != nil {
+		t.Fatal(err)
+	}
+	e.goQuiet()
+	asked := e.inductions()
+	if len(asked) != 1 {
+		t.Fatalf("%d inductions", len(asked))
+	}
+	got := userText(asked[0])
+	for _, want := range []string{"back up my projects", "attempt c0 ", working, "Done."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the skill writer was not shown %q", want)
+		}
+	}
+	if len(got) > 20000 {
+		t.Errorf("the request holds %d characters", len(got))
+	}
+}
+
+// noteTool accepts any text and does nothing with it.
+type noteTool struct{}
+
+func (noteTool) Name() string        { return "note" }
+func (noteTool) Description() string { return "Take a note." }
+func (noteTool) Parameters() map[string]any {
+	return map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}}
+}
+func (noteTool) Execute(context.Context, map[string]any) *tools.Result { return tools.Text("noted") }

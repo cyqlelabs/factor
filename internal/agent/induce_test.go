@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cyqlelabs/factor/internal/cost"
 	"github.com/cyqlelabs/factor/internal/provider"
@@ -105,12 +106,36 @@ func TestRenderTurnClipsAndBounds(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		huge = append(huge, provider.Message{Role: "tool", Content: strings.Repeat("x", induceMaxResultChars)})
 	}
+	huge[0].Content, huge[len(huge)-1].Content = "how it began", "how it ended"
 	bounded := renderTurn(huge)
-	if !strings.Contains(bounded, "(rest of the turn omitted)") {
-		t.Fatal("oversized turn not bounded")
+	if !strings.Contains(bounded, "how it began") || !strings.Contains(bounded, "(middle of the turn omitted)") || !strings.Contains(bounded, "how it ended") {
+		t.Fatal("an oversized turn is not cut in the middle")
 	}
 	if len(bounded) > induceMaxTranscript+induceMaxResultChars+100 {
 		t.Fatalf("transcript too large: %d", len(bounded))
+	}
+}
+
+// A step is copied out of the transcript, so a command has to be in it whole.
+func TestRenderRecipeKeepsACommandWhole(t *testing.T) {
+	command := "python3 - <<'EOF'\nimport json\n" + strings.Repeat("rows.append(1)\n", 30) + "print(len(rows))\nEOF"
+	body := strings.Repeat("é", 4000)
+	turn := []provider.Message{{Role: "assistant", ToolCalls: []provider.ToolCall{
+		{Name: "exec", Args: map[string]any{"command": command, "working_dir": "/srv", "note": " "}},
+		{Name: "write_file", Args: map[string]any{"content": body}},
+		{Name: "list"},
+	}}}
+	out := renderRecipe(turn)
+	for _, want := range []string{"tool call: exec(command=" + command + ", working_dir=/srv)\n", "tool call: list\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	if len(out) > len(command)+induceMaxArgChars+200 || !utf8.ValidString(out) || !strings.Contains(out, "é…é") {
+		t.Errorf("a file's text was not elided cleanly: %d bytes", len(out))
+	}
+	if short := renderTurn(turn); strings.Contains(short, command) {
+		t.Error("the screening is handed whole commands, which crowd out its window")
 	}
 }
 
