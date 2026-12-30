@@ -3,14 +3,11 @@ package tools
 import (
 	"context"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/cyqlelabs/factor/internal/config"
 )
@@ -22,7 +19,7 @@ import (
 // both of which it had taken for cache.
 //
 // Some things are never deleted. The rest, outside the workspace, waits until
-// the user has been told what would go and has said something since.
+// the user has been told what would go and has said yes to it.
 
 // deleteWords find a command that deletes files. What each one deletes is
 // read from its arguments where they can be, and asked about where they cannot.
@@ -38,20 +35,15 @@ var (
 // systemFolders hold what the package manager put there and has to remove.
 var systemFolders = []string{"/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/boot", "/proc", "/sys", "/dev"}
 
-// agreementLasts is how long the user's word covers what they were told.
-const agreementLasts = 10 * time.Minute
-
 type deleteGuard struct {
 	workspace string
-
-	mu sync.Mutex
-	// asked is when each conversation was told to put a deletion to the user:
-	// a path, or the whole command where its paths cannot be told.
-	asked map[string]map[string]time.Time
+	// What is agreed to is a path, or the whole command where its paths cannot
+	// be told.
+	*Agreements
 }
 
 func newDeleteGuard(workspace string) *deleteGuard {
-	return &deleteGuard{workspace: workspace, asked: map[string]map[string]time.Time{}}
+	return &deleteGuard{workspace: workspace, Agreements: NewAgreements()}
 }
 
 // check reports why a command may not delete what it deletes, or nil where it
@@ -70,10 +62,10 @@ func (g *deleteGuard) check(ctx context.Context, command, dir string) error {
 	if d.unclear || slices.ContainsFunc(d.swept, func(folder string) bool { return !g.harmless(folder) }) {
 		targets = []string{command}
 	}
-	if targets = g.unagreed(ctx, targets); len(targets) == 0 {
+	if targets = g.Waiting(ctx, targets...); len(targets) == 0 {
 		return nil
 	}
-	if HeardAt(ctx).IsZero() {
+	if !CanAsk(ctx) {
 		return fmt.Errorf("blocked, and nothing was deleted: it cannot be undone, and nobody can be asked from here. " +
 			"In a conversation, delete with exec rather than in a job. Otherwise leave it, and say in your report " +
 			"what could be deleted. Do not delete it another way")
@@ -82,37 +74,15 @@ func (g *deleteGuard) check(ctx context.Context, command, dir string) error {
 		"Before you ask, look for what still uses each one, such as a script, a skill or a scheduled task that names it, "+
 		"and leave out what is used and what you cannot account for: a folder named cache can hold what a program runs on. "+
 		"Then say in your reply what would go and what it is, ask, and end your turn there. Once they agree, run it again, as rm -r: rm -rf is always refused. "+
-		"Do not delete it another way in the meantime", strings.Join(targets, ", "))
+		OnlyAYes+". Do not delete it another way in the meantime", strings.Join(targets, ", "))
 }
 
-// unagreed is what the user has yet to agree to: what they were not told about
-// before they last spoke. It counts as told from here on, since the refusal
-// that follows is what has the model tell them.
-func (g *deleteGuard) unagreed(ctx context.Context, targets []string) []string {
-	session := ToolContextFrom(ctx).SessionKey
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	told := g.asked[session]
-	maps.DeleteFunc(told, func(_ string, at time.Time) bool { return time.Since(at) > agreementLasts })
-	if told == nil {
-		told = map[string]time.Time{}
-		g.asked[session] = told
-	}
-	var left []string
-	for _, target := range targets {
-		at, known := told[target]
-		if !known {
-			told[target] = time.Now()
-		}
-		if !known || !HeardAt(ctx).After(at) {
-			left = append(left, target)
-		}
-	}
-	return left
-}
-
-// named reports whether the user's own last words name this very file.
+// named reports whether the user's own last words name this very file, and not
+// to say it should stay.
 func named(ctx context.Context, path string) bool {
+	if lastHeard(ctx).reply == refused {
+		return false
+	}
 	info, err := os.Lstat(path)
 	if err != nil || info.IsDir() {
 		return false
