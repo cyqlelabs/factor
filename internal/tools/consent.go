@@ -154,6 +154,20 @@ var emojiVariants = regexp.MustCompile(`[\x{1F3FB}-\x{1F3FF}\x{FE0E}\x{FE0F}]`)
 // outweighs a yes, a message that asks something ("ok, what would that free?")
 // has not settled it yet, and neither has one that says anything besides.
 func readReply(said string) reply {
+	answer, _ := read(said)
+	return answer
+}
+
+// Corrects reports whether what the user said while a turn ran may be about how
+// it goes. A question, a yes and a thank-you are not: "y?" asks for the answer.
+func Corrects(said string) bool {
+	answer, more := read(said)
+	return answer == refused || more
+}
+
+// read is readReply, and whether the message says something this code does not
+// know, without asking it.
+func read(said string) (answer reply, more bool) {
 	said = strings.ToLower(strings.ReplaceAll(said, "’", "'"))
 	said = yesEmoji.ReplaceAllString(emojiVariants.ReplaceAllString(said, ""), " yes ")
 	said = harmlessNo.ReplaceAllString(said, "yes")
@@ -161,21 +175,20 @@ func readReply(said string) reply {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r) && r != '\''
 	})
 	if slices.ContainsFunc(words, func(word string) bool { return noWords[word] }) || containsAny(said, noParts) || saysIf(words) {
-		return refused
+		return refused, false
 	}
 	if strings.ContainsAny(said, "?？؟") {
-		return unanswered
+		return unanswered, false
 	}
-	answer := unanswered
 	for _, word := range strings.Fields(yesPhrases.Replace(spaced(words))) {
 		switch {
 		case yesWords[word] || yesParts.MatchString(word):
 			answer = agreed
 		case !besideAYes[word]:
-			return unanswered
+			return unanswered, true
 		}
 	}
-	return answer
+	return answer, false
 }
 
 // saysIf tells the "si" that means if, in Spanish, French and Italian, from the
@@ -200,7 +213,9 @@ const agreementLasts = 10 * time.Minute
 
 // Agreements is what each conversation has been told waits for the user's word,
 // and what they have agreed to since. A target is spelled as exactly as what it
-// covers: a yes to one is no yes to another.
+// covers, and a yes answers the last thing asked before it: "delete the
+// downloads?" gets no guardrail taken down that was refused before it. One is
+// shared by every tool that asks, since the user hears one conversation.
 type Agreements struct {
 	mu    sync.Mutex
 	asked map[string]map[string]time.Time
@@ -224,31 +239,44 @@ func (a *Agreements) Waiting(ctx context.Context, targets ...string) []string {
 		a.asked[session], a.given[session] = map[string]time.Time{}, map[string]bool{}
 	}
 	asked, given := a.asked[session], a.given[session]
+	now, answer := time.Now(), lastAnswer(ctx)
+	var question time.Time // the last one before the answer
 	for target, at := range asked {
-		if time.Since(at) > agreementLasts {
+		if now.Sub(at) > agreementLasts {
 			delete(asked, target)
 			delete(given, target)
+		} else if at.Before(answer.at) && at.After(question) {
+			question = at
 		}
 	}
 	var left []string
 	for _, target := range targets {
 		at, known := asked[target]
-		answer := unanswered
-		if known {
-			answer = answeredSince(ctx, at)
-		}
-		switch {
-		case !known || answer == refused:
-			asked[target] = time.Now()
-			delete(given, target)
-		case answer == agreed:
+		answered := known && at.Before(answer.at)
+		if answered && answer.reply == agreed && at.Equal(question) {
 			given[target] = true
 		}
+		if answered && answer.reply == refused {
+			delete(given, target)
+		}
 		if !given[target] {
+			asked[target] = now
 			left = append(left, target)
 		}
 	}
 	return left
+}
+
+// Spend uses up the user's yes to targets, for what has to be asked again the
+// next time.
+func (a *Agreements) Spend(ctx context.Context, targets ...string) {
+	session := ToolContextFrom(ctx).SessionKey
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, target := range targets {
+		delete(a.asked[session], target)
+		delete(a.given[session], target)
+	}
 }
 
 // CanAsk reports whether the turn on ctx has a user to put a question to: one
@@ -256,5 +284,5 @@ func (a *Agreements) Waiting(ctx context.Context, targets ...string) []string {
 func CanAsk(ctx context.Context) bool { return !HeardAt(ctx).IsZero() }
 
 // OnlyAYes tells the model what counts as the user's agreement.
-const OnlyAYes = "Only a plain yes from the user counts: one with a condition does not, nor one in a message that says something else besides. " +
+const OnlyAYes = "Only a plain yes from the user counts, and only to the last thing you were refused: one with a condition does not, nor one in a message that says something else besides. " +
 	"If they agreed in words that were not recognized, ask with ask_user and the options Yes and No"

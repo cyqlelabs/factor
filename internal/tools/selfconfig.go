@@ -17,11 +17,11 @@ import (
 // schema-validated and persisted atomically. A running gateway watches the
 // file and reloads itself to apply what changed; a plain chat session picks
 // the change up on its next start.
-func NewConfigTools(cfg *config.Config) []Tool {
+func NewConfigTools(cfg *config.Config, agreements *Agreements) []Tool {
 	path := cfg.Path()
 	return []Tool{
 		&configGetTool{path: path},
-		&configSetTool{path: path, running: cfg, agreements: NewAgreements()},
+		&configSetTool{path: path, running: cfg, agreements: agreements},
 	}
 }
 
@@ -58,8 +58,9 @@ func (t *configGetTool) Execute(_ context.Context, args map[string]any) *Result 
 
 type configSetTool struct {
 	path string
-	// running is what this process loaded, which a change is measured against
-	// along with the file: another turn may have written to the file since.
+	// running is what this process loaded. A change is measured against what the
+	// gateway runs on, or this where there is none, along with the file: another
+	// turn may have written to the file since.
 	running    *config.Config
 	agreements *Agreements
 }
@@ -119,16 +120,13 @@ func (t *configSetTool) Execute(ctx context.Context, args map[string]any) *Resul
 // to exactly what it allows, and then tells a running gateway they have.
 func (t *configSetTool) agreed(ctx context.Context, key string, before, after *config.Config) error {
 	loosened := config.Loosened(before, after)
-	if t.running != nil {
-		// The file may hold it already, written there by something else and
-		// held back by the gateway. Setting the key is how the user takes it.
-		for _, l := range config.Loosened(t.running, after) {
-			if l.Touches(key) && !slices.Contains(loosened, l) {
-				loosened = append(loosened, l)
-			}
+	// The file may hold it already, written there by something else and held back
+	// by the gateway. Setting the key is how the user takes it.
+	for _, l := range config.Loosened(config.Applied(t.running), after) {
+		if l.Touches(key) && !slices.Contains(loosened, l) {
+			loosened = append(loosened, l)
 		}
 	}
-	loosened = config.Unapproved(loosened)
 	if len(loosened) == 0 {
 		return nil
 	}
@@ -146,6 +144,7 @@ func (t *configSetTool) agreed(ctx context.Context, key string, before, after *c
 			OnlyAYes+". Do not edit the config file another way", strings.Join(waiting, "; "))
 	}
 	config.Approve(loosened)
+	t.agreements.Spend(ctx, targets...)
 	return nil
 }
 

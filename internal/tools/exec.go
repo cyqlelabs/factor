@@ -37,9 +37,9 @@ var defaultDenyPatterns = []string{
 
 // usersWord are the files that say what the user agreed to, and onlyTheUserAgrees
 // why a tool is refused them.
-var usersWord = []string{config.ApprovalsFile, config.AppliedFile}
+var usersWord = []string{config.ApprovalsFile, config.AppliedFile, config.MCPToolsFile}
 
-const onlyTheUserAgrees = "keeps what the user agreed to, and only their yes changes it: ask them, and set it with config_set"
+const onlyTheUserAgrees = "keeps what the user agreed to, and only their yes changes it: ask them, and use config_set or mcp_approve"
 
 // CommandGuard is the deny-list every path that runs a shell command is
 // checked against. It exists as its own type because there is more than one
@@ -52,20 +52,21 @@ const onlyTheUserAgrees = "keeps what the user agreed to, and only their yes cha
 // A nil guard passes everything, which is what a configuration with the
 // defaults switched off and no custom patterns means.
 type CommandGuard struct {
-	patterns []*regexp.Regexp
-	deletes  *deleteGuard // nil where the defaults are switched off
+	patterns   []*regexp.Regexp
+	deletes    *deleteGuard // nil where the defaults are switched off
+	agreements *Agreements
 }
 
 // NewCommandGuard compiles the deny-list: the built-in catastrophes and the
 // care over deletions when enableDeny is set, plus the user's own patterns
 // either way.
 func NewCommandGuard(workspace string, enableDeny bool, customDeny []string) (*CommandGuard, error) {
-	g := &CommandGuard{}
+	g := &CommandGuard{agreements: NewAgreements()}
 	patterns := customDeny
 	if enableDeny {
 		patterns = append(append([]string{}, defaultDenyPatterns...), platformDenyPatterns...)
 		patterns = append(patterns, customDeny...)
-		g.deletes = newDeleteGuard(workspace)
+		g.deletes = newDeleteGuard(workspace, g.agreements)
 	}
 	for _, p := range patterns {
 		re, err := regexp.Compile(p)
@@ -76,6 +77,10 @@ func NewCommandGuard(workspace string, enableDeny bool, customDeny []string) (*C
 	}
 	return g, nil
 }
+
+// Agreements is what the user has been asked and agreed to, for the other tools
+// that wait for their yes.
+func (g *CommandGuard) Agreements() *Agreements { return g.agreements }
 
 // Check reports why a command is refused, or nil to let it run. dir is where
 // it would run, and ctx the turn asking, which is how a deletion knows whether

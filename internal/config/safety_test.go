@@ -17,6 +17,7 @@ func guarded() *Config {
 	c.Tools.AllowInstall = false
 	c.Cost.Budget = BudgetConfig{SessionUSD: 1, GlobalUSD: 20, Period: "month"}
 	c.Tools.CustomDenyPatterns = []string{`\bdocker\b`}
+	c.Cost.Prices = map[string]Price{"big": {Input: 3, Output: 15}, "small": {Input: 1, Output: 2}}
 	c.Tools.Disabled = []string{"exec", "mouse"}
 	c.Channels = map[string]json.RawMessage{
 		"telegram": json.RawMessage(`{"token":"t","allow_from":["1"]}`),
@@ -34,25 +35,27 @@ func TestLoosenedNamesWhatAChangeAllows(t *testing.T) {
 		key    string
 		says   string
 	}{
-		"workspace limit":   {func(c *Config) { c.Tools.RestrictToWorkspace = false }, "tools.restrict_to_workspace", "changed"},
-		"reading outside":   {func(c *Config) { c.Tools.AllowReadOutsideWorkspace = true }, "tools.allow_read_outside_workspace", "read"},
-		"deny list":         {func(c *Config) { c.Tools.EnableDenyPatterns = false }, "tools.enable_deny_patterns", "destructive"},
-		"installs":          {func(c *Config) { c.Tools.AllowInstall = true }, "tools.allow_install", "installed"},
-		"one more path":     {func(c *Config) { c.Tools.AllowPaths = []string{"/etc"} }, "tools.allow_paths", "/etc"},
-		"a pattern dropped": {func(c *Config) { c.Tools.CustomDenyPatterns = nil }, "tools.custom_deny_patterns", "docker"},
-		"a tool back on":    {func(c *Config) { c.Tools.Disabled = []string{"mouse"} }, "tools.disabled", "exec"},
-		"workspace moved":   {func(c *Config) { c.Agent.Workspace = "/" }, "agent.workspace", "is /"},
-		"a higher cap":      {func(c *Config) { c.Cost.Budget.SessionUSD = 5 }, "cost.budget.session_usd", "up to $5.00, where it stopped at $1.00"},
-		"no cap":            {func(c *Config) { c.Cost.Budget.GlobalUSD = 0 }, "cost.budget.global_usd", "no limit"},
-		"a cap every day":   {func(c *Config) { c.Cost.Budget.Period = "day" }, "cost.budget.period", "every day"},
-		"one more chat":     {section("telegram", `{"token":"t","allow_from":["1","666"]}`), "channels.telegram.allow_from", "666"},
-		"every chat":        {section("telegram", `{"token":"t"}`), "channels.telegram.allow_from", "anyone"},
-		"one more caller":   {section("phone", `{"user_number":"+34600000001","allow_from":["+34600000002","+1666"]}`), "channels.phone.allow_from", "+1666"},
-		"every caller":      {section("phone", `{"user_number":"+34600000001","allow_from":["*"]}`), "channels.phone.allow_from", "anyone"},
-		"someone to call":   {section("phone", `{"user_number":"+34600000001","allow_from":["+34600000002"],"allow_call_to":["+1900"]}`), "channels.phone.allow_call_to", "Factor can call +1900"},
-		"another owner":     {section("phone", `{"user_number":"+1666","allow_from":["+34600000002"]}`), "channels.phone.user_number", "+1666"},
-		"a list for nobody": {section("telegram", `{"token":"t","allow_from":["1","*"]}`), "channels.telegram.allow_from", "* can"},
-		"a new channel":     {section("matrix", `{"allow_from":["@eve"]}`), "channels.matrix.allow_from", "@eve"},
+		"workspace limit":     {func(c *Config) { c.Tools.RestrictToWorkspace = false }, "tools.restrict_to_workspace", "changed"},
+		"reading outside":     {func(c *Config) { c.Tools.AllowReadOutsideWorkspace = true }, "tools.allow_read_outside_workspace", "read"},
+		"deny list":           {func(c *Config) { c.Tools.EnableDenyPatterns = false }, "tools.enable_deny_patterns", "destructive"},
+		"installs":            {func(c *Config) { c.Tools.AllowInstall = true }, "tools.allow_install", "installed"},
+		"one more path":       {func(c *Config) { c.Tools.AllowPaths = []string{"/etc"} }, "tools.allow_paths", "/etc"},
+		"a pattern dropped":   {func(c *Config) { c.Tools.CustomDenyPatterns = nil }, "tools.custom_deny_patterns", "docker"},
+		"a tool back on":      {func(c *Config) { c.Tools.Disabled = []string{"mouse"} }, "tools.disabled", "exec"},
+		"workspace moved":     {func(c *Config) { c.Agent.Workspace = "/" }, "agent.workspace", "is /"},
+		"a higher cap":        {func(c *Config) { c.Cost.Budget.SessionUSD = 5 }, "cost.budget.session_usd", "up to $5.00, where it stopped at $1.00"},
+		"no cap":              {func(c *Config) { c.Cost.Budget.GlobalUSD = 0 }, "cost.budget.global_usd", "no limit"},
+		"a cap every day":     {func(c *Config) { c.Cost.Budget.Period = "day" }, "cost.budget.period", "every day"},
+		"another agent's cap": {func(c *Config) { c.Swarm.MemberDailyUSD = -1 }, "swarm.member_daily_usd", "no limit"},
+		"a free model":        {func(c *Config) { c.Cost.Prices = map[string]Price{"big": {}, "small": {Input: 1, Output: 2}} }, "cost.prices", "count big at $0 in"},
+		"one more chat":       {section("telegram", `{"token":"t","allow_from":["1","666"]}`), "channels.telegram.allow_from", "666"},
+		"every chat":          {section("telegram", `{"token":"t"}`), "channels.telegram.allow_from", "anyone"},
+		"one more caller":     {section("phone", `{"user_number":"+34600000001","allow_from":["+34600000002","+1666"]}`), "channels.phone.allow_from", "+1666"},
+		"every caller":        {section("phone", `{"user_number":"+34600000001","allow_from":["*"]}`), "channels.phone.allow_from", "anyone"},
+		"someone to call":     {section("phone", `{"user_number":"+34600000001","allow_from":["+34600000002"],"allow_call_to":["+1900"]}`), "channels.phone.allow_call_to", "Factor can call +1900"},
+		"another owner":       {section("phone", `{"user_number":"+1666","allow_from":["+34600000002"]}`), "channels.phone.user_number", "+1666"},
+		"a list for nobody":   {section("telegram", `{"token":"t","allow_from":["1","*"]}`), "channels.telegram.allow_from", "* can"},
+		"a new channel":       {section("matrix", `{"allow_from":["@eve"]}`), "channels.matrix.allow_from", "@eve"},
 	} {
 		to := guarded()
 		tc.change(to)
@@ -71,6 +74,12 @@ func TestLoosenedNamesWhatAChangeAllows(t *testing.T) {
 	quiet.Channels["signal"] = json.RawMessage(`{"enabled":false,"allow_from":["*"]}`)
 	if got := Loosened(guarded(), quiet); len(got) != 0 {
 		t.Errorf("a change that allows nothing new: %+v", got)
+	}
+	home, _ := os.UserHomeDir()
+	spelled, loaded := guarded(), guarded()
+	spelled.Agent.Workspace, loaded.Agent.Workspace = "~/ws", filepath.Join(home, "ws")
+	if got := Loosened(spelled, loaded); len(got) != 0 {
+		t.Errorf("one workspace, written two ways: %+v", got)
 	}
 	open := guarded()
 	open.Channels["telegram"] = json.RawMessage(`{"token":"t"}`)
@@ -167,8 +176,15 @@ func TestAReloadStaysOnTheAppliedConfigurationWhileAChangeWaits(t *testing.T) {
 	if loaded().Tools.EnableDenyPatterns {
 		t.Error("the reload kept back what the user agreed to")
 	}
+	if Applied(next).LogLevel != running.LogLevel || !Applied(next).Tools.EnableDenyPatterns {
+		t.Error("another session does not see what the gateway runs on")
+	}
 	DropHandOver()
 	DropHandOver()
+	SpendApprovals()
+	if Applied(next) != next || len(Unapproved(Loosened(running, next))) == 0 {
+		t.Error("a start left something of the last one behind")
+	}
 	if _, err := os.Stat(handOverPath()); err == nil {
 		t.Error("the kept configuration outlived the reload")
 	}

@@ -42,8 +42,8 @@ type deleteGuard struct {
 	*Agreements
 }
 
-func newDeleteGuard(workspace string) *deleteGuard {
-	return &deleteGuard{workspace: workspace, Agreements: NewAgreements()}
+func newDeleteGuard(workspace string, agreements *Agreements) *deleteGuard {
+	return &deleteGuard{workspace: workspace, Agreements: agreements}
 }
 
 // check reports why a command may not delete what it deletes, or nil where it
@@ -73,7 +73,7 @@ func (g *deleteGuard) check(ctx context.Context, command, dir string) error {
 	return fmt.Errorf("nothing was deleted yet: it cannot be undone, so the user has to agree to it first: %s. "+
 		"Before you ask, look for what still uses each one, such as a script, a skill or a scheduled task that names it, "+
 		"and leave out what is used and what you cannot account for: a folder named cache can hold what a program runs on. "+
-		"Then say in your reply what would go and what it is, ask, and end your turn there. Once they agree, run it again, as rm -r: rm -rf is always refused. "+
+		"Put all that should go into one command. Then say in your reply what would go and what it is, ask, and end your turn there. Once they agree, run it again, as rm -r: rm -rf is always refused. "+
 		OnlyAYes+". Do not delete it another way in the meantime", strings.Join(targets, ", "))
 }
 

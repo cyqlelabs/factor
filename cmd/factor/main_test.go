@@ -203,7 +203,7 @@ func writeProxyConfig(t *testing.T, addr, ca string) string {
 // that only exists as a flag never reaches the one Factor worth watching.
 func TestTheProxyCanComeFromTheConfig(t *testing.T) {
 	path := writeProxyConfig(t, "127.0.0.1:9090", "/home/nico/.factor/mitm-ca.pem")
-	addr, ca := resolveProxy("", "", path)
+	addr, ca := resolveProxy("", "", path, config.Load)
 	if addr != "127.0.0.1:9090" || ca != "/home/nico/.factor/mitm-ca.pem" {
 		t.Errorf("resolveProxy = %q, %q; want the pair the config named", addr, ca)
 	}
@@ -214,7 +214,7 @@ func TestTheProxyCanComeFromTheConfig(t *testing.T) {
 // entirely different proxy.
 func TestATypedProxyOutranksTheStoredOne(t *testing.T) {
 	path := writeProxyConfig(t, "127.0.0.1:9090", "/home/nico/.factor/mitm-ca.pem")
-	addr, ca := resolveProxy("127.0.0.1:8080", "", path)
+	addr, ca := resolveProxy("127.0.0.1:8080", "", path, config.Load)
 	if addr != "127.0.0.1:8080" {
 		t.Errorf("addr = %q; want the typed one", addr)
 	}
@@ -231,11 +231,11 @@ func TestAnUnreadableConfigLeavesTheProxyOff(t *testing.T) {
 	if err := os.WriteFile(broken, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if addr, ca := resolveProxy("", "", broken); addr != "" || ca != "" {
+	if addr, ca := resolveProxy("", "", broken, config.Load); addr != "" || ca != "" {
 		t.Errorf("resolveProxy = %q, %q; want nothing from a config that will not parse", addr, ca)
 	}
 	missing := filepath.Join(t.TempDir(), "absent.json")
-	if addr, _ := resolveProxy("", "", missing); addr != "" {
+	if addr, _ := resolveProxy("", "", missing, config.Load); addr != "" {
 		t.Errorf("addr = %q; want nothing when there is no config at all", addr)
 	}
 }

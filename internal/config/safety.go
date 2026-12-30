@@ -26,6 +26,10 @@ type Loosening struct {
 
 // Loosened is what to allows that from does not.
 func Loosened(from, to *Config) []Loosening {
+	x, y := *from, *to // spelled alike: the file may say ~ where a loaded one does not
+	x.normalize()
+	y.normalize()
+	from, to = &x, &y
 	var out []Loosening
 	add := func(key, what string) { out = append(out, Loosening{key, what}) }
 	a, b := from.Tools, to.Tools
@@ -62,6 +66,14 @@ func Loosened(from, to *Config) []Loosening {
 	old, budget := from.Cost.Budget, to.Cost.Budget
 	spend("cost.budget.session_usd", "in one conversation", old.SessionUSD, budget.SessionUSD)
 	spend("cost.budget.global_usd", "in all", old.GlobalUSD, budget.GlobalUSD)
+	spend("swarm.member_daily_usd", "by one agent's tasks in a day", from.Swarm.MemberDailyUSD, to.Swarm.MemberDailyUSD)
+	// Every cap goes by these: a model that costs nothing never meets one.
+	for _, model := range slices.Sorted(maps.Keys(to.Cost.Prices)) {
+		was, known := from.Cost.Prices[model]
+		if now := to.Cost.Prices[model]; !known || now.Input < was.Input || now.Output < was.Output {
+			add("cost.prices", fmt.Sprintf("the spending caps count %s at $%g in and $%g out per million tokens", model, now.Input, now.Output))
+		}
+	}
 	// The same cap over a shorter period allows more.
 	periods := []string{"total", "month", "day"}
 	if old.GlobalUSD > 0 && slices.Index(periods, budget.Period) > slices.Index(periods, old.Period) {
@@ -139,12 +151,14 @@ func (l Loosening) Touches(key string) bool {
 // not picked the change up yet. It looks every few seconds.
 const approvalLasts = 10 * time.Minute
 
-// ApprovalsFile holds what the user agreed to, and AppliedFile what a reload
-// goes on running while they have not, both under Home. The agent's own shell and
-// file tools write neither: that would be agreeing for them.
+// ApprovalsFile holds what the user agreed to, AppliedFile what a reload goes on
+// running while they have not, and MCPToolsFile the MCP tool definitions they
+// accepted, all under Home. The agent's own shell and file tools write none of
+// them: that would be agreeing for them.
 const (
 	ApprovalsFile = "approved-settings.json"
 	AppliedFile   = "applied-config.json"
+	MCPToolsFile  = "mcp-tools.json"
 )
 
 func approvalPath() string { return filepath.Join(Home(), ApprovalsFile) }
@@ -200,11 +214,13 @@ func approvals() map[string]time.Time {
 // A reload reads the file again, so a change the gateway was holding came in with
 // the next one, whatever that was for: the agent's own upgrade tool, a new
 // release, a SIGHUP. So the process that goes leaves the configuration it ran on
-// for the one that comes, which stays on it while the change waits.
+// for the one that comes, which stays on it while the change waits. It is there
+// from the moment a change is held, since a terminal session started after that
+// has only the file, and would find nothing to ask about.
 func handOverPath() string { return filepath.Join(Home(), AppliedFile) }
 
-// HandOver leaves the configuration this process runs on to the one a reload
-// starts, as the file said it.
+// HandOver leaves the configuration the gateway runs on to the process a reload
+// starts, and to the others on this machine, as the file said it.
 func (c *Config) HandOver() error {
 	source := c.source
 	if len(source) == 0 {
@@ -229,10 +245,28 @@ func LoadHandedOver(path string) (*Config, error) {
 	return applied, nil
 }
 
-// DropHandOver ends the reload: whoever starts the gateway next means the file.
-func DropHandOver() {
-	if err := os.Remove(handOverPath()); err != nil && !os.IsNotExist(err) {
-		slog.Warn("could not clear the configuration kept for the reload", "error", err)
+// Applied is the configuration the gateway stays on while a change waits, or
+// running where none does.
+func Applied(running *Config) *Config {
+	if _, err := os.Stat(handOverPath()); err == nil {
+		if applied, err := Load(handOverPath()); err == nil {
+			return applied
+		}
+	}
+	return running
+}
+
+// DropHandOver ends the wait: whoever starts the gateway next means the file.
+func DropHandOver() { forget(handOverPath()) }
+
+// SpendApprovals uses up every yes there is, once a gateway runs on what they
+// were given for. One that outlived it let a scheduled task take the same
+// guardrail down again after the user had put it back.
+func SpendApprovals() { forget(approvalPath()) }
+
+func forget(path string) {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		slog.Warn("could not remove a file the next start reads", "path", path, "error", err)
 	}
 }
 
