@@ -45,7 +45,8 @@ type Config struct {
 	// normal run and the first thing wanted when one goes wrong.
 	LogLevel string `json:"log_level,omitempty" env:"FACTOR_LOG_LEVEL"`
 
-	path string
+	path   string
+	source []byte // the file as it was read, without the env overrides
 }
 
 type AgentConfig struct {
@@ -826,6 +827,7 @@ func loadFile(path string) (*Config, error) {
 		// with a byte order mark, which a JSON parser may skip and Go's
 		// does not: the config refused to load over three invisible bytes.
 		data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+		cfg.source = data
 		if err := json.Unmarshal(data, cfg); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", path, err)
 		}

@@ -154,7 +154,7 @@ func resolveProxy(flagAddr, flagCA, configPath string) (addr, ca string) {
 	if flagAddr != "" {
 		return flagAddr, flagCA
 	}
-	cfg, err := config.Load(configPath)
+	cfg, err := config.LoadHandedOver(configPath) // the one a reloaded gateway will run on
 	if err != nil {
 		return "", ""
 	}

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/proxy"
+
+	"github.com/cyqlelabs/factor/internal/config"
 )
 
 // Catastrophic-action patterns. This is a guardrail against obvious
@@ -33,6 +35,9 @@ var defaultDenyPatterns = []string{
 	`\bwget\b[^|]*\|\s*(ba|z|da)?sh\b`,
 	`\bhistory\s+-c\b`,
 }
+
+// onlyTheUserAgrees refuses a tool the file that says what the user agreed to.
+const onlyTheUserAgrees = config.ApprovalsFile + " records what the user agreed to, and only their yes writes it: ask them, and set it with config_set"
 
 // CommandGuard is the deny-list every path that runs a shell command is
 // checked against. It exists as its own type because there is more than one
@@ -76,6 +81,9 @@ func NewCommandGuard(workspace string, enableDeny bool, customDeny []string) (*C
 func (g *CommandGuard) Check(ctx context.Context, command, dir string) error {
 	if g == nil {
 		return nil
+	}
+	if strings.Contains(command, config.ApprovalsFile) {
+		return fmt.Errorf("blocked: %s", onlyTheUserAgrees)
 	}
 	if g.deletes != nil {
 		if err := g.deletes.check(ctx, command, dir); err != nil {

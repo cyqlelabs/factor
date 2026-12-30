@@ -77,7 +77,11 @@ func Loosened(from, to *Config) []Loosening {
 				continue
 			}
 			for _, who := range added(before[key], after[key]) {
-				add("channels."+name+"."+key, who+" can use "+name)
+				what := who + " can use " + name
+				if key == "allow_call_to" {
+					what = "Factor can call " + who + " over " + name
+				}
+				add("channels."+name+"."+key, what)
 			}
 		}
 	}
@@ -100,7 +104,11 @@ func reach(channel string, raw json.RawMessage) map[string][]string {
 		return nil
 	}
 	from := section.AllowFrom
-	if slices.Contains(from, "*") || channel == "telegram" && len(from) == 0 {
+	open := slices.Contains(from, "*")
+	if channel == "telegram" { // which has no wildcard, and is open with no list
+		open = len(from) == 0
+	}
+	if open {
 		from = []string{everyone}
 	}
 	out := map[string][]string{"allow_from": from, "allow_call_to": section.AllowCallTo}
@@ -131,7 +139,11 @@ func (l Loosening) Touches(key string) bool {
 // not picked the change up yet. It looks every few seconds.
 const approvalLasts = 10 * time.Minute
 
-func approvalPath() string { return filepath.Join(Home(), "approved-settings.json") }
+// ApprovalsFile holds what the user agreed to, under Home. The agent's own
+// shell and file tools do not write it: that would be agreeing for them.
+const ApprovalsFile = "approved-settings.json"
+
+func approvalPath() string { return filepath.Join(Home(), ApprovalsFile) }
 
 // Approve records that the user agreed to exactly these, for the gateway to
 // find when it sees the file change. It is on disk because the process that
@@ -179,6 +191,45 @@ func approvals() map[string]time.Time {
 	}
 	maps.DeleteFunc(approved, func(_ string, at time.Time) bool { return time.Since(at) > approvalLasts })
 	return approved
+}
+
+// A reload reads the file again, so a change the gateway was holding came in with
+// the next one, whatever that was for: the agent's own upgrade tool, a new
+// release, a SIGHUP. So the process that goes leaves the configuration it ran on
+// for the one that comes, which stays on it while the change waits.
+func handOverPath() string { return filepath.Join(Home(), "applied-config.json") }
+
+// HandOver leaves the configuration this process runs on to the one a reload
+// starts, as the file said it.
+func (c *Config) HandOver() error {
+	source := c.source
+	if len(source) == 0 {
+		source = []byte("{}")
+	}
+	return os.WriteFile(handOverPath(), source, 0o600)
+}
+
+// LoadHandedOver is Load, except after a reload whose file takes down a guardrail
+// the user has not agreed to losing, or cannot be read: then it is the
+// configuration the process before ran on.
+func LoadHandedOver(path string) (*Config, error) {
+	next, err := Load(path)
+	if _, none := os.Stat(handOverPath()); none != nil {
+		return next, err
+	}
+	applied, unreadable := Load(handOverPath())
+	if unreadable != nil || err == nil && len(Unapproved(Loosened(applied, next))) == 0 {
+		return next, err
+	}
+	applied.path = path
+	return applied, nil
+}
+
+// DropHandOver ends the reload: whoever starts the gateway next means the file.
+func DropHandOver() {
+	if err := os.Remove(handOverPath()); err != nil && !os.IsNotExist(err) {
+		slog.Warn("could not clear the configuration kept for the reload", "error", err)
+	}
 }
 
 // Describe joins what a change allows into one line.
