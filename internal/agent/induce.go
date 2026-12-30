@@ -92,10 +92,11 @@ type induceCandidate struct {
 	runs string
 }
 
-// shellRun is a command that worked, and where it ran.
+// shellRun is a command that worked, where it ran, and how long it was given.
 type shellRun struct {
 	Command string
 	Dir     string
+	Timeout int
 }
 
 // scriptMinChars is how long a command has to be before a file of it says more
@@ -279,6 +280,10 @@ func (l *Loop) induceIdleSessions(ctx context.Context) {
 		l.wg.Add(1)
 		go func(key string, cand induceCandidate) {
 			defer l.wg.Done()
+			// One at a time: two that taught the same skill would each merge
+			// into the version the other is replacing.
+			l.learnMu.Lock()
+			defer l.learnMu.Unlock()
 			cctx, cancel := context.WithTimeout(ctx, 4*time.Minute) // up to two calls
 			defer cancel()
 			// The induction is spent on this session's behalf, so the tool
@@ -383,7 +388,9 @@ func (l *Loop) induce(ctx context.Context, sessionKey string, cand induceCandida
 	if err := refuseFailedSteps(name, body, failed); err != nil {
 		return err
 	}
+	over := ""
 	if at := slices.IndexFunc(learned, func(s skills.Skill) bool { return s.Name == name }); at >= 0 {
+		_, over, _ = skills.LearnedFile(root, learned[at].Path)
 		desc, body, learn, err = l.mergeSkill(ctx, learned[at], desc, body, failed)
 		if err != nil {
 			return fmt.Errorf("keeping the version of %q there is: %w", name, err)
@@ -410,11 +417,14 @@ func (l *Loop) induce(ctx context.Context, sessionKey string, cand induceCandida
 		if script.Dir != "" {
 			line += " with working_dir " + script.Dir
 		}
+		if script.Timeout > 0 {
+			line += fmt.Sprintf(" with timeout_secs %d", script.Timeout)
+		}
 		if !strings.Contains(body, line) { // a merge keeps the one there is
 			body += "\n\n" + line
 		}
 	}
-	path, existed, err := skills.WriteLearnedWith(root, name, desc, body, files)
+	path, existed, err := skills.WriteLearnedWith(root, name, desc, body, files, over)
 	if err != nil {
 		return err
 	}
@@ -545,7 +555,8 @@ func renderRecipe(turn []provider.Message, savable func(shellRun) bool) (string,
 	var runs []shellRun
 	text := renderCalls(turn, func(at int, tc provider.ToolCall) string {
 		args := wholeArgs(tc.Args)
-		run := shellRun{Command: strings.TrimSpace(tools.StringArg(tc.Args, "command")), Dir: tools.StringArg(tc.Args, "working_dir")}
+		run := shellRun{Command: strings.TrimSpace(tools.StringArg(tc.Args, "command")), Dir: tools.StringArg(tc.Args, "working_dir"),
+			Timeout: tools.IntArg(tc.Args, "timeout_secs", 0)}
 		if tc.Name == "exec" && succeeded(turn[at+1:], tc.ID) && savable(run) {
 			runs = append(runs, run)
 			args += fmt.Sprintf(" [run %d]", len(runs))

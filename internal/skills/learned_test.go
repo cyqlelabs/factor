@@ -236,7 +236,7 @@ func TestRevertHasToHaveAVersionToGoBackTo(t *testing.T) {
 		t.Errorf("a proven version was put back: %v", err)
 	}
 	stale := version()
-	if _, _, err := WriteLearnedWith(root, "deploy", "d", "2. second", map[string]string{"run-1.sh": "echo"}); err != nil {
+	if _, _, err := WriteLearnedWith(root, "deploy", "d", "2. second", map[string]string{"run-1.sh": "echo"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := Revert(root, "deploy", stale); !errors.Is(err, ErrSkillChanged) {
@@ -265,7 +265,10 @@ func TestRevertHasToHaveAVersionToGoBackTo(t *testing.T) {
 	if err := Revert(root, "deploy", version()); !errors.Is(err, ErrNothingToRevertTo) {
 		t.Errorf("a quarantined version was kept as a good one: %v", err)
 	}
-	if _, _, err := WriteLearnedWith(root, "deploy", "d", "4. fourth", map[string]string{"no/dir": "x"}); err == nil {
+	if _, _, err := WriteLearnedWith(root, "deploy", "d", "4. fourth", nil, "0123"); !errors.Is(err, ErrSkillChanged) {
+		t.Errorf("an update made for another version was written: %v", err)
+	}
+	if _, _, err := WriteLearnedWith(root, "deploy", "d", "4. fourth", map[string]string{"no/dir": "x"}, ""); err == nil {
 		t.Error("a file that could not be written went unreported")
 	}
 	if _, err := Body(filepath.Join(root, "none", "SKILL.md")); err == nil {
