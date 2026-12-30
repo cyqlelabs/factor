@@ -1,0 +1,97 @@
+package tools
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestOnlyAClearYesIsAnAgreement(t *testing.T) {
+	for want, said := range map[reply][]string{
+		agreed: {
+			"yes", "Yes.", "ok", "OK, go ahead", "sure, do it", "Delete them", "no problem, go ahead",
+			"sí, dale", "Sí", "dale", "borralos", "Está bien", "no hay problema", "sim, pode", "oui, vas-y", "D’accord",
+			"va bene", "ja, mach das", "si", "si, dale", "Si por favor", "tak", "да, удаляй", "evet", "好的", "可以", "はい、お願いします", "네", "ใช่", "نعم", "👍", "👍🏽", "✅️",
+		},
+		refused: {
+			"no", "NO, do not delete that, those are my photos", "don't", "Don’t touch it", "wait", "stop",
+			"yes, but not the photos", "yes except the second one", "ok, later", "yes, only the first one", "yes if it is old", "ok when you finish",
+			"si es viejo, borralo", "dale, si no lo usa nadie", "sí, solo el primero", "oui, si c'est vieux", "ja, wenn es alt ist", "no, dejalo", "sí, pero esperá", "dejalos",
+			"não", "non merci", "nein", "ja, aber nicht das", "нет", "hayır", "不要", "不可以", "いいえ", "아니요", "ไม่", "لا", "👎",
+		},
+		unanswered: {
+			"", "what is in there?", "is that ok?", "ok, what would that free?", "¿sí?", "how big is it", "play some music", "gracias", "可以吗？",
+		},
+	} {
+		for _, words := range said {
+			if got := readReply(words); got != want {
+				t.Errorf("%q read as %d, want %d", words, got, want)
+			}
+		}
+	}
+}
+
+func TestANoIsNotAnAgreement(t *testing.T) {
+	g, _, workspace := deleteWorld(t)
+	ctx, heard := spokenTo("telegram:7")
+	refusedNow := func(when string) {
+		t.Helper()
+		if err := g.Check(ctx, "rm -r ~/photos", workspace); err == nil || !strings.Contains(err.Error(), "has to agree") {
+			t.Fatalf("%s: %v", when, err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	refusedNow("before anybody was asked")
+	heard.Mark("NO, do not delete that, those are my photos")
+	refusedNow("after a no")
+	heard.Mark("what's the weather like")
+	refusedNow("after a message about something else")
+
+	heard.Mark("sí, dale")
+	if err := g.Check(ctx, "rm -r ~/photos", workspace); err != nil {
+		t.Fatalf("after a yes: %v", err)
+	}
+	heard.Mark("and check the disk afterwards")
+	if err := g.Check(ctx, "rm -r ~/photos", workspace); err != nil {
+		t.Fatalf("a message about something else took the yes back: %v", err)
+	}
+	time.Sleep(time.Millisecond)
+	heard.Mark("no, stop")
+	refusedNow("after the yes was taken back")
+}
+
+// The yes that counts is one said after the question, wherever the no was.
+func TestAYesFromBeforeTheQuestionDoesNotCount(t *testing.T) {
+	a := NewAgreements()
+	ctx, heard := spokenTo("telegram:7")
+	heard.Mark("yes")
+	time.Sleep(time.Millisecond)
+	if left := a.Waiting(ctx, "x", "y"); !slices.Equal(left, []string{"x", "y"}) {
+		t.Fatalf("waiting = %v", left)
+	}
+	time.Sleep(time.Millisecond)
+	heard.Mark("yes")
+	if left := a.Waiting(ctx, "x", "z"); !slices.Equal(left, []string{"z"}) {
+		t.Fatalf("waiting = %v: a yes covers what was asked and nothing else", left)
+	}
+}
+
+func TestAFileNamedToBeKeptIsNotDeleted(t *testing.T) {
+	g, _, workspace := deleteWorld(t)
+	ctx, heard := spokenTo("telegram:7")
+	heard.Mark("do not touch old.log")
+	if err := g.Check(ctx, "rm ~/old.log", workspace); err == nil {
+		t.Error("a file the user asked to keep went because they had named it")
+	}
+}
+
+func TestNobodyToAskIsKnown(t *testing.T) {
+	if CanAsk(context.Background()) {
+		t.Error("a turn nobody has spoken to has somebody to ask")
+	}
+	if ctx, _ := spokenTo("cli:x"); !CanAsk(ctx) {
+		t.Error("a turn the user has spoken to has nobody to ask")
+	}
+}

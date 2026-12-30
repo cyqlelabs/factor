@@ -205,15 +205,27 @@ type heardKey struct{}
 
 // Heard is the last thing the user said to a turn and when: the message that
 // started it, one sent while it ran, or the answer to a question it asked.
-type Heard struct{ last atomic.Pointer[heard] }
+type Heard struct {
+	last atomic.Pointer[heard]
+	// answer is the last thing they said that was a yes or a no. It outlives a
+	// message about something else, which answers nothing.
+	answer atomic.Pointer[heard]
+}
 
 type heard struct {
 	words string
 	at    time.Time
+	reply reply
 }
 
 // Mark records what the user has just said.
-func (h *Heard) Mark(words string) { h.last.Store(&heard{words: words, at: time.Now()}) }
+func (h *Heard) Mark(words string) {
+	said := &heard{words: words, at: time.Now(), reply: readReply(words)}
+	h.last.Store(said)
+	if said.reply != unanswered {
+		h.answer.Store(said)
+	}
+}
 
 // WithHeard installs h on the turn that runs under ctx.
 func WithHeard(ctx context.Context, h *Heard) context.Context {
@@ -226,6 +238,17 @@ func HeardAt(ctx context.Context) time.Time { return lastHeard(ctx).at }
 
 // heardWords is what the user last said to the turn on ctx.
 func heardWords(ctx context.Context) string { return lastHeard(ctx).words }
+
+// answeredSince is whether the user has said yes or no to the turn on ctx since
+// a moment, going by the last time they did.
+func answeredSince(ctx context.Context, since time.Time) reply {
+	if h, ok := ctx.Value(heardKey{}).(*Heard); ok {
+		if said := h.answer.Load(); said != nil && said.at.After(since) {
+			return said.reply
+		}
+	}
+	return unanswered
+}
 
 func lastHeard(ctx context.Context) heard {
 	if h, _ := ctx.Value(heardKey{}).(*Heard); h != nil {
