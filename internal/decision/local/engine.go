@@ -5,6 +5,15 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+
+	"github.com/cyqlelabs/factor/internal/machine"
+)
+
+// What this machine is, as seams: a test answers for one it is not running on.
+var (
+	hasAVX2     = machine.HasAVX2
+	totalMB     = machine.TotalMB
+	availableMB = machine.AvailableMB
 )
 
 // Two models answer the same contract. Laya is the 300M multilingual

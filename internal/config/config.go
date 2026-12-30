@@ -12,6 +12,8 @@ import (
 	"sync"
 
 	"github.com/caarlos0/env/v11"
+
+	"github.com/cyqlelabs/factor/internal/machine"
 )
 
 const Version = 1
@@ -420,6 +422,12 @@ const (
 	// MaxMemoryMaxRSSMB is the cap.
 	MaxMemoryMaxRSSMB = 4096
 )
+
+// totalMemoryMB is what this machine has, or zero when it cannot be read.
+var totalMemoryMB = func() int {
+	mb, _ := machine.TotalMB()
+	return mb
+}
 
 // DefaultMemoryMaxRSSMB is the ceiling for this machine.
 func DefaultMemoryMaxRSSMB() int {
