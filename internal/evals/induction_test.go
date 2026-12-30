@@ -159,6 +159,42 @@ func TestInductionSeesWholeCommandsAndHowTheTurnEnded(t *testing.T) {
 	}
 }
 
+// A skill refined by a later task keeps what that task had no reason to
+// mention. The model here can only merge what it was shown.
+func TestAnUpdatedSkillKeepsWhatItAlreadySaid(t *testing.T) {
+	const pitfall = "- the export fails above 10,000 rows: split it by month"
+	const better = "3. read_file the summary before sending it"
+	e := newEnv(t, nil)
+	e.chat.fn = calling(e.fourReads(), func(req *provider.Request) string {
+		if isInduction(req) {
+			return "LEARN\nname: monthly-report\ndescription: send the report\n---\n1. read_file the export\n" + better
+		}
+		reply := "LEARN\nname: monthly-report\ndescription: build and send the report\n---\n1. read_file the export\n"
+		for _, line := range []string{better, "## Pitfalls", pitfall} {
+			if strings.Contains(userText(req), line) {
+				reply += line + "\n"
+			}
+		}
+		return reply
+	})
+	path, _, err := skills.WriteLearned(filepath.Join(e.workspace, "skills"), "monthly-report", "build the report",
+		"1. read_file the export\n\n## Pitfalls\n"+pitfall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.say("cli:local", "send the monthly report"); err != nil {
+		t.Fatal(err)
+	}
+	e.goQuiet()
+	body, err := skills.Body(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, pitfall) || !strings.Contains(body, better) {
+		t.Errorf("the updated skill says\n%s", body)
+	}
+}
+
 // noteTool accepts any text and does nothing with it.
 type noteTool struct{}
 

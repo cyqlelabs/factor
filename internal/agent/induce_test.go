@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -253,7 +254,7 @@ func TestInduceCapBlocksNewAllowsUpdate(t *testing.T) {
 	defer func(old int) { maxLearnedSkills = old }(maxLearnedSkills)
 	maxLearnedSkills = 1
 
-	h := newHarness(t, learnReply("newbie"), learnReply("existing"))
+	h := newHarness(t, learnReply("newbie"), learnReply("existing"), learnReply("existing"))
 	root := skillsRoot(h)
 	if _, _, err := skills.WriteLearned(root, "existing", "already here", "old body"); err != nil {
 		t.Fatal(err)
@@ -270,6 +271,58 @@ func TestInduceCapBlocksNewAllowsUpdate(t *testing.T) {
 	}
 	if !strings.Contains(h.chat.requests[0].Messages[1].Content, "library is full") {
 		t.Fatal("cap not stated in the prompt")
+	}
+}
+
+// An update is merged into the version it replaces, and a merge that does not
+// come back whole changes nothing.
+func TestAnUpdateIsMergedIntoTheVersionThereIs(t *testing.T) {
+	const old = "1. call probe\n2. never skip the checksum"
+	update := final("LEARN\nname: routine\ndescription: new use\n---\n1. call probe twice")
+	merged := final("LEARN\nname: whatever\ndescription: old and new use\n---\n1. call probe twice\n2. never skip the checksum")
+	for name, tc := range map[string]struct {
+		merge   func(*provider.Request) (*provider.Response, error)
+		failed  string
+		changed bool
+		failing bool
+	}{
+		"merged":        {merge: merged, changed: true},
+		"nothing added": {merge: final("SKIP")},
+		"cut short": {failing: true, merge: func(*provider.Request) (*provider.Response, error) {
+			return &provider.Response{Content: "LEARN\nname: routine\ndescription: d\n---\n1. call", FinishReason: "length"}, nil
+		}},
+		"budget spent": {merge: func(*provider.Request) (*provider.Response, error) {
+			return nil, &cost.BudgetError{Scope: "session", Spent: 1, Limit: 1}
+		}},
+		"provider down":            {failing: true, merge: func(*provider.Request) (*provider.Response, error) { return nil, errors.New("down") }},
+		"a failed tool in a step":  {failing: true, failed: "scraper", merge: final("LEARN\nname: routine\ndescription: d\n---\n1. run scraper\n2. call probe")},
+		"a reply in another shape": {failing: true, merge: final("1. call probe twice")},
+	} {
+		h := newHarness(t, update, tc.merge)
+		path, _, err := skills.WriteLearned(skillsRoot(h), "routine", "old use", old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = h.loop.induce(context.Background(), "cli:x", induceCandidate{task: "t", transcript: "tr", failedTools: tc.failed})
+		if (err != nil) != tc.failing {
+			t.Errorf("%s: err = %v", name, err)
+		}
+		asked := h.chat.requests[len(h.chat.requests)-1].Messages[1].Content
+		if !strings.Contains(asked, "never skip the checksum") || !strings.Contains(asked, "call probe twice") || strings.Contains(asked, "scraper") != (tc.failed != "") {
+			t.Errorf("%s: the merge was asked with\n%s", name, asked)
+		}
+		body, err := skills.Body(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changed := strings.Contains(body, "twice"); changed != tc.changed || !strings.Contains(body, "never skip the checksum") {
+			t.Errorf("%s: the skill now says\n%s", name, body)
+		}
+	}
+
+	h := newHarness(t)
+	if _, _, _, err := h.loop.mergeSkill(context.Background(), skills.Skill{Path: "/nonexistent"}, "d", "b", nil); err == nil {
+		t.Error("merged with a version that cannot be read")
 	}
 }
 
