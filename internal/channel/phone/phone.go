@@ -138,6 +138,7 @@ func (p *Phone) Toolset() []tools.Tool {
 	set := []tools.Tool{
 		&smsTool{phone: p},
 		&callTool{phone: p},
+		hangUpTool{},
 	}
 	if p.speakers != nil {
 		set = append(set, &speakers.Tool{Store: p.speakers})
@@ -312,7 +313,7 @@ func (p *Phone) placeCall(ctx context.Context, to, goal, firstMessage string, fr
 	if err != nil {
 		return "", err
 	}
-	p.bridge.registerOutbound(callID, to, goal, from)
+	p.bridge.registerOutbound(callID, to, goal, firstMessage, from)
 	slog.Info("outbound call placed", "call", callID, "to", to)
 	return callID, nil
 }

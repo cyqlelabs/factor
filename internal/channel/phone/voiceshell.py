@@ -149,12 +149,12 @@ def twilio_hangup_request(call_sid: str):
 def carrier_hangup(call_sid: str) -> None:
     """End a call at the carrier.
 
-    Used for callers who are not allowed to reach the agent and for calls that
-    have run past max_call_minutes — Patter exposes no hook for either, so the
-    carrier's own API is the lever. call_sid is Patter's call id, which is the
-    Call SID on Twilio and the call control id on Telnyx; a mismatch is logged
-    rather than raised, since neither guardrail is worth dropping a live call
-    over."""
+    Used once Factor has said goodbye, for callers who are not allowed to reach
+    it, and for calls that have run past max_call_minutes. Patter exposes no hook
+    for any of them, so the carrier's own API is the lever. call_sid is Patter's
+    call id, which is the Call SID on Twilio and the call control id on Telnyx; a
+    mismatch is logged rather than raised, since none of them is worth dropping a
+    live call over."""
     if not call_sid:
         return
     name = CARRIER.get("name")
@@ -435,6 +435,7 @@ def converse(*, agent, audio_sender, call_id, **_):
         read_early=bool(CFG.get("read_early")),
         ask=lambda question, voices: phonecall.ask_agent(
             bridge_client(), BRIDGE_URL, BRIDGE_TOKEN, call_id, live["peer"], question, voices),
+        hang_up=lambda: asyncio.to_thread(carrier_hangup, call_id),
         said=said,
         log=log,
     )

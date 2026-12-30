@@ -272,7 +272,8 @@ func mediumBriefing(channel string) string {
 		return "This reply is spoken aloud on the user's speakers, not read. Compose it to be said: no markdown, no lists, no code, no bare URLs, and a couple of sentences rather than a page. Anything long or written goes through message_user instead."
 	case "phone":
 		return "This reply is spoken aloud on a live phone call, not read. Compose it to be said — no markdown, no lists, no code — lead with the answer, and keep it short: the user is holding a phone and can hang up mid-sentence. " +
-			"The caller hears this reply and nothing else. voice_say and room act on the microphone and speakers of the machine at home, not on the line, so use them only when asked for something there."
+			"The caller hears this reply and nothing else. voice_say and room act on the microphone and speakers of the machine at home, not on the line, so use them only when asked for something there. " +
+			"You end the call, not the caller: once they say goodbye, or what you called for is done and they have nothing more, use phone_hang_up, which says your goodbye and hangs up. Saying goodbye without it leaves the line open. A reply that answers or asks something is never the last one: wait for what they say to it. Nor is a thank-you or a pause in the middle of something the end."
 	case "cron":
 		return "This is a scheduled job running with nobody watching. Its reply is delivered to whichever chat the user last used, so it has to stand on its own: say what ran and what came of it, without leaning on a conversation the reader was not part of."
 	}

@@ -17,7 +17,7 @@ func errNotAllowed(to string) error {
 	return fmt.Errorf("%s is not on the outbound allowlist; it has to be added to channels.phone.allow_call_to first", to)
 }
 
-// These two tools are how the agent reaches out on its own: a text for
+// smsTool and callTool are how the agent reaches out on its own: a text for
 // anything that can wait to be read, a call for anything that cannot. Both are
 // bounded by the outbound allowlist, which defaults to the owner alone — a
 // model that can be talked into dialling arbitrary numbers is a toll-fraud
@@ -109,6 +109,41 @@ func (t *callTool) Execute(ctx context.Context, args map[string]any) *tools.Resu
 		return tools.Errorf("could not place the call: %v", t.phone.redact(err))
 	}
 	return tools.Textf("Dialling %s now (call %s). You will be told how it went when it ends; reply to the user now.", to, callID)
+}
+
+// hangUpTool ends the call the turn is speaking on. It carries the goodbye
+// because a model that calls a tool mostly writes nothing beside it, and asking
+// it again for one is seconds of silence.
+type hangUpTool struct{}
+
+func (hangUpTool) Name() string { return "phone_hang_up" }
+func (hangUpTool) Description() string {
+	return "Say goodbye and end the phone call you are on. Use it when the caller says goodbye, or when what you called for is done and they have nothing more. Never in the reply that answers a question of theirs, even if they had begun to say goodbye: they may have more to say to it. The call ends once they have heard you, and stays up if they say something else. It works only during a call."
+}
+func (hangUpTool) Parameters() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"goodbye": map[string]any{"type": "string", "description": "The last thing you say, in one short sentence in the language of the call. It is said for you: write nothing beside this call, and ask nothing in it"},
+		},
+		"required": []any{"goodbye"},
+	}
+}
+
+func (hangUpTool) Execute(ctx context.Context, args map[string]any) *tools.Result {
+	call, onCall := ctx.Value(liveCallKey{}).(*liveCall)
+	if !onCall {
+		return tools.Errorf("there is no call to end: this turn is not running on one")
+	}
+	goodbye := strings.TrimSpace(tools.StringArg(args, "goodbye"))
+	if goodbye == "" {
+		return tools.Errorf("goodbye is empty; nobody is hung up on without one")
+	}
+	return &tools.Result{
+		ForLLM: "Your goodbye was said. The call ends unless they say something else.",
+		Reply:  goodbye,
+		Ended:  func() { call.over = true },
+	}
 }
 
 // target resolves and authorizes a destination, defaulting to the owner. An

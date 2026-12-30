@@ -408,7 +408,8 @@ The rails are closed by default, because anyone can dial a number and every minu
 costs money: only `user_number` may call in or be dialed, calls end at
 `max_call_minutes`, and transfer is off. `phone_sms` sends a text and `phone_call`
 dials, reporting the outcome and a transcript tail into the conversation that asked.
-Ask on a call to be called back and Factor dials once you have hung up.
+Ask on a call to be called back and Factor dials once you have hung up. Say goodbye
+and it hangs up for you, as it does after a minute of silence.
 
 On a local speech tier Factor also recognizes who is calling. Anyone it knows at the
 microphone is known on the phone, and the reverse; a new caller says their name, talks

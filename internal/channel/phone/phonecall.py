@@ -64,6 +64,12 @@ FRAME_S = 0.1
 # How long after Factor's last word its echo can still be starting.
 ECHO_S = 0.5
 
+# How long the caller has after a goodbye to add something before the line closes.
+LAST_WORD_S = 1.5
+# And how long a line on which nobody says a word is kept: somebody put the phone
+# down, or the agent said goodbye and did not hang up.
+SILENCE_S = 60.0
+
 
 def _ulaw_sample(code: int) -> int:
     code = ~code & 0xFF
@@ -322,6 +328,22 @@ def is_echo(heard: str, saying: str) -> bool:
     return sum(block.size for block in matcher.get_matching_blocks()) >= 0.8 * len(words)
 
 
+# What people say as they hang up. An answer to it would be a second goodbye.
+_FAREWELLS = frozenset(
+    "bye goodbye thanks thank you ok okay good night later see too "
+    "chau chao adiós adios gracias muchas listo dale bueno hasta luego mañana pronto "
+    "igualmente vos tú también buenas noches abrazo beso suerte".split())
+
+
+def is_farewell(heard: str, goodbye: str) -> bool:
+    """Whether the caller only said goodbye back, in words of the list or in
+    those of the goodbye itself, whatever its language. Short ones are left out
+    of the second: "no" and "qué" are not goodbyes for having been in one."""
+    words = set(re.findall(r"\w+", heard.lower()))
+    said = {word for word in re.findall(r"\w+", goodbye.lower()) if len(word) > 3}
+    return bool(words) and words <= _FAREWELLS | said
+
+
 @dataclasses.dataclass
 class Sentence:
     """One stretch of the caller speaking."""
@@ -337,10 +359,10 @@ class Conversation:
     """Runs one call for Patter, which only carries its audio."""
 
     def __init__(self, *, sender, voice, bytes_per_s, greeting, apology, vad, transcribe, read_early, ask,
-                 said, log) -> None:
+                 hang_up, said, log) -> None:
         self.audio_sender = sender
         self._tts, self._greeting, self._apology = voice, greeting, apology
-        self._ask, self._said, self._log = ask, said, log
+        self._ask, self._hang_up, self._said, self._log = ask, hang_up, said, log
         self._voice = Voice(sender, bytes_per_s)
         self._listener = Listener(vad, transcribe, read_early, self._started, self._finished)
         self._line = asyncio.Lock()  # frames and the silence put between them
@@ -353,14 +375,17 @@ class Conversation:
         self._saying = ""  # what is being spoken, or was last
         self._over_us = False
         self._leaving = False
+        self._ending = False  # Factor has said goodbye
+        self._hearing = False  # a sentence is being read
+        self._last_word = 0.0  # when somebody last said something
         self._tasks: list[asyncio.Task] = []
 
     # What Patter's stream bridges call.
 
     async def start(self) -> None:
-        self._last_frame = time.monotonic()
+        self._last_frame = self._last_word = time.monotonic()
         self._tasks = [asyncio.create_task(work) for work in
-                       (self._voice.run(), self._fill_gaps(), self._converse())]
+                       (self._voice.run(), self._fill_gaps(), self._converse(), self._mind_silence())]
         if self._greeting:
             self._answering = asyncio.create_task(self._announce(self._greeting))
 
@@ -423,12 +448,18 @@ class Conversation:
 
     async def _converse(self) -> None:
         while True:
+            self._hearing = False
             sentences = [await self._sentences.get()]
+            self._hearing = True
             while not self._sentences.empty():
                 sentences.append(self._sentences.get_nowait())
             read = [await self._text(sentence) for sentence in sentences]
             text = " ".join(filter(None, read))
             if text:
+                self._last_word = time.monotonic()
+            if self._ending and is_farewell(text, self._saying):
+                self._log("the caller said goodbye too")
+            elif text:
                 # Factor's own voice may be in a sentence said over it.
                 voices = " ".join(s.voice for s in sentences if s.voice and not s.over_us)
                 await self._stop_answering()
@@ -494,14 +525,18 @@ class Conversation:
                 async with contextlib.aclosing(writing) as words:
                     async for more in words:
                         self._unanswered = ""
+                        if more is HANG_UP:
+                            self._ending = True
+                            continue
                         for piece in sentences.rest() if more is None else sentences.push(more):
                             await say(piece)
             except Exception as exc:  # noqa: BLE001 - the caller can ask again
                 self._log("the reply was cut short", error=repr(exc))
-                self._unanswered = ""
+                self._unanswered, self._ending = "", False
                 await say(self._apology)
             await self._voice.finished()
         finally:
+            self._last_word = time.monotonic()
             heard = [piece for begins, piece in spoken if self._voice.reached(begins)]
             if heard:
                 await self._said("assistant", " ".join(heard))
@@ -511,6 +546,7 @@ class Conversation:
             self._answering.cancel()
             await asyncio.gather(self._answering, return_exceptions=True)
         self._voice.drop()
+        self._ending = False
 
     async def _answer(self, question: str, voices: str, text: str, ended: float) -> None:
         read = time.monotonic()
@@ -525,11 +561,39 @@ class Conversation:
 
         await self._said("user", text)
         await self._speak(self._ask(question, voices), started)
+        if self._ending:
+            await self._end()
+
+    # Hanging up.
+
+    def _busy(self) -> bool:
+        """Whether the caller is speaking, or is owed an answer by another task."""
+        return (self._listener.speaking or self._hearing or not self._sentences.empty()
+                or self._answering not in (None, asyncio.current_task()) and not self._answering.done())
+
+    async def _mind_silence(self) -> None:
+        while self._busy() or time.monotonic() - self._last_word < SILENCE_S:
+            await asyncio.sleep(TICK_S)
+        self._log("nobody has said a word for a while; hanging up")
+        await self._hang_up()
+
+    async def _end(self) -> None:
+        """Hang up once the caller has had the time to add something."""
+        quiet = 0.0
+        while quiet < LAST_WORD_S:
+            await asyncio.sleep(TICK_S)
+            quiet = 0.0 if self._busy() else quiet + TICK_S
+        self._log("said goodbye; hanging up")
+        await self._hang_up()
+        self._ending = False  # the carrier refused, or this task would be gone
+
+
+HANG_UP = object()  # among an answer's words: the call is over once it is heard
 
 
 async def ask_agent(client, url: str, token: str, call_id: str, caller: str, question: str, voices: str):
     """Put a question to the agent and yield its answer as it is written, then
-    None once it is complete."""
+    None once it is complete, with HANG_UP before it where it is a goodbye."""
     async with client.stream(
         "POST", url + "/v1/chat/completions",
         headers={"Authorization": "Bearer " + token, "X-Factor-Call-Id": call_id, "X-Factor-Caller": caller,
@@ -541,9 +605,12 @@ async def ask_agent(client, url: str, token: str, call_id: str, caller: str, que
             data = line.removeprefix("data: ")
             if data == line or data == "[DONE]":
                 continue
-            words = json.loads(data)["choices"][0]["delta"].get("content")
+            choice = json.loads(data)["choices"][0]
+            words = choice["delta"].get("content")
             if words:
                 yield words
+            if choice.get("finish_reason") == "hang_up":
+                yield HANG_UP
     yield None
 
 

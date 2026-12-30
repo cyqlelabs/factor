@@ -127,6 +127,7 @@ func (r *Registry) Execute(ctx context.Context, name string, args map[string]any
 		if result != nil {
 			result.ForLLM = capResult(name, r.filter(result.ForLLM))
 			result.ForUser = r.filter(result.ForUser)
+			result.Reply = r.filter(result.Reply)
 		}
 	}()
 

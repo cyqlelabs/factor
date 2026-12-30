@@ -46,6 +46,7 @@ type callInfo struct {
 	To        string
 	Direction string
 	Goal      string
+	Opening   string // the words the call opened with, where it was given any
 	Origin    origin
 	briefed   bool // the goal has been handed to the model already
 	voices    lineVoices
@@ -219,6 +220,15 @@ type chatUsage struct {
 
 const bridgeModel = "factor"
 
+// finishHangUp is the finish reason that has the shell end the call once the
+// caller has heard the reply.
+const finishHangUp = "hang_up"
+
+// liveCall is the call a turn is speaking on, for the tool that ends it.
+type liveCall struct{ over bool }
+
+type liveCallKey struct{}
+
 func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 	if !b.authorized(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -275,6 +285,8 @@ func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 		ctx = channel.WithSpeech(ctx, stream)
 	}
 
+	call := &liveCall{}
+	ctx = context.WithValue(ctx, liveCallKey{}, call)
 	speaker := ""
 	if b.voices != nil && info != nil {
 		asking := b.voices.asked(ctx, &info.voices, strings.Fields(r.Header.Get("X-Factor-Voices")))
@@ -295,9 +307,14 @@ func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(reply) == "" && !stream.spoke() {
 		reply = "…"
 	}
+	reason := "stop"
+	// A goodbye that asks something is owed an answer first.
+	if call.over && !strings.ContainsAny(reply, "?？؟") {
+		reason = finishHangUp
+	}
 
 	if stream != nil {
-		stream.finish(reply)
+		stream.finish(reply, reason)
 		return
 	}
 	writeJSON(w, http.StatusOK, chatResponse{
@@ -308,7 +325,7 @@ func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 		Choices: []chatChoice{{
 			Index:        0,
 			Message:      &chatMessage{Role: "assistant", Content: reply},
-			FinishReason: finish("stop"),
+			FinishReason: &reason,
 		}},
 		Usage: &chatUsage{},
 	})
@@ -370,8 +387,9 @@ func (b *bridge) resolveCaller(info *callInfo, r *http.Request, req chatRequest)
 	return ""
 }
 
-// brief prefixes the first turn of a call Factor placed with why it called, so
-// the model opens the conversation on purpose instead of guessing.
+// brief prefixes the first turn of a call Factor placed with why it called and
+// what it has already said, so the model goes on from there instead of guessing
+// or saying it again.
 func (b *bridge) brief(info *callInfo, content string) string {
 	if info == nil {
 		return content
@@ -387,7 +405,11 @@ func (b *bridge) brief(info *callInfo, content string) string {
 	if info.Goal == "" {
 		return content
 	}
-	return fmt.Sprintf("[voice call you initiated: %s]\n%s", info.Goal, content)
+	opened := ""
+	if info.Opening != "" {
+		opened = fmt.Sprintf(". You opened it by saying: %q", info.Opening)
+	}
+	return fmt.Sprintf("[voice call you initiated: %s%s]\n%s", info.Goal, opened, content)
 }
 
 func lastUserMessage(messages []chatMessage) string {
@@ -539,7 +561,7 @@ func (s *sseStream) seal() {
 	s.sealed = true
 }
 
-func (s *sseStream) finish(reply string) {
+func (s *sseStream) finish(reply, reason string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sealed = true
@@ -547,12 +569,10 @@ func (s *sseStream) finish(reply string) {
 	if reply != "" && !s.delivered {
 		s.chunkLocked(chatMessage{Content: reply}, nil)
 	}
-	s.chunkLocked(chatMessage{}, finish("stop"))
+	s.chunkLocked(chatMessage{}, &reason)
 	_, _ = fmt.Fprint(s.w, "data: [DONE]\n\n")
 	s.flush()
 }
-
-func finish(reason string) *string { return &reason }
 
 func completionID(callID string) string {
 	if callID == "" {
@@ -708,13 +728,14 @@ type callEvent struct {
 
 // registerOutbound records where an outbound call was asked for, before the
 // shell reports anything, so its outcome lands in the right conversation.
-func (b *bridge) registerOutbound(callID, to, goal string, from origin) {
+func (b *bridge) registerOutbound(callID, to, goal, opening string, from origin) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.calls[callID] = &callInfo{
 		To:        normalizeNumber(to),
 		Direction: directionOutbound,
 		Goal:      goal,
+		Opening:   opening,
 		Origin:    from,
 	}
 }

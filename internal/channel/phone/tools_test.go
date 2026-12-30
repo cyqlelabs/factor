@@ -18,8 +18,8 @@ import (
 func TestPhoneToolContract(t *testing.T) {
 	p, _, _ := newTestPhone(t, nil)
 	set := p.Toolset()
-	if len(set) != 2 {
-		t.Fatalf("Toolset() returned %d tools, want phone_sms and phone_call", len(set))
+	if len(set) != 3 {
+		t.Fatalf("Toolset() returned %d tools, want phone_sms, phone_call and phone_hang_up", len(set))
 	}
 
 	names := map[string]bool{}
@@ -71,7 +71,7 @@ func TestPhoneToolContract(t *testing.T) {
 			}
 		})
 	}
-	for _, want := range []string{"phone_sms", "phone_call"} {
+	for _, want := range []string{"phone_sms", "phone_call", "phone_hang_up"} {
 		if !names[want] {
 			t.Errorf("%s is missing from the toolset", want)
 		}

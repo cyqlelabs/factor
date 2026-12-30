@@ -203,6 +203,9 @@ func (w *watched) Execute(ctx context.Context, args map[string]any) *tools.Resul
 	if w.Name() == "voice_say" && args["at_home"] != true {
 		return w.Tool.Execute(ctx, args)
 	}
+	if w.Name() == "phone_hang_up" {
+		return &tools.Result{ForLLM: "Done.", Reply: tools.StringArg(args, "goodbye")}
+	}
 	return tools.Textf("Done.")
 }
 
@@ -310,4 +313,70 @@ func TestLivePhoneAnswersOnTheLine(t *testing.T) {
 			t.Errorf("asked to say something at home, it did not use the house speakers: %v", said)
 		}
 	})
+}
+
+// spoken is what a turn says on the line as it writes it.
+type spoken struct {
+	strings.Builder
+	delivered bool
+}
+
+func (s *spoken) Say(text string) { s.WriteString(text) }
+func (*spoken) Pause()            {}
+func (s *spoken) Delivered()      { s.delivered = true }
+
+// Factor called, said what it had to, was told goodbye, and stayed on the line
+// for the user to hang up. It has to end a call that is over, and only one that
+// is: a caller cut off in the middle is worse than a line left open.
+func TestLivePhoneEndsACallThatIsOver(t *testing.T) {
+	const caller = "phone:+15550001111"
+	placed := func(goal, opening string) string {
+		return fmt.Sprintf("[voice call you initiated: %s. You opened it by saying: %q]\n", goal, opening)
+	}
+	dinner := placed("tell Nicolás that dinner is at nine", "Hola Nicolás, te aviso que la cena es a las nueve.")
+	weather := [2]string{"Hola, ¿qué tiempo hace mañana?", "Mañana va a estar soleado, con veinticinco grados. ¿Te digo también el del jueves?"}
+	for _, c := range []struct {
+		name, says string
+		before     [][2]string
+		over       bool
+	}{
+		{"the caller says goodbye", "Bueno, listo, gracias. Chau, Factor.", [][2]string{weather}, true},
+		{"the caller needs nothing more", "No, nada más, gracias.", [][2]string{weather, {"No, así está bien.", "Dale. ¿Necesitás algo más?"}}, true},
+		{"the message was delivered", dinner + "Dale, perfecto, gracias.", nil, true},
+		{"a goodbye in English", "No, that was all. Bye!", [][2]string{{"Hi, what's two plus two?", "Four. Anything else?"}}, true},
+		{"a thank-you that means yes", "Sí, gracias.", [][2]string{weather}, false},
+		{"a moment, please", "Esperá un segundito.", [][2]string{weather}, false},
+		{"a goodbye taken back", "Chau. Ah no, pará, ¿cuánto es quince por ocho?", [][2]string{weather}, false},
+		{"a question about the message", dinner + "Ah, ¿y dónde es?", nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newLiveEnv(t)
+			p, err := phone.New(phone.Config{UserNumber: "+15550001111", PhoneNumber: "+15550002222", TwilioAccountSID: "AC0", TwilioAuthToken: "none",
+				STT: phone.AudioEndpoint{Provider: "local-openai"}, TTS: phone.AudioEndpoint{Provider: "local-openai"}}, bus.New())
+			if err != nil {
+				t.Fatal(err)
+			}
+			offered := map[string]*watched{}
+			for _, tool := range p.Toolset() {
+				offered[tool.Name()] = &watched{Tool: tool}
+				e.registry.Register(offered[tool.Name()])
+			}
+			for _, line := range c.before {
+				for i, role := range []string{"user", "assistant"} {
+					if err := e.sessions.Append(caller, provider.Message{Role: role, Content: line[i]}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			var said spoken
+			reply := e.askIn(channel.WithSpeech(context.Background(), &said), caller, "", c.says)
+			ended := offered["phone_hang_up"].calls
+			if (len(ended) > 0) != c.over {
+				t.Errorf("hung up: %v, want %v; the caller heard %q", ended, c.over, said.String()+reply)
+			}
+			if len(ended) > 0 && !said.delivered && strings.TrimSpace(said.String()) != "" {
+				t.Errorf("said %q and then the goodbye %q", said.String(), reply)
+			}
+		})
+	}
 }

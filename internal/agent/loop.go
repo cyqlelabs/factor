@@ -933,6 +933,7 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 		if !in.ephemeral {
 			l.noteSkillReads(tr, reads, resp.ToolCalls, outcomes, steered)
 		}
+		closing := closingTool(outcomes)
 		// A call that has come back the same way for the third time is a
 		// stall, and the turn is told so after this batch's results — with
 		// what kind of stall it is, where something can judge that.
@@ -968,6 +969,27 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 		}
 		if ctx.Err() != nil {
 			return "", ctx.Err()
+		}
+		if closing != nil {
+			fill.stop()
+			reply := closing.reply
+			if speech != nil && len(resp.ToolCalls) == 1 && strings.TrimSpace(resp.Content) != "" {
+				// The model said it beside the call as well, and was heard.
+				reply = resp.Content
+				speech.Delivered()
+			} else {
+				last := provider.Message{Role: "assistant", Content: reply}
+				if err := record(last); err != nil {
+					return "", err
+				}
+				messages = append(messages, last)
+			}
+			l.noteInduceCandidate(in, messages, thisTurn, reply, steered > 0)
+			l.maybeCompactAsync(in)
+			if closing.ended != nil {
+				closing.ended()
+			}
+			return reply, nil
 		}
 		for _, nudge := range nudges {
 			note := provider.Message{Role: "user", Content: nudge}
@@ -1037,6 +1059,28 @@ const maxParallelTools = 6
 type toolOutcome struct {
 	content string
 	images  []provider.ImagePart
+	// reply is the answer the tool gave for the whole turn, and ended what it
+	// is told once the turn ends on it.
+	reply string
+	ended func()
+}
+
+// closingTool is the outcome that answered for the whole turn, or nil. Where a
+// call beside it failed the turn is not over, and the tool's result says so.
+func closingTool(outcomes []toolOutcome) *toolOutcome {
+	var closing *toolOutcome
+	failed := false
+	for i := range outcomes {
+		failed = failed || strings.HasPrefix(outcomes[i].content, "ERROR: ")
+		if outcomes[i].reply != "" {
+			closing = &outcomes[i]
+		}
+	}
+	if closing != nil && failed {
+		closing.content = "ERROR: not done, because another call in the same reply failed. Deal with that first."
+		return nil
+	}
+	return closing
 }
 
 // runTools answers one batch of tool calls, in the order they were asked.
@@ -1106,7 +1150,8 @@ func (l *Loop) runTools(ctx context.Context, sessionKey string, tr *trace.Turn, 
 			outcomes[i] = toolOutcome{content: interruptedTool}
 			return
 		}
-		outcomes[i] = toolOutcome{content: content, images: result.Images}
+		outcomes[i] = toolOutcome{content: content, images: result.Images,
+			reply: result.Reply, ended: result.Ended}
 	}
 
 	if l.batchRunsInParallel(calls, distinct) {

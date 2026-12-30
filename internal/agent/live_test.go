@@ -12,6 +12,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/memory"
 	"github.com/cyqlelabs/factor/internal/provider"
 	"github.com/cyqlelabs/factor/internal/skills"
+	"github.com/cyqlelabs/factor/internal/tools"
 )
 
 // recordedSpeech is a connector's Speech that writes down what it was told.
@@ -241,5 +242,57 @@ func TestASpokenTurnStartsWithoutASlowMemory(t *testing.T) {
 	}
 	if got := builder.TurnContext(context.Background(), nil, "hola", 0); !strings.Contains(got, "could not be consulted") {
 		t.Errorf("a written turn was told %q", got)
+	}
+}
+
+// goodbye answers for the whole turn, as the phone's hang-up tool does.
+type goodbye struct{ ended int }
+
+func (*goodbye) Name() string               { return "goodbye" }
+func (*goodbye) Description() string        { return "ends the turn" }
+func (*goodbye) Parameters() map[string]any { return map[string]any{"type": "object"} }
+func (g *goodbye) Execute(context.Context, map[string]any) *tools.Result {
+	return &tools.Result{ForLLM: "Said.", Reply: "Chau.", Ended: func() { g.ended++ }}
+}
+
+func TestAToolThatAnswersEndsTheTurn(t *testing.T) {
+	leave := provider.ToolCall{ID: "c1", Name: "goodbye"}
+	for name, c := range map[string]struct {
+		beside    string
+		calls     []provider.ToolCall
+		reply     string
+		ended     int
+		delivered int
+		recorded  string
+	}{
+		"alone":                {"", []provider.ToolCall{leave}, "Chau.", 1, 0, "assistant tool assistant"},
+		"said beside the call": {"¡Chau, que descanses!", []provider.ToolCall{leave}, "¡Chau, que descanses!", 1, 1, "assistant tool"},
+		"after something else": {"Lo anoto.", []provider.ToolCall{{ID: "c0", Name: "probe", Args: map[string]any{"value": "x"}}, leave}, "Chau.", 1, 0, "assistant tool tool assistant"},
+		"beside a failed call": {"", []provider.ToolCall{{ID: "c0", Name: "missing"}, leave}, "No pude.", 0, 1, "assistant tool tool assistant"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, streaming(&provider.Response{Content: c.beside, ToolCalls: c.calls}, c.beside), final("No pude."))
+			tool := &goodbye{}
+			h.registry.Register(tool)
+			speech := &recordedSpeech{}
+			reply, err := h.loop.ProcessDirectNotice(channel.WithSpeech(context.Background(), speech), "chau", "phone:+15550001111", "", "", nil)
+			if err != nil || reply != c.reply {
+				t.Fatalf("reply %q, err %v, want %q", reply, err, c.reply)
+			}
+			if _, _, delivered := speech.snapshot(); delivered != c.delivered || tool.ended != c.ended {
+				t.Errorf("delivered %d and ended %d, want %d and %d", delivered, tool.ended, c.delivered, c.ended)
+			}
+			history, err := h.store.History("phone:+15550001111")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var roles []string
+			for _, msg := range history[1:] {
+				roles = append(roles, msg.Role)
+			}
+			if got := strings.Join(roles, " "); got != c.recorded {
+				t.Errorf("recorded %q, want %q", got, c.recorded)
+			}
+		})
 	}
 }

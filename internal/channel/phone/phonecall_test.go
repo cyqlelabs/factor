@@ -54,13 +54,14 @@ class Tts:
 
 class Call:
     def __init__(self, greeting="", texts=(), answers=(), think=0.0, early=True, read_s=0.0):
+        self.hung_up = 0
         self.line, self.tts, self.log, self.said = Line(), Tts(), [], []
         self.texts, self.answers, self.asked, self.voices, self.heard, self.ended = list(texts), list(answers), [], [], [], 0
         self.think, self.read_s = think, read_s
         self.talk = phonecall.Conversation(
             sender=self.line, voice=self.tts, bytes_per_s=32000, greeting=greeting,
             apology="Perdón, ¿me lo repetís?", vad=Detector(),
-            transcribe=self.transcribe, read_early=early, ask=self.ask, said=self.saw, log=lambda message, **kw: self.log.append((message, kw)))
+            transcribe=self.transcribe, read_early=early, ask=self.ask, hang_up=self.hang_up, said=self.saw, log=lambda message, **kw: self.log.append((message, kw)))
     async def transcribe(self, pcm):
         self.heard.append(pcm)
         text = self.texts.pop(0) if self.texts else ""
@@ -74,13 +75,17 @@ class Call:
         try:
             await asyncio.sleep(self.think)
             answer = self.answers.pop(0) if self.answers else "Listo."
-            for word in answer.removesuffix("✂").split(" "):
+            for word in answer.strip("✂☎").split(" "):
                 yield word + " "
+            if answer.endswith("☎"):
+                yield phonecall.HANG_UP
             if answer.endswith("✂"):
                 raise RuntimeError("the line to the agent broke")
             yield None
         finally:
             self.ended += 1
+    async def hang_up(self):
+        self.hung_up += 1
     async def saw(self, role, text):
         self.said.append((role, text))
     async def hears(self, *spans, live=False):
@@ -339,6 +344,69 @@ run(scenario())
 `)
 }
 
+// A goodbye is heard to the end, and the caller has a moment to add something.
+// What they say to it decides: a goodbye back closes the line without another
+// one, and anything else is answered with the line still up.
+func TestCallEndsOnceItsGoodbyeIsHeard(t *testing.T) {
+	runCallTest(t, `
+async def farewell(call):
+    await call.talk.start()
+    await call.hears((SPEECH, 0.5), (QUIET, 0.7))
+    await until(lambda: call.line.sent)
+async def over():
+    call = Call(texts=["Listo, chau."], answers=["¡Chau, que descanses!☎"])
+    await farewell(call)
+    await asyncio.sleep(1.5)
+    assert call.said[-1] == ("assistant", "¡Chau, que descanses!") and not call.hung_up, "it left no time to add anything"
+    await until(lambda: call.hung_up)
+    await asyncio.sleep(0.3)
+    assert call.hung_up == 1 and len(call.asked) == 1
+    await call.talk.cleanup()
+async def both():
+    call = Call(texts=["Listo, chau.", "Gracias, chau chau.", ""], answers=["¡Chau, que descanses!☎"])
+    await farewell(call)
+    await until(lambda: len(call.said) == 2)
+    await call.hears((SPEECH, 0.6), (QUIET, 0.7))
+    await call.hears((SPEECH, 0.3), (QUIET, 0.7))
+    await until(lambda: call.hung_up)
+    assert call.asked == ["Listo, chau."], f"a goodbye was answered with another: {call.asked}"
+    await call.talk.cleanup()
+async def more():
+    call = Call(texts=["Listo, chau.", "Ah, pará, una cosa más."], answers=["¡Chau, que descanses!☎", "Decime."])
+    await farewell(call)
+    await until(lambda: len(call.said) == 2)
+    await call.hears((SPEECH, 0.5), (QUIET, 0.7))
+    await until(lambda: call.said[-1] == ("assistant", "Decime."))
+    await asyncio.sleep(2)
+    assert not call.hung_up, "it hung up on a caller who had more to say"
+    await call.talk.cleanup()
+async def all():
+    await asyncio.gather(over(), both(), more())
+run(all())
+assert phonecall.is_farewell("Tschüss!", "Gern. Tschüss, bis bald!"), "a goodbye in a language of no list"
+for more in ("", "No.", "¿Qué?", "Esperá.", "Chau, pero antes decime la hora."):
+    assert not phonecall.is_farewell(more, "No hay de qué, chau."), more
+`)
+}
+
+// The goodbye the agent forgot to act on, and the phone somebody put down.
+func TestCallEndsWhenNobodySpeaks(t *testing.T) {
+	runCallTest(t, `
+phonecall.SILENCE_S = 1.0
+async def forgotten():
+    call = Call(texts=["Chau.", ""], answers=["Chau."], think=1.5)
+    await call.talk.start()
+    await call.hears((SPEECH, 0.5), (QUIET, 0.7))
+    await until(lambda: call.said[-1:] == [("assistant", "Chau.")])
+    assert not call.hung_up, "it hung up while the caller was owed an answer"
+    await call.hears((SPEECH, 0.3), (QUIET, 0.7))
+    assert not call.hung_up
+    await until(lambda: call.hung_up, 1.5)
+    await call.talk.cleanup()
+run(forgotten())
+`)
+}
+
 func TestCallIgnoresTheRoomBehindTheCaller(t *testing.T) {
 	runCallTest(t, `
 async def scenario():
@@ -394,11 +462,12 @@ assert len(pieces(long)) == 1 and pieces(long + "fin")[0].endswith(","), pieces(
 func TestCallReadsTheBridgesStream(t *testing.T) {
 	runCallTest(t, `
 class Reply:
+    ending = "stop"
     def raise_for_status(self): pass
     def json(self): return {"text": "hola"}
     async def aiter_lines(self):
         for delta in ({"role": "assistant"}, {"content": "Son "}, {"content": "las seis."}, {}):
-            yield "data: " + json.dumps({"choices": [{"delta": delta}]})
+            yield "data: " + json.dumps({"choices": [{"delta": delta, "finish_reason": None if delta else self.ending}]})
             yield ""
         yield "data: [DONE]"
     async def __aenter__(self): return self
@@ -414,6 +483,9 @@ async def scenario():
     client = Client()
     words = [w async for w in phonecall.ask_agent(client, "http://b", "tok", "c1", "+15550001111", "¿qué hora es?", "4 5")]
     assert words == ["Son ", "las seis.", None], words
+    Reply.ending = "hang_up"
+    words = [w async for w in phonecall.ask_agent(client, "http://b", "tok", "c1", "+15550001111", "¿qué hora es?", "4 5")]
+    assert words == ["Son ", "las seis.", phonecall.HANG_UP, None], words
     url, headers, body = client.request
     assert url == "http://b/v1/chat/completions" and body["stream"] and headers["X-Factor-Call-Id"] == "c1"
     assert headers["X-Factor-Caller"] == "+15550001111"

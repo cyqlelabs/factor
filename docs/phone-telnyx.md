@@ -204,6 +204,11 @@ Two tools appear once the channel is configured: `phone_sms` sends a text, and
 with a transcript tail, into whichever conversation asked for the call.
 Asked on a call to call back, Factor waits until you have hung up.
 
+Factor ends a call itself. Say goodbye, or that you need nothing more, and it says
+goodbye and hangs up; you have a second and a half after its last word to add
+something and keep the line. It also hangs up after a minute in which neither of
+you says a word.
+
 ## Who is calling
 
 With a local speech tier Factor recognizes callers by voice; `speaker_id: false`

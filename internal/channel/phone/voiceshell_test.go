@@ -355,6 +355,10 @@ for format, native in (("ulaw_8000", True), ("pcm", False)):
     assert made.audio_sender is sender and sender._input_is_mulaw_8k is native
     assert made._voice._rate == (8000 if native else 32000)
     assert made._greeting == "Hola."
+hung_up = []
+mod.carrier_hangup = hung_up.append
+asyncio.run(made._hang_up())
+assert hung_up == ["c"], hung_up
 
 # A call Factor places opens with the words it was given.
 mod.CALLS.expect("local-1", "+15550001111", "Te llamo por la reunión.")

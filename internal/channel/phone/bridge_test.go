@@ -442,7 +442,7 @@ func TestBridgeNeverSpeaksAnEmptyReply(t *testing.T) {
 // it every turn would have the agent re-introduce itself indefinitely.
 func TestBridgeBriefsAnOutboundCallOnce(t *testing.T) {
 	tb := newTestBridge(t, nil)
-	tb.registerOutbound("out-1", "+15550001111", "ask about the dentist appointment", origin{Channel: "telegram", ChatID: "42"})
+	tb.registerOutbound("out-1", "+15550001111", "ask about the dentist appointment", "Hi, it's Factor.", origin{Channel: "telegram", ChatID: "42"})
 	tb.post(t, "/internal/call-event", callEvent{
 		Event: "call_started", CallID: "out-1", SessionID: "CA9",
 		From: "+15550002222", To: "+15550001111", Direction: directionOutbound,
@@ -453,8 +453,8 @@ func TestBridgeBriefsAnOutboundCallOnce(t *testing.T) {
 	}
 	tb.post(t, "/v1/chat/completions", chatBody("hello?", false), headers)
 	first := <-tb.turns
-	if !strings.HasPrefix(first, "[voice call you initiated: ask about the dentist appointment]") {
-		t.Errorf("first turn = %q, want the goal in front of it", first)
+	if !strings.HasPrefix(first, "[voice call you initiated: ask about the dentist appointment. You opened it by saying: \"Hi, it's Factor.\"]") {
+		t.Errorf("first turn = %q, want the goal and the opening in front of it", first)
 	}
 	if !strings.HasSuffix(first, "hello?") {
 		t.Errorf("first turn dropped what the person said: %q", first)
@@ -481,7 +481,7 @@ func TestBridgeLeavesInboundTurnsAlone(t *testing.T) {
 
 func TestBridgeReportsAFinishedOutboundCallToItsOrigin(t *testing.T) {
 	tb := newTestBridge(t, nil)
-	tb.registerOutbound("out-2", "+15550003333", "confirm the booking", origin{Channel: "telegram", ChatID: "42"})
+	tb.registerOutbound("out-2", "+15550003333", "confirm the booking", "", origin{Channel: "telegram", ChatID: "42"})
 	tb.post(t, "/internal/call-event", callEvent{
 		Event: "call_ended", CallID: "out-2", Status: "completed",
 		Transcript: "assistant: is tuesday ok?\nuser: yes",
@@ -707,7 +707,7 @@ func TestSSEStreamSurvivesTwoWriters(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	stream.finish("the answer")
+	stream.finish("the answer", "stop")
 
 	if !stream.spoke() {
 		t.Error("notes should count as having reached the caller")
@@ -729,7 +729,7 @@ func TestSSEStreamSurvivesTwoWriters(t *testing.T) {
 func TestSSEStreamRefusesNotesAfterTheAnswer(t *testing.T) {
 	rec := httptest.NewRecorder()
 	stream := &sseStream{w: rec, id: "chatcmpl-x", created: 1}
-	stream.finish("the answer")
+	stream.finish("the answer", "stop")
 	stream.say("still looking that up")
 
 	if strings.Contains(rec.Body.String(), "still looking that up") {
@@ -792,7 +792,7 @@ func TestSSEStreamIgnoresSpeechAfterTheAnswer(t *testing.T) {
 	rec := httptest.NewRecorder()
 	stream := &sseStream{w: rec, id: "chatcmpl-x", created: 1}
 	stream.Say("")
-	stream.finish("the answer")
+	stream.finish("the answer", "stop")
 	stream.Say("late words")
 	if strings.Contains(rec.Body.String(), "late words") {
 		t.Errorf("speech was written after the stream closed:\n%s", rec.Body.String())
@@ -996,4 +996,58 @@ func TestBridgeSealsAnAbandonedStream(t *testing.T) {
 	notice := <-late
 	tb.shutdown() // returns once the handler has
 	notice("Dame un segundo.")
+}
+
+// The shell ends the call on the bridge's word, which is given only for a turn
+// that ended on its goodbye: one that went on, or failed, has more to say.
+func TestBridgeEndsTheCallTheAgentEnded(t *testing.T) {
+	hangUp := func(ctx context.Context, ended bool) string {
+		said := hangUpTool{}.Execute(ctx, map[string]any{"goodbye": " Chau. "})
+		if said.IsError || said.Reply != "Chau." {
+			t.Errorf("result = %+v", said)
+		}
+		if ended {
+			said.Ended()
+		}
+		return said.Reply
+	}
+	for name, c := range map[string]struct {
+		run    TurnFunc
+		reason string
+	}{
+		"a goodbye": {func(ctx context.Context, _, _, _, _ string, _ func(string)) (string, error) {
+			return hangUp(ctx, true), nil
+		}, finishHangUp},
+		"a goodbye that asks": {func(ctx context.Context, _, _, _, _ string, _ func(string)) (string, error) {
+			hangUp(ctx, true)
+			return "Ciento veinte. ¿Algo más? Si no, chau.", nil
+		}, "stop"},
+		"a turn that went on": {func(ctx context.Context, _, _, _, _ string, _ func(string)) (string, error) {
+			hangUp(ctx, false)
+			return "No pude agendarlo. ¿Pruebo de nuevo?", nil
+		}, "stop"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tb := newTestBridge(t, c.run)
+			tb.startCall(t, "CA1", "CA1", "+15550001111")
+			resp := tb.post(t, "/v1/chat/completions", chatBody("chau", true), map[string]string{"X-Factor-Call-Id": "CA1"})
+			raw, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(raw), `"finish_reason":"`+c.reason+`"`) {
+				t.Errorf("stream = %s, want it to finish with %q", raw, c.reason)
+			}
+		})
+	}
+}
+
+func TestHangUpRefusesWhatItShould(t *testing.T) {
+	onCall := context.WithValue(context.Background(), liveCallKey{}, &liveCall{})
+	if result := (hangUpTool{}).Execute(context.Background(), map[string]any{"goodbye": "Bye."}); !result.IsError {
+		t.Error("a turn that is on no call ended one")
+	}
+	if result := (hangUpTool{}).Execute(onCall, map[string]any{"goodbye": " "}); !result.IsError {
+		t.Error("it hung up without a goodbye")
+	}
 }

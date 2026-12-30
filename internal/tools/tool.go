@@ -56,6 +56,11 @@ type Result struct {
 	// the in-flight turn only: pruned once newer frames arrive, never
 	// persisted to session history.
 	Images []provider.ImagePart
+	// Reply is the turn's answer, for a tool the turn has nothing to say after:
+	// a goodbye. It ends the turn there, and Ended is called, unless a call
+	// beside it failed.
+	Reply string
+	Ended func()
 }
 
 func Text(s string) *Result             { return &Result{ForLLM: s} }
