@@ -39,6 +39,9 @@ type TurnFunc func(ctx context.Context, content, sessionKey, speaker, audience s
 type origin struct {
 	Channel string
 	ChatID  string
+	// outcome is where a turn that is waiting for the call hears how it went.
+	// Nil where the conversation is told instead.
+	outcome chan string
 }
 
 // callInfo is what the bridge remembers about a live call.
@@ -827,16 +830,20 @@ func (b *bridge) callEnded(ev callEvent) {
 	if info == nil {
 		return
 	}
+	info.voices.over.Store(true)
 	if ev.Status == "completed" && info.Origin.Channel == "phone" && normalizeNumber(info.Origin.ChatID) == info.To {
 		return // called back: whoever asked for the call was on it
 	}
-	info.voices.over.Store(true)
 	b.report(info.Origin, info.To, ev.Status, ev.Transcript)
 }
 
 // report tells whoever asked for a call how it went. An inbound call has
 // nobody to tell: the conversation already happened.
 func (b *bridge) report(asked origin, to, status, transcript string) {
+	if asked.outcome != nil {
+		asked.outcome <- callOutcome(to, status, transcript)
+		return
+	}
 	if asked.Channel == "" {
 		return
 	}
@@ -870,8 +877,12 @@ func (b *bridge) onLine(number string) bool {
 // the originating session — the background-jobs pattern, so the agent reports
 // back wherever the user asked for the call.
 func outcomeReport(to, status, transcript string) string {
+	return "[system] " + callOutcome(to, status, transcript) + "\n\nReport the outcome to the user concisely."
+}
+
+func callOutcome(to, status, transcript string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[system] Outbound call to %s ", to)
+	fmt.Fprintf(&b, "Outbound call to %s ", to)
 	switch status {
 	case "completed":
 		b.WriteString("finished: the conversation completed.")
@@ -897,6 +908,5 @@ func outcomeReport(to, status, transcript string) string {
 		b.WriteString("\nTranscript tail:\n")
 		b.WriteString(tail)
 	}
-	b.WriteString("\n\nReport the outcome to the user concisely.")
 	return b.String()
 }

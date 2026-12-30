@@ -59,6 +59,10 @@ func (t *smsTool) Execute(ctx context.Context, args map[string]any) *tools.Resul
 // it, which a schedule does not.
 const maxCallDelay = time.Hour
 
+// maxRemoteCallDelay is how far ahead one is arranged for another agent, whose
+// task it keeps running: a machine takes few of those at once.
+const maxRemoteCallDelay = 5 * time.Minute
+
 type callTool struct{ phone *Phone }
 
 func (t *callTool) Name() string { return "phone_call" }
@@ -98,17 +102,48 @@ func (t *callTool) Execute(ctx context.Context, args map[string]any) *tools.Resu
 	if after > maxCallDelay {
 		return tools.Errorf("a call can be arranged up to an hour ahead; schedule it with the cron tool instead")
 	}
+	if tc.Channel == "a2a" {
+		// Another agent's task is over once it is answered, and nothing said
+		// here afterwards reaches that agent: the call is part of the task.
+		if after > maxRemoteCallDelay {
+			return tools.Errorf("a call for another agent can be put off %d minutes at most, because its task runs until "+
+				"the call is over: tell it to send this again when the call is due", int(maxRemoteCallDelay.Minutes()))
+		}
+		asked.outcome = make(chan string, 1)
+	}
+	var now *tools.Result
 	if after > 0 || t.phone.bridge.onLine(to) {
 		t.phone.callLater(after, to, goal, first, asked)
-		return tools.Textf("Arranged: %s will be called in %d seconds, or once they have hung up if they are "+
+		now = tools.Textf("Arranged: %s will be called in %d seconds, or once they have hung up if they are "+
 			"still on the line then. It happens by itself; tell the user now and do not arrange it again.",
 			to, int(after.Seconds()))
+	} else {
+		callID, err := t.phone.placeCall(ctx, to, goal, first, asked)
+		if err != nil {
+			return tools.Errorf("could not place the call: %v", t.phone.redact(err))
+		}
+		now = tools.Textf("Dialling %s now (call %s). You will be told how it went when it ends; reply to the user now.", to, callID)
 	}
-	callID, err := t.phone.placeCall(ctx, to, goal, first, asked)
-	if err != nil {
-		return tools.Errorf("could not place the call: %v", t.phone.redact(err))
+	if asked.outcome != nil {
+		return t.phone.awaitOutcome(ctx, to, after, asked.outcome)
 	}
-	return tools.Textf("Dialling %s now (call %s). You will be told how it went when it ends; reply to the user now.", to, callID)
+	return now
+}
+
+// awaitOutcome is how a call went, once it is over. A voice shell that dies
+// takes the call's end with it, so the wait has one of its own: the delay, a
+// call already on the line, and this one.
+func (p *Phone) awaitOutcome(ctx context.Context, to string, after time.Duration, outcome <-chan string) *tools.Result {
+	longest := time.NewTimer(after + 2*time.Duration(p.cfg.MaxCallMinutes+1)*time.Minute)
+	defer longest.Stop()
+	select {
+	case how := <-outcome:
+		return tools.Text(how)
+	case <-longest.C:
+		return tools.Errorf("nothing was heard of how the call to %s went; do not assume that it reached anybody", to)
+	case <-ctx.Done():
+		return tools.Errorf("the task ended before the call to %s did", to)
+	}
 }
 
 // hangUpTool ends the call the turn is speaking on. It carries the goodbye

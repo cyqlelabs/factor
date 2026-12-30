@@ -209,6 +209,57 @@ func TestPhoneCallDialsAndRemembersItsOrigin(t *testing.T) {
 	}
 }
 
+// A task another agent sent is over once it is answered, so it is answered
+// when the call is.
+func TestACallAnotherAgentAskedForEndsWithItsTask(t *testing.T) {
+	p, _, shell := newTestPhone(t, nil)
+	p.bridge.publish = func(m bus.InboundMessage) bool { t.Errorf("published %+v", m); return true }
+	call := toolNamed(t, p, "phone_call")
+	remote := tools.WithToolContext(context.Background(), tools.ToolContext{Channel: "a2a", ChatID: "peer:ctx"})
+	for name, args := range map[string]map[string]any{
+		"at once": {"goal": "say hello"},
+		"later":   {"goal": "say hello", "after_seconds": 1},
+	} {
+		dialled := len(shell.placed())
+		told := make(chan *tools.Result, 1)
+		go func() { told <- call.Execute(remote, args) }()
+		id := ""
+		eventually(t, "the call", func() bool {
+			p.bridge.mu.Lock()
+			defer p.bridge.mu.Unlock()
+			for id = range p.bridge.calls {
+			}
+			return len(shell.placed()) > dialled && id != ""
+		})
+		select {
+		case res := <-told:
+			t.Fatalf("%s: answered during the call: %+v", name, res)
+		case <-time.After(30 * time.Millisecond):
+		}
+		p.bridge.callEnded(callEvent{CallID: id, Status: "completed", Transcript: "user: all good here"})
+		res := <-told
+		if res.IsError || !strings.Contains(res.ForLLM, "all good here") || strings.Contains(res.ForLLM, "Report the outcome") {
+			t.Errorf("%s: told %+v", name, res)
+		}
+	}
+
+	dialled := len(shell.placed())
+	if res := call.Execute(remote, map[string]any{"goal": "wake up", "after_seconds": 1800}); !res.IsError ||
+		!strings.Contains(res.ForLLM, "when the call is due") || len(shell.placed()) != dialled {
+		t.Errorf("a task was held for half an hour: %+v", res)
+	}
+
+	over, cancel := context.WithCancel(remote)
+	cancel()
+	if res := p.awaitOutcome(over, "+1555", 0, nil); !res.IsError || !strings.Contains(res.ForLLM, "before the call") {
+		t.Errorf("a cancelled task was told %+v", res)
+	}
+	p.cfg.MaxCallMinutes = -1 // no time at all
+	if res := p.awaitOutcome(remote, "+1555", 0, nil); !res.IsError || !strings.Contains(res.ForLLM, "do not assume") {
+		t.Errorf("a call that never ended was told as %+v", res)
+	}
+}
+
 // eventually waits for something a goroutine of the channel's does.
 func eventually(t *testing.T, what string, done func() bool) {
 	t.Helper()
