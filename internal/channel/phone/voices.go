@@ -30,7 +30,11 @@ const (
 // same name. The second return is the model that produced the vectors, which
 // the profile store checks its own against.
 func ReadVoices(ctx context.Context, base, token string, pcm []byte, line string) ([]speakers.Reading, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, transcribeTimeout)
+	timeout := transcribeTimeout
+	if line == LinePhone {
+		timeout = callVoiceTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)

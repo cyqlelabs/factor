@@ -452,7 +452,7 @@ func (talker) Describe() string { return "" }
 func (t talker) Name() string { return t.voice.lastSpeakerName() }
 
 // Introduce implements channel.Talker.
-func (t talker) Introduce(name string) (string, error) {
+func (t talker) Introduce(_ context.Context, name string) (string, error) {
 	from := t.voice.lastSpeakerName()
 	if from == "" {
 		return t.voice.saveUnknown(name)

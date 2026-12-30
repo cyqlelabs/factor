@@ -21,6 +21,10 @@ const (
 	openaiAPIBase   = "https://api.openai.com/v1"
 
 	transcribeTimeout = 30 * time.Second
+	// callVoiceTimeout is for telling whose voice a caller's sentence is. No
+	// question waits for it, and an old processor with other work to do takes
+	// several times as long over the longest sentence as it took to say.
+	callVoiceTimeout = 2 * time.Minute
 
 	// maxSpeechResponse bounds what a speech API may hand back: minutes of
 	// PCM, never gigabytes.
@@ -29,7 +33,7 @@ const (
 
 // speechHTTP outlasts the longest synthesis; each request sets a shorter
 // deadline of its own.
-var speechHTTP = &http.Client{Timeout: time.Minute}
+var speechHTTP = &http.Client{Timeout: callVoiceTimeout + time.Minute}
 
 // Transcriber turns what was said on a microphone or a phone line into text,
 // over the two dialects the speech tiers speak: the OpenAI transcription

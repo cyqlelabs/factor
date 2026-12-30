@@ -213,9 +213,9 @@ func (w *watched) Execute(ctx context.Context, args map[string]any) *tools.Resul
 // heardAs is a caller whose voice the phone has judged.
 type heardAs string
 
-func (h heardAs) Describe() string               { return string(h) }
-func (heardAs) Name() string                     { return "" }
-func (heardAs) Introduce(string) (string, error) { return "", nil }
+func (h heardAs) Describe() string                                { return string(h) }
+func (heardAs) Name() string                                      { return "" }
+func (heardAs) Introduce(context.Context, string) (string, error) { return "", nil }
 
 // A phone turn is offered the PC voice's tools, and the house speakers are not
 // the line. Asked on a real call why it had taken one person for another, the

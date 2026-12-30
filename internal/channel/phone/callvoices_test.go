@@ -38,7 +38,7 @@ type scripted struct {
 	Late   bool // not until the test lets it
 }
 
-func newCallVoices(t *testing.T) (c *callVoices, say func(scripted) caller, late chan struct{}) {
+func newCallVoices(t *testing.T) (c *callVoices, say func(scripted) *caller, late chan struct{}) {
 	t.Helper()
 	store, line := speakers.Open(t.TempDir()), &lineVoices{}
 	store.UseModel(speakerModelSmall)
@@ -56,7 +56,7 @@ func newCallVoices(t *testing.T) (c *callVoices, say func(scripted) caller, late
 		}
 		return s.Voices, speakerModelSmall, nil
 	}}
-	return c, func(s scripted) caller {
+	return c, func(s scripted) *caller {
 		pcm, err := json.Marshal(s)
 		if err != nil {
 			t.Fatal(err)
@@ -76,7 +76,7 @@ func TestACallerIsSavedAndKnownFromThenOn(t *testing.T) {
 	if who.Name() != "" || !strings.Contains(who.Describe(), "could not be told") {
 		t.Errorf("half a second said whose it was: %q", who.Describe())
 	}
-	if _, err := who.Introduce("Ana"); err == nil {
+	if _, err := who.Introduce(context.Background(), "Ana"); err == nil {
 		t.Error("half a second was saved as somebody")
 	}
 	// Nobody is saved yet, so there is nobody she is not.
@@ -84,11 +84,11 @@ func TestACallerIsSavedAndKnownFromThenOn(t *testing.T) {
 	if who.Name() != "" || who.speaker() != "" || !strings.Contains(who.Describe(), "Do not guess") {
 		t.Errorf("with nobody saved: %q", who.Describe())
 	}
-	if _, err := who.Introduce("Ana"); err == nil || !strings.Contains(err.Error(), "a little more") {
+	if _, err := who.Introduce(context.Background(), "Ana"); err == nil || !strings.Contains(err.Error(), "a little more") {
 		t.Errorf("two seconds were saved: %v", err)
 	}
 	who = say(scripted{Voices: []speakers.Reading{said(voiceOf(0), 2)}})
-	if done, err := who.Introduce("Ana"); err != nil || !strings.Contains(done, "Ana") {
+	if done, err := who.Introduce(context.Background(), "Ana"); err != nil || !strings.Contains(done, "Ana") {
 		t.Fatalf("introduce = %q, %v", done, err)
 	}
 	if who.Name() != "Ana" {
@@ -99,10 +99,10 @@ func TestACallerIsSavedAndKnownFromThenOn(t *testing.T) {
 	if who.Name() != "Ana" || who.speaker() != "Ana" || !strings.Contains(who.Describe(), "recognized as Ana") {
 		t.Errorf("after introducing herself: %q", who.Describe())
 	}
-	if done, err := who.Introduce("ana"); err != nil || !strings.Contains(done, "already") {
+	if done, err := who.Introduce(context.Background(), "ana"); err != nil || !strings.Contains(done, "already") {
 		t.Errorf("introducing herself again = %q, %v", done, err)
 	}
-	if _, err := who.Introduce("Lucía"); err == nil {
+	if _, err := who.Introduce(context.Background(), "Lucía"); err == nil {
 		t.Error("Ana's voice was handed to Lucía")
 	}
 	// A "sí" belongs to whoever was talking.
@@ -151,7 +151,7 @@ func TestTheOwnerOnACall(t *testing.T) {
 	if !strings.Contains(who.Describe(), "nobody has said whose it is") {
 		t.Errorf("a voice saved without a name: %q", who.Describe())
 	}
-	if done, err := who.Introduce("Ana"); err != nil || !strings.Contains(done, "speaker-1") {
+	if done, err := who.Introduce(context.Background(), "Ana"); err != nil || !strings.Contains(done, "speaker-1") {
 		t.Fatalf("introduce = %q, %v", done, err)
 	}
 	who = say(scripted{Voices: []speakers.Reading{said(voiceOf(0), 3)}})
@@ -180,7 +180,7 @@ func TestTwoVoicesInOneSentence(t *testing.T) {
 		t.Errorf("a second sentence of hers alone did not: %d", got)
 	}
 	who := say(scripted{Voices: []speakers.Reading{said(voiceOf(2), 4), said(voiceOf(1), 1)}})
-	if _, err := who.Introduce("Lucía"); err == nil {
+	if _, err := who.Introduce(context.Background(), "Lucía"); err == nil {
 		t.Error("a voice was saved from a sentence with two people in it")
 	}
 }
@@ -226,6 +226,109 @@ func TestASlowMachineDoesNotKeepTheCallerWaitingForAName(t *testing.T) {
 	say(scripted{Late: true})
 	if waited := time.Since(started); waited > voiceWait/2 {
 		t.Errorf("the question waited %v", waited)
+	}
+}
+
+// The sentence somebody gives their name in is what their voice is saved from,
+// and a slow machine is still reading it when it is asked to.
+func TestSavingAVoiceWaitsForWhatTheyJustSaid(t *testing.T) {
+	c, say, late := newCallVoices(t)
+	c.slow.Store(true)
+	who := say(scripted{Voices: []speakers.Reading{said(voiceOf(0), 5)}, Late: true})
+
+	soon, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := who.Introduce(soon, "Ana"); err == nil || !strings.Contains(err.Error(), "still being read") {
+		t.Errorf("before it was read: %v", err)
+	}
+	time.AfterFunc(20*time.Millisecond, func() { close(late) })
+	if done, err := who.Introduce(context.Background(), "Ana"); err != nil || !strings.Contains(done, "Saved") {
+		t.Fatalf("introduce = %q, %v", done, err)
+	}
+	if who.Name() != "Ana" {
+		t.Error("the turn that saved her does not know her")
+	}
+}
+
+// Whoever was talking before is not who gave the name.
+func TestSavingAVoiceIsNotDoneFromTheOneBefore(t *testing.T) {
+	c, say, late := newCallVoices(t)
+	say(scripted{Voices: []speakers.Reading{said(voiceOf(0), 5)}})
+	c.slow.Store(true)
+	who := say(scripted{Voices: []speakers.Reading{said(voiceOf(1), 5)}, Late: true})
+	close(late)
+	if _, err := who.Introduce(context.Background(), "Lucía"); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.store.OnCall(voiceOf(1)); got.Name != "Lucía" || got.Verdict != speakers.Known {
+		t.Errorf("her own voice is %+v", got)
+	}
+	if got := c.store.OnCall(voiceOf(0)); got.Verdict == speakers.Known {
+		t.Errorf("the voice before hers was saved as %s", got.Name)
+	}
+}
+
+func TestAVoiceThatCannotBeReadIsNotBlamedOnTheCaller(t *testing.T) {
+	_, say, _ := newCallVoices(t)
+	who := say(scripted{Broken: true})
+	if _, err := who.Introduce(context.Background(), "Ana"); err == nil || !strings.Contains(err.Error(), "fault") {
+		t.Errorf("introduce = %v", err)
+	}
+}
+
+// Sentences wait for their turn here, where it costs them nothing, and those
+// of a call that is over give theirs up.
+func TestSentencesAreReadOneAtATime(t *testing.T) {
+	started, finish := make(chan string, 3), make(chan struct{})
+	c := &callVoices{store: speakers.Open(t.TempDir()), read: func(_ context.Context, pcm []byte) ([]speakers.Reading, string, error) {
+		started <- string(pcm)
+		<-finish
+		return nil, speakerModelSmall, nil
+	}}
+	over, next := &lineVoices{}, &lineVoices{}
+	c.listen(context.Background(), over, []byte("first"))
+	if got := <-started; got != "first" {
+		t.Fatalf("read %q", got)
+	}
+	left := c.listen(context.Background(), over, []byte("left over"))
+	c.listen(context.Background(), next, []byte("next call"))
+	select {
+	case got := <-started:
+		t.Errorf("%q was read beside the first", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+	over.over.Store(true)
+	close(finish)
+	if got := <-started; got != "next call" {
+		t.Errorf("%q was read after the call was over", got)
+	}
+	if _, ok := <-over.sentences[left]; ok {
+		t.Error("a sentence nobody read had a voice")
+	}
+}
+
+type deadlines func(time.Duration)
+
+func (d deadlines) RoundTrip(r *http.Request) (*http.Response, error) {
+	at, _ := r.Context().Deadline()
+	d(time.Until(at))
+	return nil, errors.New("offline")
+}
+
+// Nobody waits for a caller's voice, and giving up on it does not stop the
+// speech server reading it.
+func TestACallersVoiceIsGivenTimeToBeRead(t *testing.T) {
+	was := speechHTTP
+	defer func() { speechHTTP = was }()
+	allowed := map[string]time.Duration{}
+	for _, line := range []string{LinePhone, LineMicrophone} {
+		speechHTTP = &http.Client{Transport: deadlines(func(d time.Duration) { allowed[line] = d }), Timeout: was.Timeout}
+		if _, _, err := ReadVoices(context.Background(), "http://speech", "", nil, line); err == nil {
+			t.Fatal("an unreachable speech server read a voice")
+		}
+	}
+	if allowed[LinePhone] < callVoiceTimeout-time.Second || allowed[LineMicrophone] > transcribeTimeout {
+		t.Errorf("allowed %v", allowed)
 	}
 }
 

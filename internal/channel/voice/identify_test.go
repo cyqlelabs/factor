@@ -189,22 +189,22 @@ func TestVoiceSavesSomebodyWhoSaysTheirName(t *testing.T) {
 	ana, bob := vec(1, 0, 0), vec(0, 1, 0)
 
 	hear(speakers.Reading{Embedding: ana, Seconds: 2})
-	if _, err := who.Introduce("Ana"); err == nil || !strings.Contains(err.Error(), "a little more") {
+	if _, err := who.Introduce(context.Background(), "Ana"); err == nil || !strings.Contains(err.Error(), "a little more") {
 		t.Errorf("a voice was saved from two seconds: %v", err)
 	}
 	// Somebody else speaking up is not more of the same voice, and what two
 	// people said together is nobody's.
 	hear(speakers.Reading{Embedding: bob, Seconds: 2})
-	if _, err := who.Introduce("Bob"); err == nil {
+	if _, err := who.Introduce(context.Background(), "Bob"); err == nil {
 		t.Error("two people were saved as one")
 	}
 	hear(speakers.Reading{Embedding: bob, Seconds: 2}, speakers.Reading{Embedding: ana, Seconds: 2})
-	if _, err := who.Introduce("Bob"); err == nil {
+	if _, err := who.Introduce(context.Background(), "Bob"); err == nil {
 		t.Error("a voice was saved out of a conversation between two")
 	}
 	hear(speakers.Reading{Embedding: ana, Seconds: 2})
 	hear(speakers.Reading{Embedding: vec(0.9, 0.1, 0.1), Seconds: 2})
-	if done, err := who.Introduce("Ana"); err != nil || !strings.Contains(done, "the owner") {
+	if done, err := who.Introduce(context.Background(), "Ana"); err != nil || !strings.Contains(done, "the owner") {
 		t.Fatalf("Ana, the first to say her name: %q, %v", done, err)
 	}
 	if got := h.v.speakers.List(); len(got) != 1 || got[0].Name != "Ana" || !got[0].Primary || got[0].Utterances != 2 || who.Name() != "Ana" {
@@ -212,17 +212,17 @@ func TestVoiceSavesSomebodyWhoSaysTheirName(t *testing.T) {
 	}
 
 	hear(speakers.Reading{Embedding: bob, Seconds: 4})
-	if _, err := who.Introduce("ana"); err == nil || len(h.v.speakers.List()) != 1 {
+	if _, err := who.Introduce(context.Background(), "ana"); err == nil || len(h.v.speakers.List()) != 1 {
 		t.Errorf("another voice took a name that is taken: %v, %+v", err, h.v.speakers.List())
 	}
 	h.v.mu.Lock()
 	h.v.lastSpeakerAt = time.Now().Add(-2 * speakerStickyWindow)
 	h.v.mu.Unlock()
-	if _, err := who.Introduce("Bob"); err == nil {
+	if _, err := who.Introduce(context.Background(), "Bob"); err == nil {
 		t.Error("a voice was saved long after it fell silent")
 	}
 	hear(speakers.Reading{Embedding: bob, Seconds: 4})
-	if done, err := who.Introduce("Bob"); err != nil || strings.Contains(done, "the owner") {
+	if done, err := who.Introduce(context.Background(), "Bob"); err != nil || strings.Contains(done, "the owner") {
 		t.Errorf("Bob: %q, %v", done, err)
 	}
 	hear(speakers.Reading{Embedding: bob, Seconds: 4})

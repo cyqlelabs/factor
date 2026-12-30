@@ -206,8 +206,9 @@ func (s *Store) Introduce(name string, readings []Reading) error {
 		seconds += r.Seconds
 	}
 	if seconds < IntroduceSeconds {
-		return fmt.Errorf("only %.0f of the %.0f seconds of this voice it takes to save it have been heard; "+
-			"have them say a little more, then introduce them again", math.Floor(seconds), IntroduceSeconds)
+		return fmt.Errorf("only %.1f of the %.0f seconds of this voice it takes to save it have been heard. They add up "+
+			"over sentences, pauses and all: have them say a little more, then introduce them again",
+			math.Floor(seconds*10)/10, IntroduceSeconds)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

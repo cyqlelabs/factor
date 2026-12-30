@@ -171,9 +171,9 @@ func TestBriefingCoversTheOutletAndItsLanguage(t *testing.T) {
 
 type fakeTalker struct{ about string }
 
-func (f fakeTalker) Describe() string               { return f.about }
-func (fakeTalker) Name() string                     { return "" }
-func (fakeTalker) Introduce(string) (string, error) { return "", nil }
+func (f fakeTalker) Describe() string                                { return f.about }
+func (fakeTalker) Name() string                                      { return "" }
+func (fakeTalker) Introduce(context.Context, string) (string, error) { return "", nil }
 
 // A call says whose voice it is where the phone can tell, and says not to
 // guess where it cannot. A microphone turn already names its speaker.

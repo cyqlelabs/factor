@@ -68,7 +68,7 @@ type introduced struct{ name string }
 
 func (*introduced) Describe() string { return "" }
 func (*introduced) Name() string     { return "" }
-func (i *introduced) Introduce(name string) (string, error) {
+func (i *introduced) Introduce(_ context.Context, name string) (string, error) {
 	i.name = name
 	return "saved", nil
 }

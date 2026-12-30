@@ -64,7 +64,7 @@ func (t *Tool) Execute(ctx context.Context, args map[string]any) *tools.Result {
 		if talker == nil {
 			return tools.Errorf("nobody's voice was heard in this conversation, so there is none to save")
 		}
-		done, err := talker.Introduce(name)
+		done, err := talker.Introduce(ctx, name)
 		if err != nil {
 			return tools.Errorf("%v", err)
 		}

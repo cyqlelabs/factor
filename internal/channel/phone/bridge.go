@@ -830,6 +830,7 @@ func (b *bridge) callEnded(ev callEvent) {
 	if ev.Status == "completed" && info.Origin.Channel == "phone" && normalizeNumber(info.Origin.ChatID) == info.To {
 		return // called back: whoever asked for the call was on it
 	}
+	info.voices.over.Store(true)
 	b.report(info.Origin, info.To, ev.Status, ev.Transcript)
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/channel"
 	"github.com/cyqlelabs/factor/internal/config"
+	"github.com/cyqlelabs/factor/internal/machine"
 	"github.com/cyqlelabs/factor/internal/speakers"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
@@ -95,6 +96,9 @@ func New(cfg Config, b *bus.MessageBus) (*Phone, error) {
 				return ReadVoices(ctx, speechBaseURL(cfg.SpeechServer), p.token, pcm, LinePhone)
 			},
 		}
+		// Known beforehand, or the first call spends its first sentences on
+		// finding out.
+		p.bridge.voices.slow.Store(!machine.HasAVX2())
 	}
 
 	if cfg.allowAnyCaller() {
