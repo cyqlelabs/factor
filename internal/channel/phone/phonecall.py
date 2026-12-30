@@ -530,6 +530,9 @@ class Conversation:
                             continue
                         for piece in sentences.rest() if more is None else sentences.push(more):
                             await say(piece)
+            except Refused:
+                self._log("the agent does not answer this caller; hanging up")
+                await self._hang_up()
             except Exception as exc:  # noqa: BLE001 - the caller can ask again
                 self._log("the reply was cut short", error=repr(exc))
                 self._unanswered, self._ending = "", False
@@ -588,6 +591,10 @@ class Conversation:
         self._ending = False  # the carrier refused, or this task would be gone
 
 
+class Refused(Exception):
+    """The agent will not talk to this caller, however often they ask."""
+
+
 HANG_UP = object()  # among an answer's words: the call is over once it is heard
 
 
@@ -600,6 +607,8 @@ async def ask_agent(client, url: str, token: str, call_id: str, caller: str, que
                  "X-Factor-Voices": voices},
         json={"model": "factor", "stream": True, "messages": [{"role": "user", "content": question}]},
     ) as reply:
+        if reply.status_code == 403:
+            raise Refused()
         reply.raise_for_status()
         async for line in reply.aiter_lines():
             data = line.removeprefix("data: ")

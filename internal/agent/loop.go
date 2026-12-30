@@ -738,6 +738,9 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 	}
 
 	systemPrompt := l.builder.SystemPrompt()
+	if withSomebodyCalled(in.toolCtx) {
+		systemPrompt = l.builder.calledPrompt()
+	}
 	// The gap is read before the turn's own message is written, since writing
 	// it is what makes the session recent again.
 	turnContext := l.builder.TurnContext(ctx, history, in.content, l.gapSince(in))
@@ -1470,7 +1473,8 @@ func (l *Loop) drainSteering(in turnInput, t *turn, record func(provider.Message
 }
 
 func (l *Loop) recordLastChannel(msg bus.InboundMessage) {
-	if !bus.External(msg.Channel) {
+	// Nor is somebody Factor telephoned the user, who the last chat is for.
+	if !bus.External(msg.Channel) || msg.Audience == tools.AudienceGuest {
 		return
 	}
 	l.lastMu.Lock()

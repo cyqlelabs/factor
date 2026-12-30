@@ -50,6 +50,9 @@ func (t *Tool) Parameters() map[string]any {
 func (t *Tool) Execute(ctx context.Context, args map[string]any) *tools.Result {
 	name := strings.TrimSpace(tools.StringArg(args, "name"))
 	action := tools.StringArg(args, "action")
+	if action != "introduce" && tools.ToolContextFrom(ctx).Audience == tools.AudienceGuest {
+		return tools.Errorf("the person on the line is not the user: only their own voice can be saved, with action=introduce")
+	}
 	if name == "" && action != "list" {
 		return tools.Errorf("name is required")
 	}

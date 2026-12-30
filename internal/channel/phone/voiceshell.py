@@ -746,9 +746,9 @@ def guard_calls() -> None:
     remember_dialled(TwilioAdapter)
 
 
-def transcript_tail(entries, limit: int = 20) -> str:
+def written_out(entries) -> str:
     lines = []
-    for entry in (entries or [])[-limit:]:
+    for entry in entries or []:
         if isinstance(entry, dict):
             role = entry.get("role", "?")
             text = entry.get("text") or entry.get("content") or ""
@@ -816,7 +816,7 @@ async def on_call_end(event: dict) -> None:
     if timer is not None:
         timer.cancel()
 
-    transcript = transcript_tail(live.get("said"))
+    transcript = written_out(live.get("said"))
     if live.get("machine"):
         status = "voicemail"
     elif not transcript:

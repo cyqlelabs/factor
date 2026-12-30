@@ -23,6 +23,11 @@ func TestGuestSpace(t *testing.T) {
 	if !ok || sc.Space != "guest" || len(sc.ReadSpaces) != 1 || sc.ReadSpaces[0] != "guest" {
 		t.Errorf("guest scope %+v", sc)
 	}
+	// Somebody Factor telephoned is not another agent's guest: one is not to
+	// recall what the other said.
+	if sc, ok := g.Scope("phone", tools.AudienceGuest); ok || sc.Space != "" {
+		t.Errorf("somebody on the phone was given the swarm guests' memory: %+v", sc)
+	}
 	for _, clash := range []string{"main", "system", "shared"} {
 		if _, err := p.WithGuest(clash); err == nil {
 			t.Errorf("guest space %q shared with another", clash)

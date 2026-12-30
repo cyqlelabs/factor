@@ -144,6 +144,17 @@ func TestBriefingCoversTheOutletAndItsLanguage(t *testing.T) {
 		}
 	}
 
+	// Somebody Factor telephoned is not the user, and is told nothing of theirs.
+	called := channelBriefing(tools.ToolContext{Channel: "phone", Audience: tools.AudienceGuest, Language: "es"})
+	for _, want := range []string{"live phone call", "phone_hang_up", "not the user", `code "es"`} {
+		if !strings.Contains(called, want) {
+			t.Errorf("a turn with somebody Factor called was not told %q: %q", want, called)
+		}
+	}
+	if strings.Contains(called, "voice_say") || strings.Contains(phone, "not the user") {
+		t.Errorf("the two sides of the phone were briefed alike: %q", called)
+	}
+
 	// An outlet that is the channel itself is not briefed twice, and a
 	// written outlet has nothing to add.
 	if same := channelBriefing(tools.ToolContext{Channel: "voice", Outlet: "voice"}); strings.Count(same, "spoken aloud") != 1 {

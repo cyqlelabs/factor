@@ -69,7 +69,7 @@ func (t *callTool) Parameters() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"goal":          map[string]any{"type": "string", "description": "Why you are calling, in one sentence — you are told this again at the start of the call"},
+			"goal":          map[string]any{"type": "string", "description": "Why you are calling, in one sentence. Calling anybody but the owner, it is all you will know on the line: say who they are, who you call for, and every detail they need"},
 			"first_message": map[string]any{"type": "string", "description": "The exact words to open with when they pick up; omit to open in your own words"},
 			"to":            map[string]any{"type": "string", "description": "Destination in E.164 (e.g. +15550001234); defaults to the owner's number"},
 			"after_seconds": map[string]any{"type": "integer", "description": "Call this many seconds from now instead of at once, up to an hour. Somebody who is on the line with you is called once they have hung up, whatever this says"},

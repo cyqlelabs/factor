@@ -17,6 +17,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/channel"
 	"github.com/cyqlelabs/factor/internal/clarity"
+	"github.com/cyqlelabs/factor/internal/tools"
 )
 
 // The bridge is the agent's half of the voice link: an OpenAI-compatible
@@ -48,6 +49,7 @@ type callInfo struct {
 	Goal      string
 	Opening   string // the words the call opened with, where it was given any
 	Origin    origin
+	placed    bool // Factor dialled it: the shell calling it outbound is not enough
 	briefed   bool // the goal has been handed to the model already
 	voices    lineVoices
 }
@@ -57,8 +59,9 @@ const (
 	directionOutbound = "outbound"
 
 	// transcriptTailLimit bounds what a finished call injects back into the
-	// originating session.
-	transcriptTailLimit = 1500
+	// originating session. It is all the user learns of a message somebody
+	// left, so it holds about a quarter of an hour of talk.
+	transcriptTailLimit = 12000
 )
 
 type bridge struct {
@@ -254,7 +257,10 @@ func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	// Second gate. The voice shell hangs up on callers who are not on the
 	// allowlist; if that ever fails, the agent still never speaks to them.
-	if !b.allow(caller) {
+	// Somebody Factor called is answered whether or not they may call in, but
+	// as a guest: a stranger's voice must not reach the user's machine.
+	guest := !b.allow(caller)
+	if guest && !b.dialled(info, caller) {
 		slog.Warn("refusing a voice turn from a caller outside the allowlist", "caller", caller, "call", callID)
 		http.Error(w, "caller is not allowed", http.StatusForbidden)
 		return
@@ -296,7 +302,12 @@ func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	// Who else is in the room at the other end is not something the carrier
 	// reports, so the audience stays private rather than guessed at.
-	reply, err := run(ctx, content, "phone:"+caller, speaker, "", notice)
+	audience := ""
+	if guest {
+		audience = tools.AudienceGuest
+		ctx = tools.WithWithheld(ctx, guestMayUse)
+	}
+	reply, err := run(ctx, content, "phone:"+caller, speaker, audience, notice)
 	if r.Context().Err() != nil {
 		// Barge-in or hang-up: the shell already abandoned this request.
 		return
@@ -330,6 +341,22 @@ func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 		}},
 		Usage: &chatUsage{},
 	})
+}
+
+// guestMayUse names the tools of a turn with somebody Factor called: ending the
+// call, and saving their own voice.
+func guestMayUse(tool string) bool {
+	return tool == "phone_hang_up" || tool == "voice_speakers"
+}
+
+// dialled reports whether this is a call Factor placed to that number.
+func (b *bridge) dialled(info *callInfo, number string) bool {
+	if info == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return info.placed && info.To == number
 }
 
 // resolveCallID maps the tag on a chat request back to the call it belongs to.
@@ -738,6 +765,7 @@ func (b *bridge) registerOutbound(callID, to, goal, opening string, from origin)
 		Goal:      goal,
 		Opening:   opening,
 		Origin:    from,
+		placed:    true,
 	}
 }
 

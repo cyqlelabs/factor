@@ -199,9 +199,15 @@ allowed is hung up at the carrier *and* refused by the bridge. The audio socket 
 as public as the webhook, so the shell takes a stream only for a call the carrier
 announced in a signed webhook, or one Factor placed.
 
+Everybody in `allow_from` talks to Factor as you do, your tools and memory included.
+Somebody who is only in `allow_call_to` gets a conversation when Factor calls them:
+they can hear what it called about, leave you a message and save their voice, and
+Factor has no other tool, none of its memory and none of what you wrote in `USER.md`
+while they are on the line.
+
 Two tools appear once the channel is configured: `phone_sms` sends a text, and
 `phone_call` dials and reports back — answered, no answer, busy or voicemail —
-with a transcript tail, into whichever conversation asked for the call.
+with the transcript, into whichever conversation asked for the call.
 Asked on a call to call back, Factor waits until you have hung up.
 
 Factor ends a call itself. Say goodbye, or that you need nothing more, and it says

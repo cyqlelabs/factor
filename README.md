@@ -409,7 +409,7 @@ what it's doing while the tools run.
 The rails are closed by default, because anyone can dial a number and every minute
 costs money: only `user_number` may call in or be dialed, calls end at
 `max_call_minutes`, and transfer is off. `phone_sms` sends a text and `phone_call`
-dials, reporting the outcome and a transcript tail into the conversation that asked.
+dials, reporting the outcome and the transcript into the conversation that asked.
 Ask on a call to be called back and Factor dials once you have hung up. Say goodbye
 and it hangs up for you, as it does after a minute of silence.
 
@@ -496,7 +496,8 @@ scheduled tasks answer into the room as it is when they finish.
 
 The split covers memory only. `AGENT.md`, `USER.md` and `instructions/` reach every
 turn whoever is listening, so in company the model is asked to be discreet about
-them rather than kept from them.
+them rather than kept from them. The exception is a phone call to somebody else, who
+gets none of them.
 
 <details>
 <summary><b>Microphone, echo and spoken replies</b></summary>

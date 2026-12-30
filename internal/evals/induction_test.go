@@ -112,6 +112,11 @@ func TestAnotherAgentsTaskIsNotLearnedFrom(t *testing.T) {
 		}
 		e.goQuiet()
 	}
+	// Nor does what somebody Factor telephoned asked for.
+	if _, err := e.sayWith("phone:+15550003333", tools.AudienceGuest, "read the four files"); err != nil {
+		t.Fatal(err)
+	}
+	e.goQuiet()
 	if n := len(e.inductions()); n != 0 || len(e.learned()) != 0 {
 		t.Fatalf("another agent's task was learned from: %d calls, %v", n, e.learned())
 	}

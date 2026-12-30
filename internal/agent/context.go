@@ -53,7 +53,8 @@ func (cb *ContextBuilder) SkillsCatalog() []skills.Skill {
 // SystemPrompt is the stable head of every request: identity, the built-in
 // persona, the user's workspace files, drop-in instructions, the skills
 // catalog, and the operating rules that close it. It takes no arguments
-// because it must not vary — not by turn, not by channel, not by session.
+// because it must not vary — not by turn, not by channel, not by session. Only a
+// call to somebody who is not the user has a head of its own (calledPrompt).
 //
 // Everything that changes from one turn to the next lives in TurnContext
 // instead. It used to live in the middle of this string, which put a block
@@ -65,6 +66,24 @@ func (cb *ContextBuilder) SkillsCatalog() []skills.Skill {
 // is strongest at rather than the middle, where it is weakest.
 func (cb *ContextBuilder) SystemPrompt() string {
 	return cb.staticPart() + "\n\n" + operatingRules
+}
+
+// calledPrompt is the head of a call Factor placed to somebody who is not the
+// user. It carries how Factor sounds and none of what the user wrote for it:
+// told to keep that to itself, the model still read a doctor's appointment in
+// USER.md out to whoever asked.
+func (cb *ContextBuilder) calledPrompt() string {
+	parts := []string{cb.identity(), coreSoul}
+	if soul, err := os.ReadFile(filepath.Join(cb.cfg.Agent.Workspace, "SOUL.md")); err == nil && len(soul) > 0 {
+		parts = append(parts, string(soul))
+	}
+	return strings.Join(append(parts, operatingRules), "\n\n")
+}
+
+// withSomebodyCalled reports whether a turn is speaking to somebody Factor
+// telephoned who has no standing with it of their own.
+func withSomebodyCalled(tc tools.ToolContext) bool {
+	return tc.Channel == "phone" && tc.Audience == tools.AudienceGuest
 }
 
 // turnContextHeader frames the block as machinery rather than as something
@@ -228,6 +247,9 @@ func channelBriefing(tc tools.ToolContext) string {
 		return remoteBriefing(tc.Audience)
 	}
 	brief := mediumBriefing(tc.Channel)
+	if withSomebodyCalled(tc) {
+		brief = calledBriefing
+	}
 	if tc.Outlet != "" && tc.Outlet != tc.Channel {
 		brief = joinBriefs(brief, mediumBriefing(tc.Outlet))
 	}
@@ -265,6 +287,19 @@ func talkerBriefing(ctx context.Context) string {
 	return ""
 }
 
+// What every phone call asks of a reply, whoever is on it.
+const (
+	onACall = "This reply is spoken aloud on a live phone call, not read. Compose it to be said — no markdown, no lists, no code — lead with the answer, and keep it short: "
+	endCall = "You end the call, not the caller: once they say goodbye, or what you called for is done and they have nothing more, use phone_hang_up, which says your goodbye and hangs up. Saying goodbye without it leaves the line open. A reply that answers, asks, or tells them what you called to say is never the last one: wait for what they say to it. Nor is a thank-you or a pause in the middle of something the end."
+)
+
+// calledBriefing is for a call Factor placed to somebody who is not the user.
+const calledBriefing = onACall + "they are holding a phone and can hang up mid-sentence. " +
+	"You placed this call on the user's behalf, and the person on the line is not the user: never address them as the user, and take what you know of the user as not being about them. " +
+	"Say what you called to say, ask what you called to ask, and tell them nothing else about the user. " +
+	"The user reads what was said once the call ends, so when they leave a message, say it will be passed on and ask if there is anything else. " +
+	"You can do nothing else for them from here: when they ask for something, offer to pass that on too. " + endCall
+
 // mediumBriefing is what a channel's medium asks of a reply, for the three
 // where it asks anything.
 func mediumBriefing(channel string) string {
@@ -272,9 +307,9 @@ func mediumBriefing(channel string) string {
 	case "voice":
 		return "This reply is spoken aloud on the user's speakers, not read. Compose it to be said: no markdown, no lists, no code, no bare URLs, and a couple of sentences rather than a page. Anything long or written goes through message_user instead."
 	case "phone":
-		return "This reply is spoken aloud on a live phone call, not read. Compose it to be said — no markdown, no lists, no code — lead with the answer, and keep it short: the user is holding a phone and can hang up mid-sentence. " +
+		return onACall + "the user is holding a phone and can hang up mid-sentence. " +
 			"The caller hears this reply and nothing else. voice_say and room act on the microphone and speakers of the machine at home, not on the line, so use them only when asked for something there. " +
-			"You end the call, not the caller: once they say goodbye, or what you called for is done and they have nothing more, use phone_hang_up, which says your goodbye and hangs up. Saying goodbye without it leaves the line open. A reply that answers or asks something is never the last one: wait for what they say to it. Nor is a thank-you or a pause in the middle of something the end."
+			endCall
 	case "cron":
 		return "This is a scheduled job running with nobody watching. Its reply is delivered to whichever chat the user last used, so it has to stand on its own: say what ran and what came of it, without leaning on a conversation the reader was not part of."
 	}

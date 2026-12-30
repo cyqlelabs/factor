@@ -192,7 +192,7 @@ func (a *Ambient) scope(channel, audience string) (Scope, bool) {
 			})
 		}
 	}
-	if !recall {
+	if !recall && audience != tools.AudienceGuest {
 		a.sharedOnce.Do(func() {
 			slog.Warn("recall skipped while somebody else is present: this memory cannot be isolated by audience",
 				"fix", "set memory.shared_space and run a smrti that routes spaces")

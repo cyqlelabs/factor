@@ -114,8 +114,9 @@ func (l *Loop) noteInduceCandidate(in turnInput, messages []provider.Message, th
 	}
 	// Another agent's task teaches nothing here. A skill is read in every later
 	// turn on this machine, the user's own included, so one distilled from a
-	// request somebody else composed is their text in the user's prompt.
-	if in.trigger == remoteChannel {
+	// request somebody else composed is their text in the user's prompt. Nor
+	// does what somebody Factor telephoned asks for.
+	if in.trigger == remoteChannel || withSomebodyCalled(in.toolCtx) {
 		return
 	}
 	if thisTurn <= 0 || thisTurn > len(messages) {

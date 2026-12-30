@@ -172,6 +172,8 @@ async def scenario():
     await mod.on_call_start({"call_id": call, "caller": "+15550002222", "callee": "", "direction": "inbound"})
     await mod.on_transcript({"call_id": call, "role": "user", "text": "hello", "history": []})
     await mod.on_transcript({"call_id": "someone-else", "role": "user", "text": "lost"})
+    for _ in range(40):
+        await mod.on_transcript({"call_id": call, "role": "user", "text": "mhm"})
     await mod.on_call_end({"call_id": call, "transcript": []})
 
     await mod.on_call_start({"call_id": "stranger", "caller": "+15559998888", "callee": "+15550002222"})
@@ -179,7 +181,7 @@ asyncio.run(scenario())
 
 started, ended = told
 assert (started["direction"], started["call_id"], started["to"]) == ("outbound", "local-1", "+15550001111"), started
-assert (ended["status"], ended["transcript"]) == ("completed", "user: hello"), ended
+assert (ended["status"], ended["transcript"]) == ("completed", "user: hello" + "\nuser: mhm" * 40), ended
 assert hung_up == ["stranger"], hung_up
 `)
 }

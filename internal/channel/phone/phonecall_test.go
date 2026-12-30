@@ -462,7 +462,7 @@ assert len(pieces(long)) == 1 and pieces(long + "fin")[0].endswith(","), pieces(
 func TestCallReadsTheBridgesStream(t *testing.T) {
 	runCallTest(t, `
 class Reply:
-    ending = "stop"
+    ending, status_code = "stop", 200
     def raise_for_status(self): pass
     def json(self): return {"text": "hola"}
     async def aiter_lines(self):
@@ -493,6 +493,31 @@ async def scenario():
     assert await phonecall.transcribe(client, "http://b", "tok", "c1", b"pcm") == ("hola", "")
     assert client.request[1]["X-Factor-Call-Id"] == "c1"
     assert client.request[0] == "http://b/v1/audio/transcriptions" and client.request[1]["Authorization"] == "Bearer tok"
+    Reply.status_code = 403
+    try:
+        [w async for w in phonecall.ask_agent(client, "http://b", "tok", "c1", "+15559999999", "hola", "")]
+    except phonecall.Refused:
+        return
+    raise AssertionError("a refusal was taken for an answer")
+run(scenario())
+`)
+}
+
+// A caller the agent will never answer was asked to repeat themselves for as
+// long as they stayed on the line.
+func TestCallEndsWhenTheAgentRefusesTheCaller(t *testing.T) {
+	runCallTest(t, `
+async def scenario():
+    call = Call(texts=["Hola, me llamo Marta."])
+    async def refuse(question, voices):
+        raise phonecall.Refused()
+        yield
+    call.talk._ask = refuse
+    await call.talk.start()
+    await call.hears((SPEECH, 0.5), (QUIET, 0.7))
+    await until(lambda: call.hung_up)
+    assert not call.tts.pieces, f"they were asked to repeat themselves: {call.tts.pieces}"
+    await call.talk.cleanup()
 run(scenario())
 `)
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/cyqlelabs/factor/internal/bus"
+	"github.com/cyqlelabs/factor/internal/tools"
 )
 
 // restarted builds the Loop the next process would build: same FACTOR_HOME,
@@ -39,6 +40,33 @@ func TestLastChannelIgnoresLocalConversations(t *testing.T) {
 	}
 	if _, _, ok := restarted(t, h).LastChannel(); ok {
 		t.Error("a restarted loop claimed an address it was never given")
+	}
+}
+
+// A call Factor placed for the user is a conversation with somebody else, and
+// what is meant for the user must not follow it there.
+func TestSomebodyFactorCalledIsNotTheUser(t *testing.T) {
+	h := newHarness(t)
+	for name, body := range map[string]string{"SOUL.md": "speak warmly", "USER.md": "secret appointment", "AGENT.md": "secret habits"} {
+		if err := os.WriteFile(filepath.Join(h.loop.cfg.Agent.Workspace, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.loop.recordLastChannel(bus.InboundMessage{Channel: "telegram", ChatID: "42"})
+	if _, err := h.loop.ProcessDirectNotice(context.Background(), "hello?", "phone:+15550003333", "",
+		tools.AudienceGuest, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ch, chat, ok := h.loop.LastChannel(); !ok || ch != "telegram" || chat != "42" {
+		t.Errorf("LastChannel after calling somebody = %q %q %v", ch, chat, ok)
+	}
+	// Nor do they get what the user wrote about themselves.
+	head := h.chat.requests[0].Messages[0].Content
+	if strings.Contains(head, "secret") || !strings.Contains(head, "speak warmly") {
+		t.Errorf("the prompt of a call to somebody else: %q", head)
+	}
+	if !strings.Contains(h.loop.builder.SystemPrompt(), "secret appointment") {
+		t.Error("the user's own turns lost USER.md")
 	}
 }
 

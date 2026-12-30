@@ -19,6 +19,7 @@ import (
 
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/channel"
+	"github.com/cyqlelabs/factor/internal/tools"
 )
 
 // unauthorizedServer answers every request with a 401: a server that is
@@ -385,6 +386,64 @@ func TestBridgeRefusesCallersOutsideTheAllowlist(t *testing.T) {
 	case key := <-tb.sessions:
 		t.Errorf("the agent ran a turn for a rejected caller (%s)", key)
 	default:
+	}
+}
+
+// Somebody the user had called is on no list of people who may call in. They
+// used to be refused at every sentence, and heard an apology each time.
+func TestBridgeAnswersSomebodyFactorCalled(t *testing.T) {
+	const theirs, stranger = "+15550003333", "+15559999999"
+	type turn struct {
+		session, audience string
+		exec, hangUp      bool
+	}
+	turns := make(chan turn, 4)
+	tb := newTestBridge(t, func(ctx context.Context, _, sessionKey, _, audience string, _ func(string)) (string, error) {
+		turns <- turn{sessionKey, audience, !tools.Withheld(ctx, "exec"), !tools.Withheld(ctx, "phone_hang_up")}
+		return "hello Marta", nil
+	})
+	tb.allow = func(number string) bool { return number == "+15550001111" }
+	ask := func(callID, caller string) int {
+		return tb.post(t, "/v1/chat/completions", chatBody("hello?", true),
+			map[string]string{"X-Factor-Call-Id": callID, "X-Factor-Caller": caller}).StatusCode
+	}
+	started := func(callID, sessionID, to string) {
+		tb.post(t, "/internal/call-event", callEvent{Event: "call_started", CallID: callID, SessionID: sessionID,
+			From: "+15550002222", To: to, Direction: directionOutbound}, nil)
+	}
+
+	tb.registerOutbound("out-1", theirs, "give her a message", "", origin{Channel: "telegram", ChatID: "42"})
+	started("out-1", "v3:theirs", theirs)
+	for range 2 {
+		if got := ask("v3:theirs", theirs); got != http.StatusOK {
+			t.Fatalf("status = %d, want somebody Factor called to be answered", got)
+		}
+		if got := <-turns; got != (turn{"phone:" + theirs, tools.AudienceGuest, false, true}) {
+			t.Errorf("turn = %+v, want a guest's, able to hang up and not to run commands", got)
+		}
+	}
+
+	// Somebody who may call in is the same person when Factor calls them.
+	tb.registerOutbound("out-2", "+15550001111", "remind them", "", origin{Channel: "telegram", ChatID: "42"})
+	started("out-2", "v3:owner", "+15550001111")
+	if got := ask("v3:owner", "+15550001111"); got != http.StatusOK {
+		t.Fatalf("status = %d for a caller on the allowlist", got)
+	}
+	if got := <-turns; got != (turn{"phone:+15550001111", "", true, true}) {
+		t.Errorf("turn = %+v, want one with nothing withheld", got)
+	}
+
+	// Having been called once lets nobody call in, and the shell's word that a
+	// call is outbound is not Factor having placed it.
+	tb.startCall(t, "in-1", "in-1", theirs)
+	started("nobody-asked", "v3:unasked", stranger)
+	for call, number := range map[string]string{"in-1": theirs, "v3:unasked": stranger} {
+		if got := ask(call, number); got != http.StatusForbidden {
+			t.Errorf("call %s: status = %d, want 403", call, got)
+		}
+	}
+	if len(turns) != 0 {
+		t.Errorf("the agent ran a turn for a refused caller: %+v", <-turns)
 	}
 }
 

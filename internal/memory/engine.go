@@ -143,9 +143,11 @@ func (p SpacePolicy) Scope(channel, audience string) (Scope, bool) {
 	if p.Strategy == "single" || p.Main == "" || p.System == "" {
 		return Scope{}, !isolated(audience)
 	}
-	// A guest has a space of its own and no window onto any other.
+	// A guest has a space of its own and no window onto any other. Somebody
+	// Factor telephoned has none: that space is read by other people's agents,
+	// and what was said on the call reaches the user as its transcript.
 	if audience == tools.AudienceGuest {
-		if p.Guest == "" {
+		if p.Guest == "" || channel == "phone" {
 			return Scope{}, false
 		}
 		return Scope{Space: p.Guest, ReadSpaces: []string{p.Guest}}, true
