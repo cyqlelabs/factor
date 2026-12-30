@@ -114,13 +114,13 @@ func TestStoreSurvivesACorruptFile(t *testing.T) {
 }
 
 func TestCosine(t *testing.T) {
-	if c := cosine(vec(1, 0), vec(1, 0)); math.Abs(c-1) > 1e-9 {
+	if c := Cosine(vec(1, 0), vec(1, 0)); math.Abs(c-1) > 1e-9 {
 		t.Errorf("identical vectors = %.4f", c)
 	}
-	if c := cosine(vec(1, 0), vec(0, 1)); math.Abs(c) > 1e-9 {
+	if c := Cosine(vec(1, 0), vec(0, 1)); math.Abs(c) > 1e-9 {
 		t.Errorf("orthogonal vectors = %.4f", c)
 	}
-	if c := cosine(vec(1, 0), nil); c != 0 {
+	if c := Cosine(vec(1, 0), nil); c != 0 {
 		t.Errorf("cosine against nothing = %.4f", c)
 	}
 }
@@ -141,42 +141,63 @@ func TestSlug(t *testing.T) {
 // Vectors from two different embedding models are not comparable — where the
 // dimensions differ the cosine is a flat zero, and where they agree it is
 // noise. A profile carried across a model change would never match its owner
-// again while quietly competing with the new one they get enrolled into.
-func TestStoreClearsProfilesWhenTheModelChanges(t *testing.T) {
+// again while quietly competing with the new one they get enrolled into. It is
+// set aside instead, for the day its model comes back.
+func TestStoreKeepsEachModelsProfilesApart(t *testing.T) {
 	home := t.TempDir()
 	s := load(home)
 	s.UseModel("model-a")
 	s.Enroll(Reading{Embedding: []float64{1, 0, 0}})
 	s.Enroll(Reading{Embedding: []float64{0, 1, 0}})
-	if !s.HasProfiles() {
-		t.Fatal("nothing enrolled")
+	if err := s.Rename("speaker-1", "Ana"); err != nil {
+		t.Fatal(err)
 	}
-
 	s.UseModel("model-a") // the same model must change nothing
-	if len(s.List()) != 2 {
+	s.UseModel("")
+	if len(s.List()) != 2 || len(s.SetAside()) != 0 {
 		t.Errorf("re-reporting the same model disturbed the store: %+v", s.List())
 	}
 
 	s.UseModel("model-b")
 	if s.HasProfiles() {
-		t.Errorf("profiles from another model survived: %+v", s.List())
+		t.Errorf("profiles from another model are still compared: %+v", s.List())
 	}
 	// The change is durable, and the enrolment counter is not reused: a name
 	// the user still remembers must not come back attached to somebody else.
-	if reloaded := load(home); reloaded.HasProfiles() {
-		t.Error("the cleared profiles came back from disk")
-	} else if name := reloaded.Enroll(Reading{Embedding: []float64{0, 0, 1}}); name != "speaker-3" {
+	s = load(home)
+	if s.HasProfiles() {
+		t.Error("the other model's profiles came back from disk")
+	}
+	if name := s.Enroll(Reading{Embedding: []float64{0, 0, 1}}); name != "speaker-3" || !s.IsPrimary(name) {
 		t.Errorf("the next voice enrolled as %q, reusing a name that was in use", name)
+	}
+	if got := s.SetAside(); len(got) != 1 || got[0] != "Ana" {
+		t.Errorf("set aside = %v, want the one person with a name", got)
+	}
+	if err := s.Rename("speaker-3", "Ana"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.SetAside(); len(got) != 0 {
+		t.Errorf("introduced again and still set aside: %v", got)
+	}
+
+	s.UseModel("model-a")
+	if m := s.Match([]float64{1, 0, 0}); len(s.List()) != 2 || m.Name != "Ana" || m.Best < 0.99 {
+		t.Errorf("the first model came back to %+v", s.List())
+	}
+	s.UseModel("model-b")
+	if m := s.Match([]float64{0, 0, 1}); len(s.List()) != 1 || m.Name != "Ana" || m.Best < 0.99 {
+		t.Errorf("the second model came back to %+v", s.List())
 	}
 }
 
 // A store written before the model was recorded cannot be trusted against the
 // current one: it is exactly the case where nobody knows what made it.
-func TestStoreClearsProfilesWithNoRecordedModel(t *testing.T) {
+func TestStoreSetsAsideProfilesWithNoRecordedModel(t *testing.T) {
 	s := load(t.TempDir())
 	s.Enroll(Reading{Embedding: []float64{1, 0, 0}})
 	s.UseModel("model-a")
 	if s.HasProfiles() {
-		t.Error("profiles of unknown provenance were kept")
+		t.Error("profiles of unknown provenance were compared")
 	}
 }

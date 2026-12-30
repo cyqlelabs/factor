@@ -157,6 +157,10 @@ type Voice struct {
 	// to one line instead of one per utterance.
 	speakers     *speakers.Store
 	embedFailing atomic.Bool
+	// owed is something about the saved voices that the next answer opens
+	// with, and askedNames that everybody was asked for theirs again.
+	owed       atomic.Pointer[string]
+	askedNames atomic.Bool
 
 	// room is who is within earshot; nil when room isolation is off. It is
 	// fed by every utterance the microphone resolves, including the ones the
@@ -184,6 +188,8 @@ type Voice struct {
 	lastChime     time.Time
 	lastSpeaker   string
 	lastSpeakerAt time.Time
+	// unknown is what the voice talking now has said, where it is nobody's yet.
+	unknown []speakers.Reading
 	// recent is what the user said on the microphone lately, the evidence
 	// the room tool demands before it empties the room: an "everyone left"
 	// has to be quoted from something said now, not remembered from history.
@@ -649,7 +655,9 @@ func (v *Voice) captureLoop(ctx context.Context) error {
 		}
 		if !ended {
 			if seg.inSpeech && !started {
-				early.step(ctx, v, seg, readEarly)
+				// Whose voices it holds is not asked of a recording that has
+				// Factor's own voice or the music in it.
+				early.step(ctx, v, seg, readEarly, !overlapped && !musicIn)
 			}
 			continue
 		}
@@ -1034,6 +1042,9 @@ func (v *Voice) runTurn(parent context.Context, text string, who speakerIdentity
 	// the user's own calendar reads as a fault rather than a courtesy.
 	if st.Changed {
 		v.speak(ctx, roomChangeLine(st, v.cfg.Language))
+	}
+	if line := v.owed.Swap(nil); line != nil {
+		v.speak(ctx, *line)
 	}
 	// Whatever the turn does not say for itself, the channel says. See
 	// holdingGrace.

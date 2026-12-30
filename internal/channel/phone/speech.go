@@ -2,9 +2,10 @@ package phone
 
 import (
 	"context"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cyqlelabs/factor/internal/machine"
 	"github.com/cyqlelabs/factor/internal/memory"
 )
 
@@ -30,6 +32,12 @@ var speechServerScript []byte
 //
 //go:embed tinyasr.py
 var tinyasrScript []byte
+
+// voiceprintFiles tell voices apart: a module speechserver.py imports the same
+// way, and the graphs that run ReDimNet2's own weight files.
+//
+//go:embed voiceprint.py redimnet2/*.onnx.gz redimnet2/LICENSE
+var voiceprintFiles embed.FS
 
 const (
 	// speechPort is where the managed server listens. It sits clear of the
@@ -51,10 +59,9 @@ const (
 	// weights.
 	onnxAsrSpec = "onnx-asr[cpu,hub]==0.12.0"
 
-	// sherpa-onnx serves the speaker-embedding model behind speaker
-	// identification, and SenseVoice, the transcriber for Chinese, Cantonese,
-	// Japanese and Korean on a CPU. Installed only for those two, so the
-	// common tiers never pay for it.
+	// sherpa-onnx serves SenseVoice, the transcriber for Chinese, Cantonese,
+	// Japanese and Korean on a CPU. Installed only for that, so the common
+	// tiers never pay for it.
 	sherpaOnnxSpec = "sherpa-onnx==1.12.40"
 
 	// SpeechInstallTimeout bounds one install. The wheels run to a few hundred
@@ -133,12 +140,13 @@ type SpeechConfig struct {
 	// "speed" overrides it.
 	SpeechSpeed float64 `json:"speech_speed,omitempty"`
 
-	// SpeakerModel names the voice-embedding model behind /v1/audio/voices,
-	// by its file name in sherpa-onnx's catalogue — one of
-	// 3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced (the default),
-	// 3dspeaker_speech_eres2net_sv_en_voxceleb_16k or nemo_en_titanet_small,
-	// the three speechserver.py knows. Changing it clears the enrolled voice
-	// profiles, which cannot be compared across models.
+	// SpeakerModel names the voice-embedding model behind /v1/audio/voices.
+	// Blank picks the best one this machine keeps up with: redimnet2-b6,
+	// redimnet2-b3 or redimnet2-b2. speechserver.py also knows
+	// 3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced,
+	// 3dspeaker_speech_eres2net_sv_en_voxceleb_16k and nemo_en_titanet_small.
+	// Profiles cannot be compared across models, so each keeps its own, and
+	// everybody is introduced again to a new one.
 	SpeakerModel string `json:"speaker_model,omitempty"`
 
 	// DataDir holds the downloaded weights. Blank means ~/.factor/speech.
@@ -230,13 +238,27 @@ func speechDataDir(cfg SpeechConfig, home string) string {
 	return filepath.Join(home, "speech")
 }
 
-// defaultSpeakerModel is the voice-embedding model speaker identification
-// runs unless the config names another: 3D-Speaker's bilingual CAM++, ~28 MB
-// of ONNX answering 192-dim embeddings. The name matches speechserver.py's
-// own default, and the choice is measured rather than read off a model card —
-// see the catalogue there for what the alternatives scored and why the
-// WeSpeaker exports this once shipped are not among them.
-const defaultSpeakerModel = "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced"
+// The voice-embedding models a machine is given, best first. What each scored
+// is beside the catalogue in speechserver.py.
+const (
+	speakerModelBest  = "redimnet2-b6"
+	speakerModelGood  = "redimnet2-b3"
+	speakerModelSmall = "redimnet2-b2"
+)
+
+// pickSpeakerModel is the best of them that answers while somebody waits. The
+// largest reads three seconds of speech in a third of a second on four cores,
+// twice what the next one takes. A dual core, or a processor
+// without AVX2, keeps up with a conversation only on the smallest.
+func pickSpeakerModel(avx2 bool, cpus, totalMB int, known bool) string {
+	switch {
+	case !avx2 || cpus < 4:
+		return speakerModelSmall
+	case cpus >= 8 && (!known || totalMB >= 7500): // what a machine sold with 8 GB reports
+		return speakerModelBest
+	}
+	return speakerModelGood
+}
 
 // voicePath is a file of the configured voice that is there once all of it is.
 func voicePath(cfg SpeechConfig, home string) string {
@@ -246,27 +268,32 @@ func voicePath(cfg SpeechConfig, home string) string {
 	return filepath.Join(speechDataDir(cfg, home), "piper", cfg.PiperVoice+".onnx")
 }
 
-// segmentationModelDir holds the model that says how many people are in a
-// recording and when each of them was talking — pyannote's segmentation-3.0,
-// exported to ONNX. The name matches speechserver.py's constant.
-const segmentationModelDir = "sherpa-onnx-pyannote-segmentation-3-0"
-
+// speakerModel is the voice-embedding model this machine runs.
 func speakerModel(cfg SpeechConfig) string {
 	if cfg.SpeakerModel != "" {
 		return cfg.SpeakerModel
 	}
-	return defaultSpeakerModel
+	total, known := machine.TotalMB()
+	return pickSpeakerModel(machine.HasAVX2(), runtime.NumCPU(), total, known)
 }
 
 // speakerModelPath is where prepare puts the embedding model and the server
 // loads it from. Both halves of speaker identification live under the same
 // directory, and both have to be there before the server can start.
 func speakerModelPath(cfg SpeechConfig, home string) string {
-	return filepath.Join(speechDataDir(cfg, home), "speaker", speakerModel(cfg)+".onnx")
+	name := speakerModel(cfg)
+	if strings.HasPrefix(name, "redimnet2-") {
+		name += ".pt" // the weights as their authors published them
+	} else {
+		name += ".onnx"
+	}
+	return filepath.Join(speechDataDir(cfg, home), "speaker", name)
 }
 
-func segmentationModelPath(cfg SpeechConfig, home string) string {
-	return filepath.Join(speechDataDir(cfg, home), "speaker", segmentationModelDir, "model.onnx")
+// separatorModelPath is the model that says how many people are in a recording
+// and when each of them was talking.
+func separatorModelPath(cfg SpeechConfig, home string) string {
+	return filepath.Join(speechDataDir(cfg, home), "speaker", "nemotron-3-diarization.onnx")
 }
 
 // FindSpeechPython returns the interpreter that can run the speech server —
@@ -294,8 +321,8 @@ func hasSpeechEngines(python string) bool {
 
 // hasSherpa probes for sherpa-onnx alone. It is deliberately not part of
 // hasSpeechEngines: a venv built without it is still a working speech venv,
-// and must not be reported broken for lacking an engine that only speaker
-// identification and SenseVoice need.
+// and must not be reported broken for lacking an engine that only SenseVoice
+// needs.
 func hasSherpa(python string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -336,7 +363,7 @@ func InstallSpeech(ctx context.Context, home, language string, cfg SpeechConfig,
 
 	progress.emit("installing the speech engines (a few hundred megabytes)…")
 	packages := speechPackages()
-	if needSpeaker || (needSTT && cfg.wantsSenseVoice(language)) {
+	if needSTT && cfg.wantsSenseVoice(language) {
 		packages = append(packages, sherpaOnnxSpec)
 	}
 	args := append([]string{speechVenvPip(home), "install", "--upgrade"}, memory.Pinned(packages...)...)
@@ -433,7 +460,21 @@ func speechScriptPath(home string) string { return filepath.Join(home, "speechse
 // WriteSpeechScript materializes the embedded speech server, refreshing it
 // whenever Factor is upgraded.
 func WriteSpeechScript(path string) error {
-	if err := writeScript(filepath.Join(filepath.Dir(path), "tinyasr.py"), tinyasrScript); err != nil {
+	dir := filepath.Dir(path)
+	if err := writeScript(filepath.Join(dir, "tinyasr.py"), tinyasrScript); err != nil {
+		return err
+	}
+	err := fs.WalkDir(voiceprintFiles, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		content, err := voiceprintFiles.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		return writeScript(filepath.Join(dir, filepath.FromSlash(name)), content)
+	})
+	if err != nil {
 		return err
 	}
 	return writeScript(path, speechServerScript)
@@ -459,7 +500,7 @@ type speechServerConfig struct {
 
 	// NeedSTT and NeedTTS follow the tier: a tier that keeps one half in the
 	// cloud must not pay for the other half's weights or memory. NeedSpeaker
-	// loads the embedding and segmentation models behind /v1/audio/voices.
+	// loads the two models behind /v1/audio/voices.
 	NeedSTT     bool `json:"need_stt"`
 	NeedTTS     bool `json:"need_tts"`
 	NeedSpeaker bool `json:"need_speaker,omitempty"`
@@ -478,7 +519,7 @@ func renderSpeechConfig(cfg SpeechConfig, home, language string, needSTT, needTT
 		WhisperCompute: cfg.WhisperCompute,
 		PiperVoice:     cfg.PiperVoice,
 		SpeechSpeed:    cfg.SpeechSpeed,
-		SpeakerModel:   cfg.SpeakerModel,
+		SpeakerModel:   speakerModel(cfg),
 		NeedSTT:        needSTT,
 		NeedTTS:        needTTS,
 		NeedSpeaker:    needSpeaker,

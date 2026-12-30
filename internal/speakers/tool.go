@@ -90,11 +90,15 @@ func (t *Tool) Execute(ctx context.Context, args map[string]any) *tools.Result {
 }
 
 func (t *Tool) list(talker channel.Talker) string {
+	var b strings.Builder
+	if names := t.Store.SetAside(); len(names) > 0 {
+		b.WriteString("Known to the model that told voices apart before, and strangers to this one until they are " +
+			"introduced again: " + strings.Join(names, ", ") + "\n")
+	}
 	profiles := t.Store.List()
 	if len(profiles) == 0 {
-		return "No voices are saved yet."
+		b.WriteString("No voices are saved yet.")
 	}
-	var b strings.Builder
 	for _, p := range profiles {
 		b.WriteString("- " + p.Name)
 		if p.Primary {

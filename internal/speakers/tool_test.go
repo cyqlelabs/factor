@@ -2,6 +2,7 @@ package speakers
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/cyqlelabs/factor/internal/channel"
@@ -35,6 +36,31 @@ func TestToolLetsAGuestSaveOnlyTheirOwnVoice(t *testing.T) {
 	}
 	if res := tool.Execute(context.Background(), map[string]any{"action": "list"}); res.IsError {
 		t.Errorf("the user was refused: %s", res.ForLLM)
+	}
+}
+
+// Somebody only another model knew is named as somebody to introduce again,
+// whether or not this one knows anybody yet.
+func TestToolListsWhoHasToBeIntroducedAgain(t *testing.T) {
+	store := load(t.TempDir())
+	list := func() string {
+		return (&Tool{Store: store}).Execute(context.Background(), map[string]any{"action": "list"}).ForLLM
+	}
+	store.UseModel("model-a")
+	store.Enroll(Reading{Embedding: vec(1, 0, 0)})
+	if err := store.Rename("speaker-1", "Ana"); err != nil {
+		t.Fatal(err)
+	}
+	if got := list(); strings.Contains(got, "introduced again") {
+		t.Errorf("somebody who is known was asked for: %s", got)
+	}
+	store.UseModel("model-b")
+	if got := list(); !strings.Contains(got, "introduced again: Ana") {
+		t.Errorf("before anybody is known: %s", got)
+	}
+	store.Enroll(Reading{Embedding: vec(0, 1, 0)})
+	if got := list(); !strings.Contains(got, "introduced again: Ana") || !strings.Contains(got, "speaker-2") {
+		t.Errorf("once somebody is: %s", got)
 	}
 }
 

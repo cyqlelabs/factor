@@ -183,12 +183,6 @@ func (s *speechSupervisor) resolveCommand(ctx context.Context) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("the speech engines installed but %s is still not usable", SpeechVenvDir(s.home))
 	}
-	// Only a failed install counts against the next one, and what tells voices
-	// apart is installed after the engines, on its own.
-	s.installTried.Store(false)
-	if err := s.ensureSherpa(ctx, path); err != nil {
-		return "", err
-	}
 	return path, nil
 }
 
@@ -226,23 +220,18 @@ func (s *speechSupervisor) adopt(choices SpeechChoices) {
 	}
 }
 
-// ensureSherpa backfills sherpa-onnx into an already-built virtualenv: when
-// speaker identification was turned on after the engines were installed, or
-// when the language is one SenseVoice serves and the virtualenv predates it.
+// ensureSherpa backfills sherpa-onnx into an already-built virtualenv, when the
+// language is one SenseVoice serves and the virtualenv predates it.
 //
 // Only what was asked for by name is worth failing over. A language that would
 // merely be better served by SenseVoice still has Whisper, which the script
 // falls back to when the wheel is not there.
 func (s *speechSupervisor) ensureSherpa(ctx context.Context, python string) error {
-	senseVoice := s.needSTT && s.cfg.wantsSenseVoice(s.language)
-	if (!s.needSpeaker && !senseVoice) || hasSherpa(python) {
+	if !s.needSTT || !s.cfg.wantsSenseVoice(s.language) || hasSherpa(python) {
 		return nil
 	}
 	err := s.installSherpa(ctx)
-	if err != nil && s.goWithoutSpeaker(err) && !senseVoice {
-		return nil
-	}
-	if err != nil && !s.needSpeaker && !s.cfg.asksForSenseVoice() {
+	if err != nil && !s.cfg.asksForSenseVoice() {
 		slog.Warn("SenseVoice is not available; transcribing with Whisper instead",
 			"language", s.language, "error", err)
 		return nil
@@ -251,17 +240,13 @@ func (s *speechSupervisor) ensureSherpa(ctx context.Context, python string) erro
 }
 
 func (s *speechSupervisor) installSherpa(ctx context.Context) error {
-	what := "speaker identification"
-	if !s.needSpeaker {
-		what = "SenseVoice"
-	}
 	if !s.cfg.autoInstall() {
-		return fmt.Errorf("%s needs %s and auto_install is off", what, sherpaOnnxSpec)
+		return fmt.Errorf("SenseVoice needs %s and auto_install is off", sherpaOnnxSpec)
 	}
 	if s.installTried.Swap(true) {
 		return fmt.Errorf("%s is not installed and the automatic install already failed this run", sherpaOnnxSpec)
 	}
-	slog.Info("installing the engine behind "+what, "spec", sherpaOnnxSpec)
+	slog.Info("installing the engine behind SenseVoice", "spec", sherpaOnnxSpec)
 	ctx, cancel := context.WithTimeout(ctx, SpeechInstallTimeout)
 	defer cancel()
 	if out, err := runCmd(ctx, []string{speechVenvPip(s.home), "install", sherpaOnnxSpec}); err != nil {
@@ -279,12 +264,12 @@ func (s *speechSupervisor) needsPrepare() bool {
 		return true
 	}
 	if s.needSpeaker {
-		// Both halves: the embedding model names a voice, the segmentation
-		// model says how many voices there were. Without the second one two
+		// Both halves: the embedding model names a voice, the separator says
+		// how many voices there were. Without the second one two
 		// people in one recording answer as one person, which is a wrong
 		// answer rather than a missing feature.
 		for _, path := range []string{
-			speakerModelPath(s.cfg, s.home), segmentationModelPath(s.cfg, s.home),
+			speakerModelPath(s.cfg, s.home), separatorModelPath(s.cfg, s.home),
 		} {
 			if _, err := os.Stat(path); err != nil {
 				return true

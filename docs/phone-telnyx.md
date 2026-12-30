@@ -231,6 +231,10 @@ opens nothing: who may call is still decided by number, and every caller on the
 same number shares one conversation. "Forget Lucía's voice" deletes it. The
 voices are kept on this machine, in `~/.factor/voice-speakers.json`.
 
+A voice belongs to the model that heard it. When a new version of Factor, or
+`speech_server.speaker_model`, changes the model, everybody says their name once
+more.
+
 ## When it does not work
 
 `~/.factor/logs/voiceshell.log` is the voice shell's own log, and the first

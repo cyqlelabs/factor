@@ -126,6 +126,46 @@ func TestVoiceReadsAgainWhenTheEarlyReadFailed(t *testing.T) {
 	}
 }
 
+// Whose voices it was is read in the same pause, behind the transcript, so the
+// answer does not wait for that either.
+func TestVoiceReadsWhoIsTalkingDuringTheClosingPause(t *testing.T) {
+	h := newVoiceHarness(t, nil)
+	h.enableSpeakerID(unknownEnroll)
+	h.start()
+	h.setEmbedding([]float64{1, 0, 0})
+
+	h.mic.feed(repeat(silenceFrame(), 20)...)
+	h.mic.feed(repeat(toneFrame(8000), 180)...)
+	h.mic.feed(repeat(silenceFrame(), earlyQuietFrames)...)
+	waitUntil(t, func() bool { return len(h.embedded()) == 1 })
+	h.noTurn(200 * time.Millisecond)
+	if h.v.speakers.HasProfiles() {
+		t.Error("a sentence that was not over yet was already learned from")
+	}
+
+	h.mic.feed(repeat(silenceFrame(), silenceEndFrames-earlyQuietFrames)...)
+	h.turn(10 * time.Second)
+	if got := h.embedded(); len(got) != 1 {
+		t.Errorf("the voices were read %d times, want once", len(got))
+	}
+	if !h.v.speakers.IsPrimary("speaker-1") {
+		t.Errorf("what was read was not used: %+v", h.v.speakers.List())
+	}
+
+	// A read that did not get that far leaves the voices to be read whole, and
+	// an abandoned turn does not wait for one.
+	ctx, cancel := context.WithCancel(context.Background())
+	early := &earlyRead{heard: make(chan struct{}), voicesErr: errEarlyNotStarted}
+	close(early.heard)
+	if voices, _, err := h.v.voicesOf(ctx, capturedUtterance{pcm: make([]byte, 3200), early: early}); err != nil || len(voices) != 1 {
+		t.Errorf("voices = %v, %v", voices, err)
+	}
+	cancel()
+	if _, _, err := h.v.voicesOf(ctx, capturedUtterance{early: &earlyRead{heard: make(chan struct{})}}); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want the context's", err)
+	}
+}
+
 func TestEarlyTranscriptionModes(t *testing.T) {
 	local := phone.AudioEndpoint{Provider: providerLocalOpenAI, BaseURL: "http://127.0.0.1:1"}
 	cloud := phone.AudioEndpoint{Provider: providerDeepgram}
@@ -180,41 +220,41 @@ func TestEarlyTrackerFollowsThePause(t *testing.T) {
 	var tr earlyTracker
 
 	seg.speechFrames, seg.quiet = 20, earlyQuietMs/frameMs-1
-	tr.step(ctx, h.v, seg, true)
+	tr.step(ctx, h.v, seg, true, true)
 	if tr.read != nil {
 		t.Fatal("read before the pause was long enough")
 	}
 	seg.quiet++
-	tr.step(ctx, h.v, seg, false)
+	tr.step(ctx, h.v, seg, false, true)
 	if tr.read != nil {
 		t.Fatal("read with early transcription off")
 	}
 	seg.speechFrames = minUtteranceMs/frameMs - 1
-	tr.step(ctx, h.v, seg, true)
+	tr.step(ctx, h.v, seg, true, true)
 	if tr.read != nil {
 		t.Fatal("read a segment too short to keep")
 	}
 	seg.speechFrames = 20
-	tr.step(ctx, h.v, seg, true)
+	tr.step(ctx, h.v, seg, true, true)
 	first := tr.read
 	if first == nil {
 		t.Fatal("no read once the pause was long enough")
 	}
 	seg.quiet++
-	tr.step(ctx, h.v, seg, true)
+	tr.step(ctx, h.v, seg, true, true)
 	if tr.read != first {
 		t.Fatal("a pause that went on started a second read")
 	}
 	// Steady noise that stops counting as quiet breaks the pause as surely as
 	// speech does.
 	seg.quiet -= 3
-	tr.step(ctx, h.v, seg, true)
+	tr.step(ctx, h.v, seg, true, true)
 	if tr.read != nil {
 		t.Fatal("a broken pause kept its read")
 	}
 	<-first.done
 	seg.quiet = 0
-	tr.step(ctx, h.v, seg, true)
+	tr.step(ctx, h.v, seg, true, true)
 	if tr.take() != nil || tr.last != 0 {
 		t.Error("take after speech handed over a read")
 	}
@@ -227,7 +267,7 @@ func TestEarlyReadOnAStoppedChannel(t *testing.T) {
 	h := newVoiceHarness(t, nil)
 	h.start()
 	_ = h.v.Stop()
-	e := h.v.readEarly(context.Background(), []byte{0, 0})
+	e := h.v.readEarly(context.Background(), []byte{0, 0}, true)
 	select {
 	case <-e.done:
 	case <-time.After(time.Second):

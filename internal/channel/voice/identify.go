@@ -53,47 +53,28 @@ const (
 	speakerLearnMinSeconds  = 2.0
 	speakerEnrollMinSeconds = 3.0
 
-	// speakerLearnMargin is how far above the threshold a match has to sit
-	// before it is folded into the profile. Matching and learning are
-	// different bets: a borderline match costs one misattributed sentence,
-	// while borderline audio folded into a centroid moves it — toward the
-	// room, toward whoever else was talking — and every later match is judged
-	// against the moved one. That is how profiles drift into each other, and
-	// it is what "it stopped recognizing me" looks like from the inside.
-	speakerLearnMargin = 0.15
+	// Two bars sit around the threshold. A voice that falls short of it by
+	// less than speakerUnsureMargin is an unreadable moment rather than a
+	// stranger, since that is where a household's own weaker sentences land,
+	// and taking them for somebody else declares company in an empty room and
+	// saves one person twice.
+	//
+	// speakerLearnMargin is how far over it a match has to sit before it is
+	// folded into the profile. Matching and learning are different bets: a
+	// borderline match costs one misattributed sentence, while borderline
+	// audio folded into a centroid moves it, and every later match is judged
+	// against the moved one. That is how profiles drift into each other.
+	// Replayed over strangers with the household's own accent, a bar of 0.05
+	// above the threshold let them write one in eight of the sentences a
+	// profile learned; 0.10 let them write one in a hundred.
+	speakerUnsureMargin = 0.15
+	speakerLearnMargin  = 0.10
 
 	// speakerRunnerUpMargin is how far the closest profile has to sit ahead
-	// of the next one before the read is treated as evidence of who spoke.
-	//
-	// A threshold alone cannot carry this. Measured on this machine the two
-	// score distributions overlap — the same person has matched their own
-	// profile at 0.36, and a different person has come within 0.45 of one —
-	// so "above the threshold" describes a great many readings that are
-	// really a coin flip between two profiles. The distance back to the
-	// runner-up is what separates them: a genuine match leaves the wrong
-	// profile far behind, while a blend of two voices, or a bad second of
-	// audio, lands between them and lands close to both.
+	// of the next one before the read is treated as evidence of who spoke. A
+	// genuine match leaves the wrong profile far behind, while a blend of two
+	// voices, or a bad second of audio, lands between them and close to both.
 	speakerRunnerUpMargin = 0.10
-
-	// A flat threshold is the wrong shape, because how much a similarity is
-	// worth depends on how much voice it was computed over. Across 221 real
-	// matches on this machine the median rises with the reading and the floor
-	// rises with it too:
-	//
-	//	under 1.5s   median 0.61, and 18% of true matches under 0.50
-	//	1.5s to 3s   median 0.70, and 7% under 0.50
-	//	3s to 6s     median 0.77, and 1% under 0.50
-	//	over 6s      median 0.83, and none under 0.69
-	//
-	// Meanwhile a different person has been measured within 0.45 of a
-	// profile. So the configured threshold is only safe for a reading long
-	// enough to have earned it: below speakerConfidentSeconds the bar rises
-	// toward speakerShortMargin above it, reaching the top at the shortest
-	// reading that gets read at all. It is the same idea as the length bars
-	// above — what is at stake decides the bar — applied to the score rather
-	// than to the decision.
-	speakerConfidentSeconds = 3.0
-	speakerShortMargin      = 0.15
 )
 
 // How one identity was arrived at. It rides the decision purely so the log
@@ -107,7 +88,7 @@ const (
 	viaOverlap     = "overlap"     // recorded with the agent's voice in it: not read
 	viaMusic       = "music"       // recorded with the media player sounding: not read
 	viaShort       = "short"       // too little speech to identify
-	viaUnsure      = "unsure"      // over the threshold, under the bar this reading's length demands
+	viaUnsure      = "unsure"      // close to a profile, and short of the threshold
 	viaAmbiguous   = "ambiguous"   // two profiles too close together to choose between
 	viaUnavailable = "unavailable" // the recording could not be read at all
 )
@@ -122,9 +103,6 @@ type speakerIdentity struct {
 	// only for the ambiguous branch, which is the one decision the winning
 	// score alone cannot explain.
 	runnerUp float64
-	// bar is the similarity this reading had to clear, which is not the
-	// configured threshold whenever the reading was brief.
-	bar float64
 
 	// via and similarity are the decision's own account of itself, for the
 	// log: which branch named this voice, and how close the closest profile
@@ -185,7 +163,7 @@ func (v *Voice) readVoices(ctx context.Context, utterance capturedUtterance, tea
 	if utterance.music {
 		return v.unread(viaMusic, teach)
 	}
-	readings, model, err := v.speechClient().voices(ctx, utterance.pcm)
+	readings, model, err := v.voicesOf(ctx, utterance)
 	if err != nil {
 		// One warning per outage: with the managed server down or serving
 		// without a speaker model, every utterance would repeat it.
@@ -214,6 +192,9 @@ func (v *Voice) readVoices(ctx context.Context, utterance capturedUtterance, tea
 	// mistake cannot have the looser bar. Nothing is lost by waiting —
 	// somebody who lives here says something on their own soon enough.
 	alone := len(readings) == 1
+	if teach && !alone {
+		v.forgetUnknown()
+	}
 	present := make([]speakerIdentity, 0, len(readings))
 	for _, reading := range readings {
 		present = append(present, v.nameVoice(ctx, reading, teach && alone))
@@ -231,11 +212,11 @@ func (v *Voice) readVoices(ctx context.Context, utterance capturedUtterance, tea
 	speaker := present[0]
 	if speaker.name == "" && speaker.unreadable() {
 		// Too little voice to name anybody, too little daylight between two
-		// profiles to choose, or a score too weak for how brief the reading
-		// was — but somebody is plainly mid-conversation: a "yes" belongs to
-		// whoever was just talking. Inheriting is right for all three where
+		// profiles to choose, or a score that falls just short — but somebody
+		// is plainly mid-conversation: a "yes" belongs to whoever was just
+		// talking. Inheriting is right for all three where
 		// clearing is right for viaUnknown — that one is a voice long enough
-		// to read that matched nobody, which is evidence of a different
+		// to read that resembled nobody, which is evidence of a different
 		// person rather than of an unreadable moment.
 		inherited := v.stickySpeaker(speaker.via)
 		// Which of the three reasons it was, and the numbers behind it, are
@@ -244,7 +225,6 @@ func (v *Voice) readVoices(ctx context.Context, utterance capturedUtterance, tea
 		// ambiguity behind a length, and each is tuned by its own knob.
 		inherited.similarity = speaker.similarity
 		inherited.runnerUp = speaker.runnerUp
-		inherited.bar = speaker.bar
 		inherited.seconds = speaker.seconds
 		return heardVoices{speaker: inherited, present: present}
 	}
@@ -268,15 +248,6 @@ func (v *Voice) nameVoice(ctx context.Context, reading speakers.Reading, commit 
 			"seconds", round2(reading.Seconds), "threshold", v.cfg.SpeakerThreshold)
 	}
 	if name != "" && similarity >= v.cfg.SpeakerThreshold {
-		if bar := v.matchBar(reading.Seconds); similarity < bar {
-			// Over the configured threshold on a reading too brief for that
-			// to mean much. Treated as an unreadable moment rather than as a
-			// stranger: a couple of seconds is the ordinary shape of a reply
-			// mid-conversation, and answering it as nobody would put the
-			// person who never stopped talking into a different session.
-			return speakerIdentity{via: viaUnsure, similarity: similarity,
-				bar: bar, seconds: reading.Seconds}
-		}
 		if similarity-m.RunnerUp < speakerRunnerUpMargin {
 			// Close to two profiles at once. Naming the nearer one would be
 			// a coin flip, and folding this reading into it would pull the
@@ -294,12 +265,23 @@ func (v *Voice) nameVoice(ctx context.Context, reading speakers.Reading, commit 
 	if who, ok := v.introducedOnACall(reading, commit); ok {
 		return who
 	}
+	if name != "" && similarity >= v.cfg.SpeakerThreshold-speakerUnsureMargin {
+		return speakerIdentity{via: viaUnsure, similarity: similarity, seconds: reading.Seconds}
+	}
 	if commit && v.cfg.UnknownSpeaker == unknownEnroll && reading.Seconds >= speakerEnrollMinSeconds {
 		enrolled := v.speakers.Enroll(reading)
 		slog.Info("a new voice enrolled", "speaker", enrolled, "closest", name,
 			"similarity", round2(similarity), "threshold", v.cfg.SpeakerThreshold,
 			"seconds", round2(reading.Seconds))
-		return v.identity(enrolled, viaEnrolled, similarity, reading.Seconds)
+		who := v.identity(enrolled, viaEnrolled, similarity, reading.Seconds)
+		if who.primary && v.speakers.StartedOver() {
+			line := newOwnerLine(v.cfg.Language)
+			v.owed.Store(&line)
+		}
+		return who
+	}
+	if commit {
+		v.heardUnknown(reading)
 	}
 	return speakerIdentity{via: viaUnknown, similarity: similarity, seconds: reading.Seconds}
 }
@@ -317,18 +299,83 @@ func (v *Voice) introducedOnACall(reading speakers.Reading, commit bool) (speake
 	return v.identity(caller.Name, viaIntroduced, caller.Similarity, reading.Seconds), true
 }
 
-// matchBar is the similarity this reading has to clear to name somebody. It
-// is the configured threshold for a reading long enough to be judged on it,
-// rising toward speakerShortMargin above that as the reading shortens. Only
-// ever called for a reading past speakerMatchMinSeconds, which is where the
-// slope tops out.
-func (v *Voice) matchBar(seconds float64) float64 {
-	if seconds >= speakerConfidentSeconds {
-		return v.cfg.SpeakerThreshold
+// heardUnknown keeps what a voice that is nobody's yet has said, for the moment
+// it says whose it is.
+func (v *Voice) heardUnknown(r speakers.Reading) {
+	v.mu.Lock()
+	said, stale := v.unknown, time.Since(v.lastSpeakerAt) > speakerStickyWindow
+	if len(said) > 0 && (stale || speakers.Cosine(speakers.Mean(said), r.Embedding) < v.cfg.SpeakerThreshold) {
+		said = nil
 	}
-	brief := (speakerConfidentSeconds - seconds) /
-		(speakerConfidentSeconds - speakerMatchMinSeconds)
-	return v.cfg.SpeakerThreshold + brief*speakerShortMargin
+	v.unknown = append(said, r)
+	v.mu.Unlock()
+	if v.speakers.StartedOver() && !v.speakers.HasProfiles() && v.cfg.UnknownSpeaker != unknownEnroll && !v.askedNames.Swap(true) {
+		line := namesAgainLine(v.cfg.Language)
+		v.owed.Store(&line)
+	}
+}
+
+func (v *Voice) forgetUnknown() {
+	v.mu.Lock()
+	v.unknown = nil
+	v.mu.Unlock()
+}
+
+// saveUnknown saves the voice that is talking under the name it gave.
+func (v *Voice) saveUnknown(name string) (string, error) {
+	v.mu.Lock()
+	said := v.unknown
+	if time.Since(v.lastSpeakerAt) > speakerStickyWindow {
+		said = nil
+	}
+	v.mu.Unlock()
+	var seconds float64
+	for _, r := range said {
+		seconds += r.Seconds
+	}
+	if seconds < speakerEnrollMinSeconds {
+		return "", fmt.Errorf("only %.0f of the %.0f seconds of this voice it takes to save it have been heard; "+
+			"have them say a little more, with nobody else talking, then introduce them again",
+			math.Floor(seconds), speakerEnrollMinSeconds)
+	}
+	saved := v.speakers.Enroll(said[0])
+	for _, r := range said[1:] {
+		v.speakers.Learn(saved, r)
+	}
+	if err := v.speakers.Rename(saved, name); err != nil {
+		if forget := v.speakers.Forget(saved); forget != nil {
+			slog.Warn("a voice with no name could not be deleted", "speaker", saved, "error", forget)
+		}
+		return "", err
+	}
+	name = v.speakers.Match(said[len(said)-1].Embedding).Name
+	if v.rememberSpeaker(v.identity(name, viaEnrolled, 0, seconds)).primary {
+		return fmt.Sprintf("This voice is saved as %s. It is the first one saved here, so it is taken for the "+
+			"owner's: if somebody else is the owner, forget it and have the owner say their name first.", name), nil
+	}
+	return fmt.Sprintf("This voice is saved as %s.", name), nil
+}
+
+// newOwnerLine is what the agent says when a voice becomes the owner's because
+// the model that knew the last one is gone. Whoever spoke first gets the
+// owner's private conversation, so it is said where the owner can hear it.
+// namesAgainLine is for a machine that saves nobody until they say their name.
+func newOwnerLine(language string) string {
+	if isSpanish(language) {
+		return "Cambié la forma de reconocer las voces y ya no conozco las que tenía guardadas. " +
+			"La tuya es la primera que escucho, así que te tomo por mi dueño. Que los demás me digan quiénes son."
+	}
+	return "I tell voices apart in a new way now, and no longer know the ones I had saved. " +
+		"Yours is the first I hear, so I take you for my owner. Everybody else, tell me who you are."
+}
+
+func namesAgainLine(language string) string {
+	if isSpanish(language) {
+		return "Cambié la forma de reconocer las voces y ya no conozco las que tenía guardadas. " +
+			"Díganme otra vez sus nombres, primero mi dueño."
+	}
+	return "I tell voices apart in a new way now, and no longer know the ones I had saved. " +
+		"Tell me your names again, my owner first."
 }
 
 // unread is the answer for an utterance whose voices could not be read at
@@ -377,6 +424,9 @@ func (v *Voice) stickySpeaker(via string) speakerIdentity {
 func (v *Voice) rememberSpeaker(who speakerIdentity) speakerIdentity {
 	v.mu.Lock()
 	v.lastSpeaker, v.lastSpeakerAt = who.name, time.Now()
+	if who.name != "" {
+		v.unknown = nil
+	}
 	v.mu.Unlock()
 	return who
 }
@@ -405,8 +455,7 @@ func (t talker) Name() string { return t.voice.lastSpeakerName() }
 func (t talker) Introduce(name string) (string, error) {
 	from := t.voice.lastSpeakerName()
 	if from == "" {
-		return "", fmt.Errorf("the voice that is speaking has not been saved: it takes %.0f seconds of "+
-			"one person talking, with channels.voice.unknown_speaker at %q", speakerEnrollMinSeconds, unknownEnroll)
+		return t.voice.saveUnknown(name)
 	}
 	if speakers.Slug(from) == speakers.Slug(name) {
 		return fmt.Sprintf("This voice is already saved as %s.", from), nil
@@ -482,14 +531,11 @@ func (who speakerIdentity) logFields(session string, addressed bool) []any {
 	}
 	fields := []any{"speaker", name, "via", who.via}
 	switch who.via {
-	case viaMatch, viaEnrolled, viaUnknown:
+	case viaMatch, viaEnrolled, viaUnsure, viaUnknown:
 		fields = append(fields, "similarity", round2(who.similarity), "seconds", round2(who.seconds))
 	case viaAmbiguous:
 		fields = append(fields, "similarity", round2(who.similarity),
 			"runner_up", round2(who.runnerUp), "seconds", round2(who.seconds))
-	case viaUnsure:
-		fields = append(fields, "similarity", round2(who.similarity),
-			"bar", round2(who.bar), "seconds", round2(who.seconds))
 	case viaShort:
 		fields = append(fields, "seconds", round2(who.seconds))
 	}

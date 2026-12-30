@@ -1256,7 +1256,7 @@ func TestVoiceLogsSpeakerScoresAtDebug(t *testing.T) {
 	if !strings.Contains(logged, "speaker scores") || !strings.Contains(logged, "speaker-1=") {
 		t.Errorf("the per-profile scores never reached the log:\n%s", logged)
 	}
-	if !strings.Contains(logged, "threshold=0.35") {
+	if !strings.Contains(logged, "threshold=0.5") {
 		t.Errorf("the scores line does not say what they were judged against:\n%s", logged)
 	}
 }
