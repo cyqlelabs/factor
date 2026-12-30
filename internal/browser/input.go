@@ -212,7 +212,10 @@ func parseChord(chord string) (input.Modifier, string, string, int64, error) {
 	return mods, string(r), code, int64(upper), nil
 }
 
-type keysTool struct{ s *Session }
+type keysTool struct {
+	tools.Outside
+	s *Session
+}
 
 func (t *keysTool) Name() string { return "browser_keys" }
 func (t *keysTool) Description() string {

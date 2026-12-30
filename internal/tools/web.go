@@ -25,6 +25,7 @@ func NewWebTools() []Tool {
 
 type webFetchTool struct {
 	ReadOnly
+	Outside
 	client *http.Client
 }
 
@@ -128,6 +129,7 @@ func extractReadableText(src string) (title, text string) {
 
 type webSearchTool struct {
 	ReadOnly
+	Outside
 	client    *http.Client
 	searchURL string
 }

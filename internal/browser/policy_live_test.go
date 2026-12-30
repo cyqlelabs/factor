@@ -187,7 +187,7 @@ func newRunFixture(t *testing.T, url string, ch chooser, text TextWriter) *runFi
 		})
 	s := NewSession(liveConfig(), t.TempDir(), nil)
 	t.Cleanup(s.Close)
-	if res := (&navigateTool{s}).Execute(context.Background(), map[string]any{"url": url}); res.IsError {
+	if res := (&navigateTool{s: s}).Execute(context.Background(), map[string]any{"url": url}); res.IsError {
 		if strings.Contains(res.ForLLM, "browser start") {
 			t.Skipf("chrome cannot start here: %s", res.ForLLM)
 		}
@@ -416,7 +416,7 @@ func TestBrowserRunWaitsScrollsAndGoesBack(t *testing.T) {
 
 	// BACK from a second page lands on the first and the run continues.
 	second := serveHTML(t, `<html><head><title>Second</title></head><body><main>second page</main></body></html>`)
-	if res := (&navigateTool{f.session}).Execute(context.Background(), map[string]any{"url": second.URL}); res.IsError {
+	if res := (&navigateTool{s: f.session}).Execute(context.Background(), map[string]any{"url": second.URL}); res.IsError {
 		t.Fatal(res.ForLLM)
 	}
 	f.model.mu.Lock()
