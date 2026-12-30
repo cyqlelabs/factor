@@ -28,7 +28,9 @@ The gateway has to be running to pick up, so this wants a machine that stays on.
    on the same page.
 4. **For calls Factor places:** under Voice → Outbound Voice, open a profile,
    add your country to its allowed destinations, and add the application to it.
-   A new account's profile may allow only the US and Canada. Incoming calls
+   A new account's profile may allow only the US and Canada, and Telnyx opens
+   some countries, Argentina among them, only to accounts at its **Verified**
+   level. Account → Account Levels lists what yours still needs. Incoming calls
    need none of this.
 5. **For SMS only:** assign the number to a messaging profile. Factor attaches
    the number to the Call Control Application itself, but it does not touch

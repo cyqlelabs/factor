@@ -106,6 +106,27 @@ func runCallTest(t *testing.T, snippet string) {
 	runShellFunc(t, "http://127.0.0.1:1", callFixtures+snippet)
 }
 
+func TestCallLeavesAMessageOverWhateverItWasSaying(t *testing.T) {
+	runCallTest(t, `
+async def scenario():
+    call = Call(greeting="Hola, soy Factor.", texts=["Deje su mensaje"], think=5)
+    await call.talk.start()
+    await until(lambda: call.line.sent)
+    await call.hears((QUIET, 5), (SPEECH, 1), (QUIET, 0.7), (SPEECH, 1))
+    leaving = asyncio.create_task(call.talk.leave("Te llamo más tarde."))
+    await asyncio.sleep(0)
+    await call.hears((SPEECH, 2), (QUIET, 1))
+    await leaving
+    assert call.said[-1] == ("assistant", "Te llamo más tarde."), call.said
+    assert call.tts.pieces[-1] == "Te llamo más tarde." and call.line.sent[-1][:1] == bytes([len(call.tts.pieces)])
+    asked = list(call.asked)
+    await asyncio.sleep(0.2)
+    assert call.asked == asked, "it went on talking to the machine"
+    await call.talk.cleanup()
+run(scenario())
+`)
+}
+
 func TestCallHearsASentenceWholeAndReadsItInThePause(t *testing.T) {
 	runCallTest(t, `
 async def scenario():

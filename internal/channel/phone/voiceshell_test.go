@@ -184,6 +184,117 @@ assert hung_up == ["stranger"], hung_up
 `)
 }
 
+// Patter asks Telnyx for the audio as it answers a call, and a call Factor
+// placed is not its to answer: whoever picked up heard nothing.
+func TestScriptConnectsTheAudioOfACallItPlaced(t *testing.T) {
+	runShellTest(t, `
+import contextlib, io, urllib.error
+asked, hung_up = [], []
+refuse = False
+def urlopen(request, timeout=0):
+    asked.append((request.full_url, json.loads(request.data)))
+    if refuse:
+        raise urllib.error.URLError("refused")
+    return contextlib.closing(io.BytesIO(b"{}"))
+mod.urllib.request.urlopen = urlopen
+mod.carrier_hangup = hung_up.append
+
+class Adapter:
+    async def initiate_call(self, from_number, to_number, stream_url, **kwargs):
+        return "v3:out/1"
+mod.remember_dialled(Adapter)
+
+# Telnyx names the direction as a call begins and never again.
+def webhook(event, call="v3:out/1", **more):
+    mod.admit_signed_webhook(json.dumps({"data": {"event_type": event, "payload": {
+        "call_control_id": call, "from": "+15550002222", "to": "+15550001111", **more}}}).encode())
+
+async def settle():
+    while mod.BACKGROUND:
+        await asyncio.gather(*mod.BACKGROUND)
+
+async def scenario():
+    global refuse
+    await Adapter().initiate_call("+15550002222", "+15550001111", "wss://phone.example/ws/telnyx/stream/outbound")
+    webhook("call.initiated", direction="outgoing")
+    webhook("call.hangup")
+    webhook("call.initiated", direction="incoming", call="theirs")
+    webhook("call.answered", call="theirs")
+    webhook("call.answered", call="never-announced")
+    await settle()
+    assert asked == [], f"asked for audio nobody was there to hear: {asked}"
+
+    webhook("call.answered")
+    await settle()
+    assert mod.ADMITTED.get("v3:out/1")["direction"] == "outbound", "a placed call turned into a stranger's"
+    (url, body), = asked
+    assert url == mod.TELNYX_API + "/v2/calls/v3%3Aout%2F1/actions/streaming_start", url
+    assert body["stream_url"] == ("wss://phone.example/ws/telnyx/stream/v3%3Aout%2F1"
+                                  "?caller=%2B15550002222&callee=%2B15550001111"), body
+    assert (body["stream_bidirectional_mode"], body["stream_bidirectional_codec"]) == ("rtp", "PCMU"), body
+    assert hung_up == [], hung_up
+
+    refuse = True
+    webhook("call.answered")
+    await settle()
+    assert hung_up == ["v3:out/1"], "a call nobody can hear was left open"
+asyncio.run(scenario())
+`)
+}
+
+// Telnyx took a person who said "hello?" for a machine that had finished its
+// greeting, and talked over them.
+func TestScriptLeavesAMessageOnlyAfterABeep(t *testing.T) {
+	runShellTest(t, `
+sent, left, hung_up = [], [], []
+class Client:
+    async def post(self, path, *, json):
+        sent.append(json)
+class Adapter:
+    def __init__(self):
+        self._client = Client()
+    async def initiate_call(self, from_number, to_number, stream_url, machine_detection):
+        await self._client.post("/calls", json={"to": to_number, **(
+            {"answering_machine_detection": "greeting_end"} if machine_detection else {})})
+mod.listen_for_beep(Adapter)
+for detecting in (True, False):
+    asyncio.run(Adapter().initiate_call("+15550002222", "+15550001111", "wss://x", machine_detection=detecting))
+assert sent == [{"to": "+15550001111", "answering_machine_detection": "detect_beep"}, {"to": "+15550001111"}], sent
+
+class Talk:
+    async def leave(self, message):
+        left.append(message)
+mod.carrier_hangup = hung_up.append
+mod.CFG["voicemail_message"] = "Te llamo más tarde."
+
+def webhook(event, **more):
+    mod.admit_signed_webhook(json.dumps({"data": {"event_type": event, "payload": {"call_control_id": "out", **more}}}).encode())
+def twilio(raw):
+    mod.on_machine_detection(types.SimpleNamespace(call_id="out", raw=raw))
+
+async def scenario(*verdicts):
+    left.clear(); hung_up.clear()
+    mod.CALLS.adopt("out", "+15550002222", "+15550001111", "outbound")
+    mod.CALLS.get("out")["talk"] = Talk()
+    for verdict in verdicts:
+        verdict()
+    while mod.BACKGROUND:
+        await asyncio.gather(*mod.BACKGROUND)
+    return mod.CALLS.drop("out")["machine"]
+
+mod.ADMITTED.add("out", "outbound")
+beep = lambda: webhook("call.machine.greeting.ended", result="beep_detected")
+for person in (lambda: webhook("call.machine.detection.ended", result="machine"),
+               lambda: webhook("call.machine.greeting.ended", result="ended"),
+               lambda: webhook("call.machine.greeting.ended", result="not_sure"),
+               lambda: twilio("machine_end_silence"), lambda: twilio("human")):
+    assert asyncio.run(scenario(person)) is False and left == [] and hung_up == [], (left, hung_up)
+for machine in (beep, lambda: twilio("machine_end_beep")):
+    assert asyncio.run(scenario(machine, machine)) is True
+    assert (left, hung_up) == (["Te llamo más tarde."], ["out"]), (left, hung_up)
+`)
+}
+
 // The checks only count if Patter runs into them, and its own names are how
 // they are put in its way.
 func TestScriptGuardsBothCarriers(t *testing.T) {

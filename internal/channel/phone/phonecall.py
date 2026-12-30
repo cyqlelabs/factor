@@ -352,6 +352,7 @@ class Conversation:
         self._unanswered = ""  # asked, and not one word of the answer yet
         self._saying = ""  # what is being spoken, or was last
         self._over_us = False
+        self._leaving = False
         self._tasks: list[asyncio.Task] = []
 
     # What Patter's stream bridges call.
@@ -364,6 +365,8 @@ class Conversation:
             self._answering = asyncio.create_task(self._announce(self._greeting))
 
     async def on_audio_received(self, ulaw: bytes) -> None:
+        if self._leaving:
+            return
         pcm, self._last_sample = widen(ulaw, self._last_sample)
         self._last_frame = time.monotonic()
         async with self._line:
@@ -374,6 +377,17 @@ class Conversation:
 
     async def on_dtmf(self, digit: str) -> None:
         return
+
+    async def leave(self, message: str) -> None:
+        """Say one last thing to a line nobody is on, and listen no more."""
+        self._leaving = True
+        _, *listening = self._tasks
+        for task in listening:
+            task.cancel()
+        await asyncio.gather(*listening, return_exceptions=True)
+        await self._stop_answering()
+        self._voice.resume()
+        await self._announce(message)
 
     async def cleanup(self) -> None:
         tasks = [t for t in (*self._tasks, self._answering) if t is not None]

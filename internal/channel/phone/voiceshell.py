@@ -410,7 +410,7 @@ def converse(*, agent, audio_sender, call_id, **_):
     async def said(role: str, text: str) -> None:
         await on_transcript({"call_id": call_id, "role": role, "text": text})
 
-    return phonecall.Conversation(
+    live["talk"] = phonecall.Conversation(
         sender=audio_sender,
         voice=agent.tts,
         bytes_per_s=phonecall.LINE_RATE if native else phonecall.BYTES_PER_S,
@@ -425,6 +425,7 @@ def converse(*, agent, audio_sender, call_id, **_):
         said=said,
         log=log,
     )
+    return live["talk"]
 
 
 def check_detector() -> None:
@@ -483,12 +484,6 @@ class Calls:
         with self._lock:
             return self.live.get(patter_id)
 
-    def mark_machine(self, local_id: str) -> None:
-        with self._lock:
-            for info in self.live.values():
-                if info.get("local") == local_id:
-                    info["machine"] = True
-
     def drop(self, patter_id: str) -> dict | None:
         with self._lock:
             return self.live.pop(patter_id, None)
@@ -523,11 +518,12 @@ class Admitted:
         self._lock = threading.Lock()
         self._calls: dict[str, dict] = {}
 
-    def add(self, call_id: str, direction: str, callee: str = "") -> None:
+    def add(self, call_id: str, direction: str, callee: str = "", **more) -> None:
         if not call_id:
             return
         with self._lock:
-            self._calls[call_id] = {"direction": direction, "callee": callee}
+            known = self._calls.pop(call_id, {})
+            self._calls[call_id] = {**known, "direction": direction, "callee": callee, **more}
             while len(self._calls) > self.KEPT:
                 del self._calls[next(iter(self._calls))]
 
@@ -540,14 +536,45 @@ ADMITTED = Admitted()
 
 
 def admit_signed_webhook(raw_body: bytes) -> None:
-    """Remember the call a verified Telnyx webhook is about."""
+    """Remember the call a verified Telnyx webhook is about, and do for one this
+    shell placed what Patter does not."""
     try:
-        payload = json.loads(raw_body)["data"]["payload"]
-        outbound = payload.get("direction") == "outgoing"
-        ADMITTED.add(payload.get("call_control_id", ""),
-                     "outbound" if outbound else "inbound", payload.get("to", ""))
+        event = json.loads(raw_body)["data"]
+        kind, payload = event.get("event_type"), event["payload"]
+        call_id = payload.get("call_control_id", "")
+        # Only the first webhook of a call says who placed it.
+        if "direction" in payload:
+            outbound = payload["direction"] == "outgoing"
+            ADMITTED.add(call_id, "outbound" if outbound else "inbound", payload.get("to", ""))
+        placed = (ADMITTED.get(call_id) or {}).get("direction") == "outbound"
     except (ValueError, KeyError, TypeError, AttributeError):
         return  # not about a call; Patter answers it
+    if placed and kind == "call.answered":
+        spawn(asyncio.to_thread(stream_placed_call, call_id, payload.get("from", ""), payload.get("to", "")))
+    elif placed and kind == "call.machine.greeting.ended" and payload.get("result") == "beep_detected":
+        spawn(leave_message(call_id))
+
+
+def stream_placed_call(call_id: str, caller: str, callee: str) -> None:
+    """Have Telnyx stream a call this shell placed. Patter asks for the stream
+    as it answers a call, and one it placed is not its to answer: whoever picked
+    up heard nothing. A call that cannot be streamed is hung up, since silence
+    is worse."""
+    quoted = urllib.parse.quote(call_id, safe="")
+    try:
+        streams = ADMITTED.get(call_id)["stream_url"].rpartition("/")[0]
+        request = telnyx_request(f"/v2/calls/{quoted}/actions/streaming_start", {
+            "stream_url": f"{streams}/{quoted}?" + urllib.parse.urlencode({"caller": caller, "callee": callee}),
+            "stream_track": "inbound_track",
+            "stream_bidirectional_mode": "rtp",
+            "stream_bidirectional_codec": "PCMU",
+            "command_id": "stream",  # a webhook sent twice starts one stream
+        })
+        with urllib.request.urlopen(request, timeout=10) as response:
+            response.read()
+    except Exception as exc:  # noqa: BLE001 - whatever it is, the call is silent
+        log("could not connect the audio of a call; hanging up", call=call_id, error=repr(exc))
+        carrier_hangup(call_id)
 
 
 class CallAudio:
@@ -631,10 +658,29 @@ def remember_dialled(adapter) -> None:
     """Admit the calls this shell places, whose id the carrier returns."""
     dial = adapter.initiate_call
 
-    async def initiate_call(self, from_number, to_number, *args, **kwargs):
-        call_id = await dial(self, from_number, to_number, *args, **kwargs)
-        ADMITTED.add(str(call_id), "outbound", to_number)
+    async def initiate_call(self, from_number, to_number, stream_url, *args, **kwargs):
+        call_id = await dial(self, from_number, to_number, stream_url, *args, **kwargs)
+        ADMITTED.add(str(call_id), "outbound", to_number, stream_url=stream_url)
         return call_id
+
+    adapter.initiate_call = initiate_call
+
+
+def listen_for_beep(adapter) -> None:
+    """Have Telnyx call it a machine once it hears the beep. Patter asks for the
+    end of the greeting, which somebody saying "hello?" twice passes for."""
+    dial = adapter.initiate_call
+
+    async def initiate_call(self, *args, **kwargs):
+        post = self._client.post
+
+        def send(path, *, json, **more):
+            if "answering_machine_detection" in json:
+                json = {**json, "answering_machine_detection": "detect_beep"}
+            return post(path, json=json, **more)
+
+        self._client.post = send
+        return await dial(self, *args, **kwargs)
 
     adapter.initiate_call = initiate_call
 
@@ -666,6 +712,7 @@ def guard_calls() -> None:
         server._validate_telnyx_signature = verified
         telnyx.telnyx_stream_bridge = guard_stream(telnyx.telnyx_stream_bridge)
         take_over(telnyx, "PipelineStreamHandler", converse)
+        listen_for_beep(TelnyxAdapter)
         remember_dialled(TelnyxAdapter)
         return
 
@@ -772,14 +819,24 @@ async def on_call_end(event: dict) -> None:
     })
 
 
-def machine_detection_handler(local_id: str):
-    """Remember that a call was answered by a machine, so its outcome reads
-    "voicemail" rather than "completed"."""
-    def handle(result) -> None:
-        outcome = getattr(result, "outcome", None) or getattr(result, "result", None) or str(result)
-        if "machine" in str(outcome).lower():
-            CALLS.mark_machine(local_id)
-    return handle
+def on_machine_detection(result) -> None:
+    """Twilio's verdict on who answered. Only a beep proves a machine: a person
+    who says "hello?" and waits is taken for one that has finished its greeting.
+    Telnyx's beep arrives as a webhook of its own."""
+    if result.raw == "machine_end_beep":
+        spawn(leave_message(result.call_id))
+
+
+async def leave_message(call_id: str) -> None:
+    """Leave a message after the beep and hang up. Patter would have the carrier
+    read it, and the carrier reads every language in an English voice."""
+    live = CALLS.get(call_id)
+    if live is None or live["machine"]:
+        return
+    live["machine"] = True
+    log("a machine answered; leaving a message", call=call_id)
+    await live["talk"].leave(CFG["voicemail_message"])
+    await asyncio.to_thread(carrier_hangup, call_id)
 
 
 # ---------------------------------------------------------------- control API
@@ -876,9 +933,8 @@ async def build_call(phone, agent, to: str, local_id: str) -> None:
         "to": to,
         "agent": agent,
         "machine_detection": bool(CFG.get("machine_detection", True)),
-        "voicemail_message": CFG.get("voicemail_message") or "",
         "ring_timeout": RING_TIMEOUT,
-        "on_machine_detection": machine_detection_handler(local_id),
+        "on_machine_detection": on_machine_detection,
     }
     try:
         await phone.call(**kwargs)
@@ -989,7 +1045,6 @@ async def main() -> None:
         on_call_start=on_call_start,
         on_call_end=on_call_end,
         on_transcript=on_transcript,
-        voicemail_message=CFG.get("voicemail_message") or "",
         # The dashboard fails open without a token, and this process holds
         # carrier credentials: it stays off.
         dashboard=False,
