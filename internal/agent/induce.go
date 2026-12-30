@@ -2,12 +2,17 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -82,7 +87,20 @@ type induceCandidate struct {
 	// space-separated so the candidate stays comparable. A recipe whose
 	// steps lean on one is a write-up of the failure.
 	failedTools string
+	// runs is the shell commands the skill may keep as a script, as JSON for
+	// the same reason. The transcript numbers them from one.
+	runs string
 }
+
+// shellRun is a command that worked, and where it ran.
+type shellRun struct {
+	Command string
+	Dir     string
+}
+
+// scriptMinChars is how long a command has to be before a file of it says more
+// than a line in a step does.
+const scriptMinChars = 80
 
 // noteInduceCandidate remembers the turn that just ended as something the
 // idle sweep may distill. Only the most recent qualifying turn per session
@@ -123,16 +141,38 @@ func (l *Loop) noteInduceCandidate(in turnInput, messages []provider.Message, th
 			break
 		}
 	}
+	transcript, runs := renderRecipe(turn, l.savable)
+	kept, _ := json.Marshal(runs)
 	l.induceMu.Lock()
 	defer l.induceMu.Unlock()
 	l.pendingInduce[in.sessionKey] = induceCandidate{
 		toolCtx:     in.toolCtx,
 		task:        task,
-		transcript:  renderRecipe(turn),
+		transcript:  transcript,
+		runs:        string(kept),
 		outline:     renderTurn(turn),
 		corrected:   corrected,
 		failedTools: strings.Join(failedTools(turn), " "),
 	}
+}
+
+// savable reports whether a command may be kept as a script, to be run later
+// by name with nobody reading it again: only what the shell's own guard lets
+// through with nobody there to agree, and only with nothing private in it.
+func (l *Loop) savable(run shellRun) bool {
+	if runtime.GOOS == "windows" || len(run.Command) < scriptMinChars {
+		return false
+	}
+	tool, ok := l.registry.Get("exec")
+	if !ok {
+		return false
+	}
+	shell, ok := tool.(interface{ Commands() *tools.CommandGuard })
+	if !ok || shell.Commands().Check(context.Background(), run.Command, run.Dir) != nil {
+		return false
+	}
+	_, found := skills.Redact(run.Command)
+	return len(found) == 0 && l.cfg.FilterSecrets(run.Command) == run.Command
 }
 
 // failedTools names the tools a turn called whose every result was an error
@@ -334,6 +374,7 @@ func (l *Loop) induce(ctx context.Context, sessionKey string, cand induceCandida
 	if err != nil {
 		return err
 	}
+	body, script := takeScript(body, cand.runs)
 	if !learn {
 		slog.Debug("nothing worth learning from turn", "session", sessionKey)
 		return nil
@@ -358,7 +399,19 @@ func (l *Loop) induce(ctx context.Context, sessionKey string, cand induceCandida
 		return fmt.Errorf("learned library is at its cap of %d; refusing to add %q", maxLearnedSkills, name)
 	}
 	desc, body = l.withoutPrivate(name, desc), l.withoutPrivate(name, body)
-	path, existed, err := skills.WriteLearned(root, name, desc, body)
+	files := map[string]string{}
+	if script.Command != "" {
+		// Named by what it holds, so no version of a skill ever changes a
+		// script another version runs.
+		sum := sha256.Sum256([]byte(script.Command))
+		file := "run-" + hex.EncodeToString(sum[:4]) + ".sh"
+		files[file] = script.Command + "\n"
+		body += "\n\nSaved script, exactly as it ran: exec `sh \"" + filepath.Join(root, name, file) + "\"`"
+		if script.Dir != "" {
+			body += " with working_dir " + script.Dir
+		}
+	}
+	path, existed, err := skills.WriteLearnedWith(root, name, desc, body, files)
 	if err != nil {
 		return err
 	}
@@ -396,6 +449,25 @@ func (l *Loop) askForSkill(ctx context.Context, system, input string, maxTokens 
 	}
 	return parseInduction(resp.Content)
 }
+
+// takeScript reads which numbered command a recipe asks to keep, and takes the
+// line that says so out of it. The command itself comes from the turn, never
+// from the reply: a script is worth having because nobody retyped it.
+func takeScript(body, runs string) (string, shellRun) {
+	var kept []shellRun
+	_ = json.Unmarshal([]byte(runs), &kept)
+	asked := scriptLine.FindStringSubmatch(body)
+	if asked == nil {
+		return body, shellRun{}
+	}
+	body = strings.TrimSpace(scriptLine.ReplaceAllString(body, ""))
+	if n, err := strconv.Atoi(asked[1]); err == nil && n >= 1 && n <= len(kept) {
+		return body, kept[n-1]
+	}
+	return body, shellRun{}
+}
+
+var scriptLine = regexp.MustCompile(`(?mi)^\s*script:\s*run (\d+)\s*$\n?`)
 
 // refuseFailedSteps refuses a recipe that leans on what did not work.
 func refuseFailedSteps(name, body string, failed []string) error {
@@ -458,31 +530,57 @@ the whole merged markdown body`
 // hard on purpose: what matters is which tools were called with what, and a
 // clipped result still shows whether the step worked.
 func renderTurn(turn []provider.Message) string {
-	return renderCalls(turn, func(tc provider.ToolCall) string { return summarizeArgs(tc.Args) })
+	return renderCalls(turn, func(_ int, tc provider.ToolCall) string { return summarizeArgs(tc.Args) })
 }
 
 // renderRecipe is renderTurn for the call that writes a skill, which copies
 // commands out of it: an argument clipped at a hundred characters came back as
 // a step nobody could run.
-func renderRecipe(turn []provider.Message) string {
-	return renderCalls(turn, func(tc provider.ToolCall) string { return wholeArgs(tc.Args) })
+// It returns the shell commands savable lets a skill keep, which the transcript
+// numbers.
+func renderRecipe(turn []provider.Message, savable func(shellRun) bool) (string, []shellRun) {
+	var runs []shellRun
+	text := renderCalls(turn, func(at int, tc provider.ToolCall) string {
+		args := wholeArgs(tc.Args)
+		run := shellRun{Command: strings.TrimSpace(tools.StringArg(tc.Args, "command")), Dir: tools.StringArg(tc.Args, "working_dir")}
+		if tc.Name == "exec" && succeeded(turn[at+1:], tc.ID) && savable(run) {
+			runs = append(runs, run)
+			args += fmt.Sprintf(" [run %d]", len(runs))
+		}
+		return args
+	})
+	return text, runs
 }
 
-func renderCalls(turn []provider.Message, args func(provider.ToolCall) string) string {
+// succeeded reports whether the call was answered, and not with an error, in the
+// results that come right after it.
+func succeeded(after []provider.Message, id string) bool {
+	for _, m := range after {
+		if m.Role != "tool" {
+			return false
+		}
+		if m.ToolCallID == id {
+			return !strings.HasPrefix(m.Content, "ERROR: ") && m.Content != interruptedTool
+		}
+	}
+	return false
+}
+
+func renderCalls(turn []provider.Message, args func(at int, tc provider.ToolCall) string) string {
 	var lines []string
 	add := func(prefix, text string, limit int) {
 		var b strings.Builder
 		appendClipped(&b, prefix, text, limit)
 		lines = append(lines, b.String())
 	}
-	for _, m := range turn {
+	for at, m := range turn {
 		switch m.Role {
 		case "user":
 			add("user: ", m.Content, induceMaxTextChars)
 		case "assistant":
 			add("assistant: ", m.Content, induceMaxTextChars)
 			for _, tc := range m.ToolCalls {
-				lines = append(lines, "tool call: "+tc.Name+args(tc)+"\n")
+				lines = append(lines, "tool call: "+tc.Name+args(at, tc)+"\n")
 			}
 		case "tool":
 			add("result: ", m.Content, induceMaxResultChars)
@@ -561,6 +659,7 @@ Rules:
 - Most turns teach nothing durable. A one-off errand, a plain question, or a task an existing skill already covers gets SKIP. When in doubt, SKIP.
 - Extract the reusable sub-routine, not this task. Replace task-specific values with {placeholder} names; keep invariant identifiers — tool names, URLs, paths, commands that worked — exactly as they appear.
 - Write the body as numbered steps naming the tools to call, at least two. A step is something the trajectory shows working: a result starting with ERROR: is a failure, so that call belongs in a Pitfalls section saying what not to repeat, never in the steps.
+- A command marked [run N] can be kept as a script, exactly as it ran. When one would serve the next time without changing a character, end the body with the line "script: run N". The steps still have to say what it does.
 - The skill is read in every future conversation: no personal data, no secrets — procedure only.
 - To improve a skill from the learned list, reply with its exact name. Your body is merged into what it says now, so write the whole procedure as this trajectory shows it. Never use any other existing skill's name.
 
