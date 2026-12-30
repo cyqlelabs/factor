@@ -129,7 +129,9 @@ overrides: `FACTOR_PROVIDER_API_KEY`, `FACTOR_PROVIDER_MODEL`, `FACTOR_MEMORY_MO
 A running gateway watches the file. Save an edit, by hand or through the agent's own
 `config_set`, and it reloads within seconds — after the turn in flight is answered,
 and without restarting the sidecars — then names the changed sections in the chat it
-reports back to. A save that doesn't parse is warned about and retried, never applied.
+reports back to. A save that doesn't parse is warned about and retried, never applied,
+and one that takes down a safety rail is held until you agree to it
+([Security](#security-model)).
 
 <details>
 <summary><b>Annotated example</b></summary>
@@ -566,7 +568,7 @@ The design, its guarantees and what is still open are in
 |---|---|
 | **Connector** | One package: `channel.Register(name, factory)` in `init()`, with its own config section |
 | **Tool** | Four methods — `Name`, `Description`, `Parameters`, `Execute` — and one `registry.Register(t)` line |
-| **MCP server** | `mcp_add` (or the `mcp.servers` config section) mounts its tools at runtime — no Go required |
+| **MCP server** | `mcp_add` (or the `mcp.servers` config section) mounts its tools at runtime — no Go required. Its command goes through the exec deny-patterns, it is not handed Factor's own `FACTOR_*` settings, and if it later changes what its tools say, the version you accepted stays in use until you agree to the new one |
 | **Skill** | Drop `workspace/skills/<name>/SKILL.md` — catalog in prompt, full text on demand, `skill_find` searches the public registry (skills.sh) and `skill_install` takes its slug, a git URL, or a directory |
 
 **It also writes its own.** Factor remembers a turn that took four or more tool
@@ -585,6 +587,13 @@ mint a near-duplicate. A learned skill you corrected Factor after reading, in tw
 uses in a row, is quarantined: it leaves the catalog, and its file stays with the
 reason written in it. `agent.learn_skills: false`, or `FACTOR_LEARN_SKILLS=0`,
 turns it off.
+
+A new version is listed as *unproven* until one use has gone well. An update is
+merged into what the skill already says, and one you correct in its first use
+gives way to the version it replaced. A long command that worked can be kept as a
+script beside the skill, byte for byte. Phone numbers, addresses, keys and other
+details recognizable by their shape are replaced by a placeholder before anything
+is written, and nothing is learned from a task another agent sent.
 
 <details>
 <summary><b>Wiring in a connector</b></summary>
@@ -610,6 +619,14 @@ under your own account for yourself; set `channels.telegram.allow_from`; keep
 `restrict_to_workspace` on unless you know why you're turning it off. The phone
 channel is the one place the default is *closed* rather than open — a number anyone
 can dial, with a bill attached to every minute, earns stricter rails.
+
+The agent does not take its own rails down. Turning off the workspace limit or the
+deny-patterns, allowing one more path, sender or tool, raising a spending cap, or deleting
+something outside the workspace waits for a clear yes from you: "no", "yes, but not the
+photos" and "what would that free?" are not one. A heartbeat or a scheduled task,
+with nobody to ask, cannot do it. The same goes for an edit to `config.json` made
+while the gateway runs — yours included: it tells you what it held, and applies it
+when you agree in chat. Restarting the gateway yourself applies the file as it is.
 
 ## Development
 
