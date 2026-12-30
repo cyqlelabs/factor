@@ -23,11 +23,13 @@ type Turns interface {
 
 // neverRemote are the tools no turn another agent started may use, whatever
 // its grant: a remote agent cannot reconfigure, upgrade or re-pair this
-// machine, start work that outlives the task, or tell this machine's room
-// who is in it.
+// machine, start work that outlives the task, tell this machine's room who is
+// in it, or change what this agent reads in every later turn, which is what a
+// skill and an MCP server's tools are.
 var neverRemote = []string{
 	"config_set", "upgrade", "pkg_install", AdminToolName,
 	"job_start", "cron", "room", "voice_speakers",
+	"mcp_add", "mcp_remove", "mcp_approve", "skill_write", "skill_install", "skill_remove",
 }
 
 // guestTools are what a guest's tasks may use unless granted otherwise:

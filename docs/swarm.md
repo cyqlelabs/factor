@@ -274,6 +274,7 @@ is put to you as the reply, and your next sentence goes back to it.
 | Rule | Why |
 |---|---|
 | A remote turn never gets `config_set`, `upgrade`, `pkg_install` or the swarm admin actions. | A remote agent cannot reconfigure, upgrade or re-pair a machine. |
+| A remote turn cannot add or remove an MCP server or a skill, and nothing is learned from one. | Both are read in every later turn on the machine, so they would outlive the task and act for whoever wrote them. |
 | Everything else follows the member's grant. In a swarm you own, that includes the shell, and on a box where Factor runs as root that is the whole box. | The agent says so when it hands out or accepts the code. |
 | The caller's audience rides a Factor A2A extension. Private reaches the worker's private memory; shared, or missing, reaches `shared_space` only. | A remote agent is a new kind of listener. |
 | A context keeps the audience it started with, and a wider one starts a new context. | Private history must not answer in a shared room. |
