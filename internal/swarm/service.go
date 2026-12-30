@@ -14,7 +14,7 @@ import (
 	fa2a "github.com/cyqlelabs/factor/internal/a2a"
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/config"
-	"github.com/cyqlelabs/factor/internal/decision/local"
+	"github.com/cyqlelabs/factor/internal/machine"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
 
@@ -111,7 +111,7 @@ func New(cfg config.SwarmConfig, dir, version string, turns Turns, b *bus.Messag
 		Queue:      cfg.RemoteQueue,
 		MinFreeMB:  minFreeMB,
 		FreeMB: func() int {
-			if mb, ok := local.AvailableMB(); ok {
+			if mb, ok := machine.AvailableMB(); ok {
 				return mb
 			}
 			return -1
