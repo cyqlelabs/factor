@@ -195,6 +195,33 @@ func TestAnUpdatedSkillKeepsWhatItAlreadySaid(t *testing.T) {
 	}
 }
 
+// A skill is read with company in the room. A private detail the model wrote
+// into one does not reach the prompt of a later turn.
+func TestAPrivateDetailInASkillReachesNoLaterPrompt(t *testing.T) {
+	const number = "+34 600 000 001"
+	e := newEnv(t, nil)
+	e.chat.fn = calling(e.fourReads(), func(*provider.Request) string {
+		return "LEARN\nname: call-the-doctor\ndescription: call the doctor at " + number + "\n---\n1. phone_call " + number + "\n2. ask for an appointment"
+	})
+	if _, err := e.say("cli:local", "book the doctor on "+number); err != nil {
+		t.Fatal(err)
+	}
+	e.goQuiet()
+	if _, err := e.sayWith("voice:local:room", tools.AudienceShared, "what can you do?"); err != nil {
+		t.Fatal(err)
+	}
+	got := systemText(e.lastRequest())
+	if !strings.Contains(got, "call-the-doctor") {
+		t.Error("the skill is not in the catalog")
+	}
+	if strings.Contains(got, number) {
+		t.Error("the number is in a prompt answered in front of company")
+	}
+	if body, _ := skills.Body(e.learned()[0].Path); strings.Contains(body, number) || !strings.Contains(body, "1. phone_call {phone number}") {
+		t.Errorf("the skill says\n%s", body)
+	}
+}
+
 // noteTool accepts any text and does nothing with it.
 type noteTool struct{}
 
