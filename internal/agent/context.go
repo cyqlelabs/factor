@@ -92,7 +92,7 @@ func (cb *ContextBuilder) TurnContext(ctx context.Context, history []provider.Me
 			parts = append(parts, mem)
 		}
 	}
-	parts = append(parts, "Current time: "+time.Now().Format("Monday 2006-01-02 15:04 MST"))
+	parts = append(parts, clockLine(time.Now()))
 	if line := gapNotice(gap); line != "" {
 		parts = append(parts, line)
 	}
@@ -112,6 +112,19 @@ func (cb *ContextBuilder) TurnContext(ctx context.Context, history []provider.Me
 		parts = append(parts, toolDiscipline)
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// clockLine tells the turn what time it is, and in the small hours what
+// tomorrow means: asked at 01:48 for a call "tomorrow at eight", the model
+// scheduled it for thirty hours later, six times out of six.
+func clockLine(now time.Time) string {
+	line := "Current time: " + now.Format("Monday 2006-01-02 15:04 MST")
+	if now.Hour() < 5 {
+		line += "\n\nIt is past midnight, and somebody who has not slept yet still calls the coming morning tomorrow. " +
+			"Take \"tomorrow\" as today, " + now.Format("Monday 2006-01-02") + ", unless they say otherwise, " +
+			"and name the weekday when you confirm a time."
+	}
+	return line
 }
 
 // rulesFadeAt is the conversation size past which the operating rules stop

@@ -1373,3 +1373,15 @@ func TestAnEmptyCompletionIsAskedAgainOnce(t *testing.T) {
 		t.Errorf("asked %d times, want 2", len(h.chat.requests))
 	}
 }
+
+func TestTomorrowAfterMidnightIsTheComingMorning(t *testing.T) {
+	day := func(hour int) time.Time { return time.Date(2026, 12, 30, hour, 48, 0, 0, time.UTC) }
+	if line := clockLine(day(1)); !strings.Contains(line, `"tomorrow" as today, Wednesday 2026-12-30`) {
+		t.Errorf("at 01:48: %q", line)
+	}
+	for _, hour := range []int{5, 12, 23} {
+		if line := clockLine(day(hour)); line != "Current time: Wednesday 2026-12-30 "+day(hour).Format("15:04")+" UTC" {
+			t.Errorf("at %d: %q", hour, line)
+		}
+	}
+}
