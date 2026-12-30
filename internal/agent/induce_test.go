@@ -142,6 +142,12 @@ func TestNoteInduceCandidateFilters(t *testing.T) {
 	if pending() != 0 {
 		t.Fatal("registered a turn with nothing recorded")
 	}
+	remote := in
+	remote.trigger = remoteChannel
+	h.loop.noteInduceCandidate(remote, msgs, n, "done", true)
+	if pending() != 0 {
+		t.Fatal("registered another agent's task")
+	}
 	h.loop.cfg.Agent.LearnSkills = false
 	h.loop.noteInduceCandidate(in, msgs, n, "done", false)
 	if pending() != 0 {
