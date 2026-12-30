@@ -37,6 +37,7 @@ type testBridge struct {
 	url      string
 	inbound  chan bus.InboundMessage
 	turns    chan string
+	said     chan string // the caller's own words in each
 	sessions chan string
 }
 
@@ -47,6 +48,7 @@ func newTestBridge(t *testing.T, run TurnFunc) *testBridge {
 	tb := &testBridge{
 		inbound:  make(chan bus.InboundMessage, 8),
 		turns:    make(chan string, 8),
+		said:     make(chan string, 8),
 		sessions: make(chan string, 8),
 	}
 	tb.bridge = newBridge("bridge-secret", "en", func(string) bool { return true },
@@ -55,8 +57,9 @@ func newTestBridge(t *testing.T, run TurnFunc) *testBridge {
 			return true
 		})
 	if run == nil {
-		run = func(_ context.Context, content, sessionKey, _, _ string, _ func(string)) (string, error) {
+		run = func(ctx context.Context, content, sessionKey, _, _ string, _ func(string)) (string, error) {
 			tb.turns <- content
+			tb.said <- channel.Said(ctx, content)
 			tb.sessions <- sessionKey
 			return "the agent replied", nil
 		}
@@ -458,6 +461,9 @@ func TestBridgeBriefsAnOutboundCallOnce(t *testing.T) {
 	}
 	if !strings.HasSuffix(first, "hello?") {
 		t.Errorf("first turn dropped what the person said: %q", first)
+	}
+	if said := <-tb.said; said != "hello?" {
+		t.Errorf("the caller is taken to have said %q", said)
 	}
 	if got := <-tb.sessions; got != "phone:+15550001111" {
 		t.Errorf("session key = %q, want the person being called", got)
