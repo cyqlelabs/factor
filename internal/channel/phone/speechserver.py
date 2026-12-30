@@ -20,14 +20,14 @@ It implements the routes Factor and Patter call:
     resamples 24 kHz down to the 8 kHz phone band, so anything else arrives at
     the caller's ear transposed.
 
-One more route exists for the PC voice channel alone: POST /v1/audio/voices
-answers a WAV upload with one embedding per person in it, which is what Factor
-matches voice profiles against. It is deliberately not "the embedding of this
-clip": a clip is whatever the caller's voice-activity detector kept open, and
-a patient detector holds one segment across a whole exchange between two
-people, so one vector over it belongs to neither of them. Diarization splits
-the clip first. The route is served only when need_speaker is set, off two
-sherpa-onnx models the phone tiers never load.
+One more route, POST /v1/audio/voices, answers a WAV upload with one embedding
+per person in it, which is what Factor matches voice profiles against. "line"
+says whether it came from a microphone or a phone. It is deliberately not "the
+embedding of this clip": a clip is whatever the caller's voice-activity
+detector kept open, and a patient detector holds one segment across a whole
+exchange between two people, so one vector over it belongs to neither of them.
+Diarization splits the clip first. The route is served only when need_speaker
+is set, off two sherpa-onnx models.
 
 Speech-to-text is one of three engines, chosen by prepare() for the machine and
 the language: Parakeet TDT (a transducer — it encodes the audio it was given
@@ -648,6 +648,7 @@ def speech(payload: dict = Body(...), authorization: str | None = Header(default
 @app.post("/v1/audio/voices")
 def voices(
     file: UploadFile = File(...),
+    line: str = Form(default="microphone"),
     authorization: str | None = Header(default=None),
 ):
     """Every distinct voice in one recording, each with its own embedding.
@@ -666,6 +667,10 @@ def voices(
     left out of both their embeddings. Overlapped audio is the classic way a
     voice profile gets quietly poisoned.
 
+    A microphone's voices carry a second embedding, "phoned_embedding", of the
+    same speech as a phone would have carried it: it is what lets somebody
+    known at the microphone be recognized on a call.
+
     A recording with no speech in it answers an empty list rather than an
     error: the caller treats that as "could not tell", which is the truth."""
     authorize(authorization)
@@ -681,7 +686,8 @@ def voices(
     for start, end, speech in spans:
         if len(speech) < int(MIN_TRANSCRIBE_SECONDS * 16000):
             continue
-        found.append({
+        phoned = phone_band(speech)
+        voice = {
             "start": round(start, 3),
             "end": round(end, 3),
             # What the vector was actually computed over, which is not
@@ -690,9 +696,23 @@ def voices(
             # number a caller's "enough voice to name somebody" bar belongs
             # against.
             "seconds": round(len(speech) / 16000, 3),
-            "embedding": embed_speech(speech),
-        })
+            "embedding": embed_speech(phoned if line == "phone" else speech),
+        }
+        if line != "phone":
+            voice["phoned_embedding"] = embed_speech(phoned)
+        found.append(voice)
     return {"voices": found, "model": SPEAKER_MODEL, "dim": _speaker.dim}
+
+
+def phone_band(speech):
+    """Speech with nothing left above what a phone line carries. A call's audio
+    goes through it too, for the mirror image that doubling its sample rate
+    left up there."""
+    import numpy as np
+
+    spectrum = np.fft.rfft(speech)
+    hertz = np.fft.rfftfreq(len(speech), 1 / 16000)
+    return np.fft.irfft(spectrum * np.clip((4000 - hertz) / 300, 0, 1), len(speech)).astype(np.float32)
 
 
 def embed_speech(speech) -> list[float]:

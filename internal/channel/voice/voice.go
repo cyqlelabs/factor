@@ -23,6 +23,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/channel/phone"
 	"github.com/cyqlelabs/factor/internal/clarity"
 	"github.com/cyqlelabs/factor/internal/config"
+	"github.com/cyqlelabs/factor/internal/speakers"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
 
@@ -154,7 +155,7 @@ type Voice struct {
 	// speakers is who this machine knows by voice; nil when speaker
 	// identification is off. embedFailing keeps the embedding outage warning
 	// to one line instead of one per utterance.
-	speakers     *speakerStore
+	speakers     *speakers.Store
 	embedFailing atomic.Bool
 
 	// room is who is within earshot; nil when room isolation is off. It is
@@ -284,12 +285,17 @@ func New(cfg Config, b *bus.MessageBus) (*Voice, error) {
 			cfg.localSTT(), cfg.localTTS(), cfg.SpeakerID)
 	}
 	if cfg.SpeakerID {
-		v.speakers = newSpeakerStore(v.home)
+		v.openSpeakers()
 	}
 	if cfg.roomIsolation() {
 		v.room = newRoom(v.home, time.Duration(cfg.RoomTimeoutMinutes)*time.Minute)
 	}
 	return v, nil
+}
+
+func (v *Voice) openSpeakers() {
+	v.speakers = speakers.Open(v.home)
+	v.speakers.OnRename(v.renameSticky)
 }
 
 // newToken mints the boot secret shared with the managed speech server. It
@@ -325,7 +331,7 @@ func (v *Voice) BindTurnRunner(run channel.TurnFunc) { v.runner = run }
 func (v *Voice) Toolset() []tools.Tool {
 	set := []tools.Tool{&sayTool{voice: v}}
 	if v.speakers != nil {
-		set = append(set, &speakersTool{voice: v})
+		set = append(set, &speakers.Tool{Store: v.speakers})
 	}
 	if v.room != nil {
 		set = append(set, &roomTool{voice: v})
@@ -377,7 +383,7 @@ func (v *Voice) Start(ctx context.Context) error {
 		// Who this machine already knows, and the two knobs that decide what
 		// it does with a voice it does not: enough to read the decisions that
 		// follow without opening the profile file.
-		slog.Info("speaker identification on", "known", v.speakers.summary(),
+		slog.Info("speaker identification on", "known", v.speakers.Summary(),
 			"threshold", v.cfg.SpeakerThreshold, "unknown_speaker", v.cfg.UnknownSpeaker)
 	}
 	return nil
@@ -1046,7 +1052,8 @@ func (v *Voice) runTurn(parent context.Context, text string, who speakerIdentity
 	}
 	// And what the model writes is spoken while it writes it. See liveSpeech.
 	live := v.newLiveSpeech(ctx, held)
-	reply, err := v.runner(channel.WithSpeech(ctx, live), text, sessionFor(who, st.Shared), who.attributed(), st.audience(), notice)
+	ctx = channel.WithTalker(channel.WithSpeech(ctx, live), talker{v})
+	reply, err := v.runner(ctx, text, sessionFor(who, st.Shared), who.attributed(), st.audience(), notice)
 	clock.replied = time.Now()
 	// The turn has its answer; anything the channel adds now arrives after
 	// the user has stopped waiting.

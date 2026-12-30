@@ -185,6 +185,23 @@ announced in a signed webhook, or one Factor placed.
 Two tools appear once the channel is configured: `phone_sms` sends a text, and
 `phone_call` dials and reports back — answered, no answer, busy or voicemail —
 with a transcript tail, into whichever conversation asked for the call.
+Asked on a call to call back, Factor waits until you have hung up.
+
+## Who is calling
+
+With a local speech tier Factor recognizes callers by voice; `speaker_id: false`
+turns it off. Anyone it already knows at the PC's microphone is known here too.
+For anyone else:
+
+1. They say their name on a call: "Hi, I'm Lucía."
+2. They talk for at least three seconds, which is what it takes to save a voice.
+3. From then on Factor knows them, on any phone and at the microphone.
+
+A voice it cannot place with confidence stays unnamed, and it asks rather than
+guesses. Short answers and noisy lines are the usual reason. Recognizing somebody
+opens nothing: who may call is still decided by number, and every caller on the
+same number shares one conversation. "Forget Lucía's voice" deletes it. The
+voices are kept on this machine, in `~/.factor/voice-speakers.json`.
 
 ## When it does not work
 

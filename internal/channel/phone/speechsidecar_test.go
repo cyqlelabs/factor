@@ -534,6 +534,19 @@ func TestEnsureSherpaBackfillsForSpeakers(t *testing.T) {
 		t.Fatalf("calls = %v, want the probe then the install", calls)
 	}
 
+	// Where telling voices apart is optional, a call goes on without it.
+	restored := runCmd
+	runCmd = func(context.Context, []string) (string, error) { return "", errors.New("exit status 1") }
+	optional := newSpeechSupervisor(SpeechConfig{}, home, "es", "tok", true, true, true)
+	optional.speakerOptional = true
+	if err := optional.ensureSherpa(context.Background(), python); err != nil || optional.needSpeaker {
+		t.Errorf("err = %v, still wanted = %v; want speech without it", err, optional.needSpeaker)
+	}
+	if optional.goWithoutSpeaker(errors.New("again")) {
+		t.Error("it was given up twice")
+	}
+	runCmd = restored
+
 	// An install that fails is reported with what pip said, and is not
 	// retried for the rest of the run: a wheel that will not build here
 	// will not build on the next utterance either.

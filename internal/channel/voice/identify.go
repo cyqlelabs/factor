@@ -2,9 +2,12 @@ package voice
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"math"
 	"time"
+
+	"github.com/cyqlelabs/factor/internal/speakers"
 )
 
 // Speaker identification: which of the household's voices one utterance is.
@@ -98,6 +101,7 @@ const (
 // line names which branch ran and how close the vectors were.
 const (
 	viaMatch       = "match"       // a profile above the threshold
+	viaIntroduced  = "introduced"  // known from a call, and heard here for the first time
 	viaEnrolled    = "enrolled"    // nobody matched, so a profile was created
 	viaUnknown     = "unknown"     // nobody matched, and no profile was created
 	viaOverlap     = "overlap"     // recorded with the agent's voice in it: not read
@@ -194,7 +198,7 @@ func (v *Voice) readVoices(ctx context.Context, utterance capturedUtterance, tea
 	if v.embedFailing.Swap(false) {
 		slog.Info("speaker identification recovered")
 	}
-	v.speakers.useModel(model)
+	v.speakers.UseModel(model)
 	if len(readings) == 0 {
 		return v.unread(viaShort, teach)
 	}
@@ -250,17 +254,17 @@ func (v *Voice) readVoices(ctx context.Context, utterance capturedUtterance, tea
 // nameVoice matches one voice against the profiles. commit allows it to move
 // the store — to fold the reading into the profile it matched, or to create
 // one for a voice that matched nothing.
-func (v *Voice) nameVoice(ctx context.Context, reading voiceReading, commit bool) speakerIdentity {
+func (v *Voice) nameVoice(ctx context.Context, reading speakers.Reading, commit bool) speakerIdentity {
 	if reading.Seconds < speakerMatchMinSeconds || len(reading.Embedding) == 0 {
 		return speakerIdentity{via: viaShort, seconds: reading.Seconds}
 	}
-	m := v.speakers.match(reading.Embedding)
-	name, similarity := m.name, m.best
+	m := v.speakers.Match(reading.Embedding)
+	name, similarity := m.Name, m.Best
 	// Every profile's score, for tuning speaker_threshold against real voices
 	// — the one question the decision alone cannot answer is how close the
 	// runners-up were. Built only when the log would print it.
 	if slog.Default().Enabled(ctx, slog.LevelDebug) {
-		slog.Debug("speaker scores", "scores", v.speakers.scores(reading.Embedding),
+		slog.Debug("speaker scores", "scores", v.speakers.Scores(reading.Embedding),
 			"seconds", round2(reading.Seconds), "threshold", v.cfg.SpeakerThreshold)
 	}
 	if name != "" && similarity >= v.cfg.SpeakerThreshold {
@@ -273,28 +277,44 @@ func (v *Voice) nameVoice(ctx context.Context, reading voiceReading, commit bool
 			return speakerIdentity{via: viaUnsure, similarity: similarity,
 				bar: bar, seconds: reading.Seconds}
 		}
-		if similarity-m.runnerUp < speakerRunnerUpMargin {
+		if similarity-m.RunnerUp < speakerRunnerUpMargin {
 			// Close to two profiles at once. Naming the nearer one would be
 			// a coin flip, and folding this reading into it would pull the
 			// two closer still — which is how two people's profiles collapse
 			// into one and neither is ever recognized again.
 			return speakerIdentity{via: viaAmbiguous, similarity: similarity,
-				runnerUp: m.runnerUp, seconds: reading.Seconds}
+				runnerUp: m.RunnerUp, seconds: reading.Seconds}
 		}
 		if commit && similarity >= v.cfg.SpeakerThreshold+speakerLearnMargin &&
 			reading.Seconds >= speakerLearnMinSeconds {
-			v.speakers.learn(name, reading.Embedding)
+			v.speakers.Learn(name, reading)
 		}
 		return v.identity(name, viaMatch, similarity, reading.Seconds)
 	}
+	if who, ok := v.introducedOnACall(reading, commit); ok {
+		return who
+	}
 	if commit && v.cfg.UnknownSpeaker == unknownEnroll && reading.Seconds >= speakerEnrollMinSeconds {
-		enrolled := v.speakers.enroll(reading.Embedding)
+		enrolled := v.speakers.Enroll(reading)
 		slog.Info("a new voice enrolled", "speaker", enrolled, "closest", name,
 			"similarity", round2(similarity), "threshold", v.cfg.SpeakerThreshold,
 			"seconds", round2(reading.Seconds))
 		return v.identity(enrolled, viaEnrolled, similarity, reading.Seconds)
 	}
 	return speakerIdentity{via: viaUnknown, similarity: similarity, seconds: reading.Seconds}
+}
+
+// introducedOnACall knows a voice new to the microphone for somebody who has
+// only ever said who they are on the phone.
+func (v *Voice) introducedOnACall(reading speakers.Reading, commit bool) (speakerIdentity, bool) {
+	caller := v.speakers.Introduced(reading)
+	if caller.Verdict != speakers.Known {
+		return speakerIdentity{}, false
+	}
+	if commit && reading.Seconds >= speakerEnrollMinSeconds {
+		v.speakers.Learn(caller.Name, reading)
+	}
+	return v.identity(caller.Name, viaIntroduced, caller.Similarity, reading.Seconds), true
 }
 
 // matchBar is the similarity this reading has to clear to name somebody. It
@@ -327,7 +347,7 @@ func (v *Voice) unread(via string, teach bool) heardVoices {
 // speakerProfilesExist reports whether any voice is enrolled, which is what
 // makes an unmatched voice mean "not the owner" rather than "the first voice".
 func (v *Voice) speakerProfilesExist() bool {
-	return v.speakers != nil && v.speakers.hasProfiles()
+	return v.speakers != nil && v.speakers.HasProfiles()
 }
 
 // stickySpeaker is the conversation's current voice, while it is current.
@@ -361,12 +381,43 @@ func (v *Voice) rememberSpeaker(who speakerIdentity) speakerIdentity {
 	return who
 }
 
-// lastSpeakerName is who spoke last, for the health endpoint and the
-// speakers tool — "that was Roxana" needs to know which voice "that" was.
+// lastSpeakerName is who spoke last, for the health endpoint and for a
+// person saying who they are.
 func (v *Voice) lastSpeakerName() string {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.lastSpeaker
+}
+
+// talker is whoever is at the microphone (channel.Talker). It reads the last
+// voice when it is asked rather than when its turn began, since somebody else
+// may have joined the turn by then.
+type talker struct{ voice *Voice }
+
+// Describe implements channel.Talker: a microphone turn already names its
+// speaker.
+func (talker) Describe() string { return "" }
+
+// Name implements channel.Talker.
+func (t talker) Name() string { return t.voice.lastSpeakerName() }
+
+// Introduce implements channel.Talker.
+func (t talker) Introduce(name string) (string, error) {
+	from := t.voice.lastSpeakerName()
+	if from == "" {
+		return "", fmt.Errorf("the voice that is speaking has not been saved: it takes %.0f seconds of "+
+			"one person talking, with channels.voice.unknown_speaker at %q", speakerEnrollMinSeconds, unknownEnroll)
+	}
+	if speakers.Slug(from) == speakers.Slug(name) {
+		return fmt.Sprintf("This voice is already saved as %s.", from), nil
+	}
+	if speakers.Named(from) {
+		return "", fmt.Errorf("the voice that is speaking is saved as %s; if that name is wrong, rename it", from)
+	}
+	if err := t.voice.speakers.Rename(from, name); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("This voice, %s until now, is saved as %s.", from, name), nil
 }
 
 // renameSticky follows a profile rename, so a short follow-up utterance does
@@ -383,7 +434,7 @@ func (v *Voice) identity(name, via string, similarity, seconds float64) speakerI
 	if name == "" {
 		return speakerIdentity{via: via, similarity: similarity, seconds: seconds}
 	}
-	return speakerIdentity{name: name, primary: v.speakers.isPrimary(name),
+	return speakerIdentity{name: name, primary: v.speakers.IsPrimary(name),
 		via: via, similarity: similarity, seconds: seconds}
 }
 
@@ -397,7 +448,7 @@ func (who speakerIdentity) session() string {
 	if who.name == "" || who.primary {
 		return sessionKey
 	}
-	return sessionKey + ":" + speakerSlug(who.name)
+	return sessionKey + ":" + speakers.Slug(who.name)
 }
 
 // unreadable reports whether this is a moment the reader could not commit to,

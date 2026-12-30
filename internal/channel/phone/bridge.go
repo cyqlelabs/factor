@@ -48,6 +48,7 @@ type callInfo struct {
 	Goal      string
 	Origin    origin
 	briefed   bool // the goal has been handed to the model already
+	voices    lineVoices
 }
 
 const (
@@ -71,6 +72,9 @@ type bridge struct {
 	aliases map[string]string // voice shell session id -> call id
 	speech  speechUpstream
 	hearing Transcriber
+
+	// voices recognizes callers; nil where that is off.
+	voices *callVoices
 
 	// warming opens the model's connection while the caller is speaking.
 	warming channel.Warmer
@@ -271,10 +275,15 @@ func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 		ctx = channel.WithSpeech(ctx, stream)
 	}
 
-	// A call is one line and one caller as far as Factor can tell: who
-	// else is in the room at the other end is not something the carrier
+	speaker := ""
+	if b.voices != nil && info != nil {
+		asking := b.voices.asked(ctx, &info.voices, strings.Fields(r.Header.Get("X-Factor-Voices")))
+		speaker = asking.speaker()
+		ctx = channel.WithTalker(ctx, asking)
+	}
+	// Who else is in the room at the other end is not something the carrier
 	// reports, so the audience stays private rather than guessed at.
-	reply, err := run(ctx, content, "phone:"+caller, "", "", notice)
+	reply, err := run(ctx, content, "phone:"+caller, speaker, "", notice)
 	if r.Context().Err() != nil {
 		// Barge-in or hang-up: the shell already abandoned this request.
 		return
@@ -602,6 +611,10 @@ func (b *bridge) handleTranscription(w http.ResponseWriter, r *http.Request) {
 	b.mu.Unlock()
 	// A question is on its way, and outlives this request.
 	b.warming.Warm(context.WithoutCancel(r.Context()))
+	heard := map[string]string{}
+	if info := b.lookupCall(b.resolveCallID(r.Header.Get("X-Factor-Call-Id"))); b.voices != nil && info != nil {
+		heard["voice"] = b.voices.listen(context.WithoutCancel(r.Context()), &info.voices, pcm)
+	}
 	text, err := hearing.Transcribe(r.Context(), pcm)
 	if err != nil {
 		if r.Context().Err() == nil {
@@ -613,7 +626,8 @@ func (b *bridge) handleTranscription(w http.ResponseWriter, r *http.Request) {
 	if NoiseOnly(text) {
 		text = ""
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"text": text})
+	heard["text"] = text
+	writeJSON(w, http.StatusOK, heard)
 }
 
 // handleSpeech renders one sentence of a call on the local speech server and
@@ -644,14 +658,19 @@ func (b *bridge) handleSpeech(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		slog.Warn("the text-to-speech server did not answer a call", "error", err)
+		// A caller who talks over a sentence leaves it unrendered.
+		if r.Context().Err() == nil {
+			slog.Warn("the text-to-speech server did not answer a call", "error", err)
+		}
 		http.Error(w, "the text-to-speech server did not answer", http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
 	audio, err := io.ReadAll(io.LimitReader(resp.Body, maxSpeechBytes))
 	if err != nil {
-		slog.Warn("the text-to-speech server stopped mid-sentence", "error", err)
+		if r.Context().Err() == nil {
+			slog.Warn("the text-to-speech server stopped mid-sentence", "error", err)
+		}
 		http.Error(w, "the text-to-speech server stopped mid-sentence", http.StatusBadGateway)
 		return
 	}
@@ -748,15 +767,45 @@ func (b *bridge) callEnded(ev callEvent) {
 	b.mu.Unlock()
 
 	slog.Info("call ended", "call", ev.CallID, "status", ev.Status)
-	if info == nil || info.Origin.Channel == "" {
-		return // inbound calls report themselves: the conversation already happened
+	if info == nil {
+		return
+	}
+	if ev.Status == "completed" && info.Origin.Channel == "phone" && normalizeNumber(info.Origin.ChatID) == info.To {
+		return // called back: whoever asked for the call was on it
+	}
+	b.report(info.Origin, info.To, ev.Status, ev.Transcript)
+}
+
+// report tells whoever asked for a call how it went. An inbound call has
+// nobody to tell: the conversation already happened.
+func (b *bridge) report(asked origin, to, status, transcript string) {
+	if asked.Channel == "" {
+		return
+	}
+	content := outcomeReport(to, status, transcript)
+	if asked.Channel == "phone" {
+		content += "\nWhoever asked for it is off the line, and what you answer here may never reach them: " +
+			"if they are waiting on this call, write to them with message_user."
 	}
 	b.publish(bus.InboundMessage{
-		Channel: info.Origin.Channel,
-		ChatID:  info.Origin.ChatID,
-		Content: outcomeReport(info.To, ev.Status, ev.Transcript),
+		Channel: asked.Channel,
+		ChatID:  asked.ChatID,
+		Content: content,
 		Time:    time.Now(),
+		System:  true, // never the user speaking: must not answer a standing ask_user
 	})
+}
+
+// onLine reports whether a number is on a call with Factor.
+func (b *bridge) onLine(number string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, info := range b.calls {
+		if info.From == number || info.To == number {
+			return true
+		}
+	}
+	return false
 }
 
 // outcomeReport turns a finished outbound call into the message that re-enters

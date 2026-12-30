@@ -1,0 +1,288 @@
+package phone
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cyqlelabs/factor/internal/channel"
+	"github.com/cyqlelabs/factor/internal/speakers"
+)
+
+const speakerDims = 192 // what the default speaker model answers with
+
+func voiceOf(axis int) []float64 {
+	v := make([]float64, speakerDims)
+	v[axis] = 1
+	return v
+}
+
+// blend is a voice at a similarity from axis, before the line's average.
+func blend(axis int, similarity float64, other int) []float64 {
+	v := make([]float64, speakerDims)
+	v[axis], v[other] = similarity, math.Sqrt(1-similarity*similarity)
+	return v
+}
+
+// scripted is a sentence, given as what the speech server will hear in it.
+type scripted struct {
+	Voices []speakers.Reading
+	Broken bool
+	Late   bool // not until the test lets it
+}
+
+func newCallVoices(t *testing.T) (c *callVoices, say func(scripted) caller, late chan struct{}) {
+	t.Helper()
+	store, line := speakers.Open(t.TempDir()), &lineVoices{}
+	store.UseModel(defaultSpeakerModel)
+	late = make(chan struct{})
+	c = &callVoices{store: store, read: func(_ context.Context, pcm []byte) ([]speakers.Reading, string, error) {
+		var s scripted
+		if err := json.Unmarshal(pcm, &s); err != nil {
+			return nil, "", err
+		}
+		if s.Late {
+			<-late
+		}
+		if s.Broken {
+			return nil, "", errors.New("no speaker model")
+		}
+		return s.Voices, defaultSpeakerModel, nil
+	}}
+	return c, func(s scripted) caller {
+		pcm, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.asked(context.Background(), line, []string{c.listen(context.Background(), line, pcm)})
+	}, late
+}
+
+func said(voice []float64, seconds float64) speakers.Reading {
+	return speakers.Reading{Embedding: voice, Seconds: seconds}
+}
+
+func TestACallerIsSavedAndKnownFromThenOn(t *testing.T) {
+	c, say, _ := newCallVoices(t)
+
+	who := say(scripted{Voices: []speakers.Reading{said(voiceOf(0), 0.6)}})
+	if who.Name() != "" || !strings.Contains(who.Describe(), "could not be told") {
+		t.Errorf("half a second said whose it was: %q", who.Describe())
+	}
+	if _, err := who.Introduce("Ana"); err == nil {
+		t.Error("half a second was saved as somebody")
+	}
+	// Nobody is saved yet, so there is nobody she is not.
+	who = say(scripted{Voices: []speakers.Reading{said(voiceOf(0), 2)}})
+	if who.Name() != "" || who.speaker() != "" || !strings.Contains(who.Describe(), "Do not guess") {
+		t.Errorf("with nobody saved: %q", who.Describe())
+	}
+	if _, err := who.Introduce("Ana"); err == nil || !strings.Contains(err.Error(), "a little more") {
+		t.Errorf("two seconds were saved: %v", err)
+	}
+	who = say(scripted{Voices: []speakers.Reading{said(voiceOf(0), 2)}})
+	if done, err := who.Introduce("Ana"); err != nil || !strings.Contains(done, "Ana") {
+		t.Fatalf("introduce = %q, %v", done, err)
+	}
+	if who.Name() != "Ana" {
+		t.Error("the turn that saved her does not know her")
+	}
+
+	who = say(scripted{Voices: []speakers.Reading{said(voiceOf(0), 3)}})
+	if who.Name() != "Ana" || who.speaker() != "Ana" || !strings.Contains(who.Describe(), "recognized as Ana") {
+		t.Errorf("after introducing herself: %q", who.Describe())
+	}
+	if done, err := who.Introduce("ana"); err != nil || !strings.Contains(done, "already") {
+		t.Errorf("introducing herself again = %q, %v", done, err)
+	}
+	if _, err := who.Introduce("Lucía"); err == nil {
+		t.Error("Ana's voice was handed to Lucía")
+	}
+	// A "sí" belongs to whoever was talking.
+	if who = say(scripted{Voices: []speakers.Reading{said(voiceOf(0), 0.4)}}); who.Name() != "Ana" {
+		t.Errorf("a short word lost her: %q", who.Describe())
+	}
+
+	// The phone is handed over, and handed back.
+	who = say(scripted{Voices: []speakers.Reading{said(blend(0, -0.4, 1), 4)}})
+	if who.Name() != "" || !strings.Contains(who.Describe(), "not one of the saved ones") {
+		t.Errorf("somebody else on the same phone: %q", who.Describe())
+	}
+	if who = say(scripted{Voices: []speakers.Reading{said(voiceOf(0), 3)}}); who.Name() != "Ana" {
+		t.Errorf("Ana, back: %q", who.Describe())
+	}
+
+	// And on the next call.
+	next := &lineVoices{}
+	pcm, _ := json.Marshal(scripted{Voices: []speakers.Reading{said(voiceOf(0), 3)}})
+	id := c.listen(context.Background(), next, pcm)
+	if who := c.asked(context.Background(), next, []string{id}); who.Name() != "Ana" {
+		t.Errorf("on the next call: %q", who.Describe())
+	}
+}
+
+func TestACallersVoiceGetsSurerAsTheyTalk(t *testing.T) {
+	c, say, _ := newCallVoices(t)
+	if err := c.store.Introduce("Ana", []speakers.Reading{said(voiceOf(0), 5)}); err != nil {
+		t.Fatal(err)
+	}
+	// Each sentence is off in a direction of its own; together they are her.
+	if who := say(scripted{Voices: []speakers.Reading{said(blend(0, 0.25, 3), 2)}}); who.Name() != "" {
+		t.Errorf("a weak likeness was named %q", who.Name())
+	}
+	say(scripted{Voices: []speakers.Reading{said(blend(0, 0.72, 4), 2)}})
+	if who := say(scripted{Voices: []speakers.Reading{said(blend(0, 0.72, 5), 2)}}); who.Name() != "Ana" {
+		t.Errorf("three sentences in: %q", who.Describe())
+	}
+}
+
+func TestTheOwnerOnACall(t *testing.T) {
+	c, say, _ := newCallVoices(t)
+	c.store.Enroll(speakers.Reading{Embedding: voiceOf(0), Phoned: voiceOf(0), Seconds: 5})
+
+	who := say(scripted{Voices: []speakers.Reading{said(voiceOf(0), 3)}})
+	if !strings.Contains(who.Describe(), "nobody has said whose it is") {
+		t.Errorf("a voice saved without a name: %q", who.Describe())
+	}
+	if done, err := who.Introduce("Ana"); err != nil || !strings.Contains(done, "speaker-1") {
+		t.Fatalf("introduce = %q, %v", done, err)
+	}
+	who = say(scripted{Voices: []speakers.Reading{said(voiceOf(0), 3)}})
+	if who.Name() != "Ana" || who.speaker() != "" {
+		t.Errorf("the owner's words were marked %q, and they are %q", who.speaker(), who.Name())
+	}
+	if got := c.store.List(); len(got) != 1 {
+		t.Errorf("profiles = %+v", got)
+	}
+}
+
+// Two people in one sentence say who was talking, and teach nothing.
+func TestTwoVoicesInOneSentence(t *testing.T) {
+	c, say, _ := newCallVoices(t)
+	if err := c.store.Introduce("Ana", []speakers.Reading{said(voiceOf(0), 5)}); err != nil {
+		t.Fatal(err)
+	}
+	if who := say(scripted{Voices: []speakers.Reading{said(voiceOf(1), 1.1), said(voiceOf(0), 3)}}); who.Name() != "Ana" {
+		t.Errorf("the one who said most of it: %q", who.Describe())
+	}
+	if got := c.store.List()[0].Calls; got != 1 {
+		t.Errorf("a sentence with two people in it taught a voice: %d", got)
+	}
+	say(scripted{Voices: []speakers.Reading{said(voiceOf(0), 3)}})
+	if got := c.store.List()[0].Calls; got != 2 {
+		t.Errorf("a second sentence of hers alone did not: %d", got)
+	}
+	who := say(scripted{Voices: []speakers.Reading{said(voiceOf(2), 4), said(voiceOf(1), 1)}})
+	if _, err := who.Introduce("Lucía"); err == nil {
+		t.Error("a voice was saved from a sentence with two people in it")
+	}
+}
+
+func TestAVoiceThatIsNotReadInTime(t *testing.T) {
+	c, say, late := newCallVoices(t)
+	if err := c.store.Introduce("Ana", []speakers.Reading{said(voiceOf(0), 5)}); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	if who := say(scripted{Voices: []speakers.Reading{said(voiceOf(0), 3)}, Late: true}); who.Name() != "" {
+		t.Errorf("named before it was read: %q", who.Name())
+	}
+	if waited := time.Since(started); waited > 5*voiceWait {
+		t.Errorf("the question waited %v", waited)
+	}
+	close(late)
+	if who := say(scripted{}); who.Name() != "Ana" {
+		t.Errorf("the late reading was lost: %q", who.Describe())
+	}
+
+	if who := say(scripted{Broken: true}); who.Name() != "Ana" {
+		t.Errorf("a failed reading forgot who was talking: %q", who.Describe())
+	}
+}
+
+// The whole way: the shell hands over a sentence, gets its transcript and the
+// number of its voice, and puts the question with it.
+func TestBridgeTellsTheAgentWhoIsCalling(t *testing.T) {
+	speech := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer speech-secret" {
+			t.Errorf("%s was asked with %q", r.URL.Path, r.Header.Get("Authorization"))
+		}
+		if r.URL.Path == "/audio/transcriptions" {
+			_, _ = io.WriteString(w, `{"text":"hola"}`)
+			return
+		}
+		if r.URL.Path != "/audio/voices" || r.FormValue("line") != LinePhone {
+			t.Errorf("asked %s for a %q", r.URL.Path, r.FormValue("line"))
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"model": defaultSpeakerModel,
+			"voices": []map[string]any{{"start": 0, "end": 3, "seconds": 3, "embedding": voiceOf(0)}}})
+	}))
+	defer speech.Close()
+
+	type turn struct{ speaker, about string }
+	turns := make(chan turn, 1)
+	tb := newTestBridge(t, func(ctx context.Context, _, _, speaker, audience string, _ func(string)) (string, error) {
+		about := ""
+		if talker := channel.TalkerFrom(ctx); talker != nil {
+			about = talker.Describe()
+		}
+		if audience != "" {
+			t.Errorf("a call was answered for the audience %q", audience)
+		}
+		turns <- turn{speaker, about}
+		return "hola", nil
+	})
+	tb.bindHearing(Transcriber{Endpoint: AudioEndpoint{Provider: providerLocalOpenAI, BaseURL: speech.URL}, Token: "speech-secret"})
+	store := speakers.Open(t.TempDir())
+	store.UseModel(defaultSpeakerModel)
+	if err := store.Introduce("Ana", []speakers.Reading{said(voiceOf(0), 5)}); err != nil {
+		t.Fatal(err)
+	}
+	tb.voices = &callVoices{store: store, read: func(ctx context.Context, pcm []byte) ([]speakers.Reading, string, error) {
+		return ReadVoices(ctx, speech.URL, "speech-secret", pcm, LinePhone)
+	}}
+	tb.callStarted(callEvent{CallID: "c1", SessionID: "s1", From: "+15550001111", To: "+15550002222"})
+
+	post := func(path, call, voices, body string) *http.Response {
+		req, err := http.NewRequest(http.MethodPost, tb.url+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer bridge-secret")
+		req.Header.Set("X-Factor-Call-Id", call)
+		req.Header.Set("X-Factor-Voices", voices)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		return resp
+	}
+	var heard struct{ Text, Voice string }
+	if err := json.NewDecoder(post("/v1/audio/transcriptions", "s1", "", "pcm!").Body).Decode(&heard); err != nil {
+		t.Fatal(err)
+	}
+	if heard.Text != "hola" || heard.Voice == "" {
+		t.Fatalf("heard %+v", heard)
+	}
+	post("/v1/chat/completions", "s1", heard.Voice, `{"messages":[{"role":"user","content":"hola"}]}`)
+	if got := <-turns; got.speaker != "Ana" || !strings.Contains(got.about, "recognized as Ana") {
+		t.Errorf("the turn was told %+v", got)
+	}
+
+	// A call nobody announced has its words read and its voice left alone.
+	heard.Voice = ""
+	if err := json.NewDecoder(post("/v1/audio/transcriptions", "stranger", "", "pcm!").Body).Decode(&heard); err != nil {
+		t.Fatal(err)
+	}
+	if heard.Voice != "" {
+		t.Error("a voice was read for a call that is not up")
+	}
+}

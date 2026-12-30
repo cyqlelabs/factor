@@ -101,6 +101,11 @@ type Config struct {
 	// tier is a request for local speech, not for a server to go and install.
 	SpeechServer SpeechConfig `json:"speech_server,omitempty"`
 
+	// SpeakerID recognizes callers by voice, against the people saved at the
+	// microphone or on an earlier call. nil turns it on wherever Factor runs
+	// the speech server itself, which is what reads the voices.
+	SpeakerID *bool `json:"speaker_id,omitempty"`
+
 	// LocalAudioFallback falls back to the cloud tier when a configured local
 	// speech server is unreachable at startup, instead of failing every call.
 	// nil means enabled.
@@ -129,6 +134,11 @@ type Config struct {
 
 func (c Config) autoInstall() bool {
 	return c.AutoInstall == nil || *c.AutoInstall
+}
+
+// speakerID reports whether callers are recognized by voice.
+func (c Config) speakerID() bool {
+	return c.managedSpeech() && (c.SpeakerID == nil || *c.SpeakerID)
 }
 
 func (c Config) localAudioFallback() bool {
@@ -302,6 +312,10 @@ func (c Config) validate() error {
 	}
 	if err := c.SpeechServer.Validate(); err != nil {
 		return err
+	}
+	if c.SpeakerID != nil && *c.SpeakerID && !c.managedSpeech() {
+		return fmt.Errorf("speaker_id needs a local tier on Factor's own speech server: " +
+			"set stt.provider or tts.provider to \"local-openai\" with no base_url")
 	}
 	if c.managedSpeech() {
 		speech := speechPort(c.SpeechServer)

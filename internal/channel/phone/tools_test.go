@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
 
@@ -73,6 +75,20 @@ func TestPhoneToolContract(t *testing.T) {
 		if !names[want] {
 			t.Errorf("%s is missing from the toolset", want)
 		}
+	}
+}
+
+// A phone that recognizes callers brings the tool that saves them.
+func TestPhoneBringsTheVoicesTool(t *testing.T) {
+	p, _, _ := newTestPhone(t, func(c *Config) { c.STT = AudioEndpoint{Provider: providerLocalOpenAI} })
+	toolNamed(t, p, "voice_speakers")
+	if p.bridge.voices == nil || !p.speech.needSpeaker || !p.speech.speakerOptional {
+		t.Error("the bridge or the speech server was not told to read voices")
+	}
+	yes := true
+	p, _, _ = newTestPhone(t, func(c *Config) { c.STT, c.SpeakerID = AudioEndpoint{Provider: providerLocalOpenAI}, &yes })
+	if p.speech.speakerOptional {
+		t.Error("asked for by name, it would still be dropped without a word")
 	}
 }
 
@@ -190,6 +206,90 @@ func TestPhoneCallDialsAndRemembersItsOrigin(t *testing.T) {
 	p.bridge.mu.Unlock()
 	if info == nil || info.Origin.Channel != "telegram" || info.Origin.ChatID != "42" {
 		t.Errorf("the outcome would have nowhere to go: %+v", info)
+	}
+}
+
+// eventually waits for something a goroutine of the channel's does.
+func eventually(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("never happened: %s", what)
+		}
+	}
+}
+
+// Asked on a call to call back, Factor waits for the line outside the turn:
+// hanging up ends the turn, and is what the call is waiting for.
+func TestPhoneCallsBackOnceTheyHangUp(t *testing.T) {
+	p, _, shell := newTestPhone(t, nil)
+	p.lineFree = 10 * time.Millisecond
+	owner := p.cfg.UserNumber
+	p.bridge.callStarted(callEvent{CallID: "c1", SessionID: "s1", From: owner, To: p.cfg.PhoneNumber})
+
+	ctx, hangUp := context.WithCancel(tools.WithToolContext(context.Background(),
+		tools.ToolContext{Channel: "phone", ChatID: owner}))
+	res := toolNamed(t, p, "phone_call").Execute(ctx, map[string]any{"goal": "call back"})
+	if res.IsError || !strings.Contains(res.ForLLM, "once they have hung up") {
+		t.Fatalf("phone_call = %+v", res)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := len(shell.placed()); n != 0 {
+		t.Fatalf("dialled %d times while they were on the line", n)
+	}
+	hangUp()
+	p.bridge.callEnded(callEvent{CallID: "c1", SessionID: "s1", From: owner, To: p.cfg.PhoneNumber, Status: "completed"})
+	eventually(t, "the call back", func() bool { return len(shell.placed()) == 1 })
+	p.arranged.Wait()
+}
+
+func TestPhoneCallsLater(t *testing.T) {
+	p, _, shell := newTestPhone(t, nil)
+	call := toolNamed(t, p, "phone_call")
+	if res := call.Execute(context.Background(), map[string]any{"goal": "wake up", "after_seconds": 3601}); !res.IsError {
+		t.Error("a call was held in memory for over an hour")
+	}
+	if res := call.Execute(context.Background(), map[string]any{"goal": "wake up", "after_seconds": 1}); res.IsError {
+		t.Fatalf("phone_call = %+v", res)
+	}
+	if len(shell.placed()) != 0 {
+		t.Error("it dialled at once")
+	}
+	eventually(t, "the call", func() bool { return len(shell.placed()) == 1 })
+
+	// Shutting down forgets a call rather than waiting an hour for it.
+	life, stop := context.WithCancel(context.Background())
+	p.life = life
+	p.callLater(time.Hour, p.cfg.UserNumber, "wake up", "", origin{})
+	stop()
+	p.arranged.Wait()
+	if n := len(shell.placed()); n != 1 {
+		t.Errorf("dialled %d times", n)
+	}
+}
+
+// Nobody is waiting on an arranged call, so one the carrier refuses is told to
+// whoever asked for it.
+func TestPhoneReportsAnArrangedCallThatFailed(t *testing.T) {
+	p, _, shell := newTestPhone(t, nil)
+	shell.refuse = true
+	told := make(chan bus.InboundMessage, 1)
+	p.bridge.publish = func(m bus.InboundMessage) bool { told <- m; return true }
+	for _, from := range []origin{{Channel: "telegram", ChatID: "42"}, {Channel: "phone", ChatID: p.cfg.UserNumber}} {
+		p.callLater(0, p.cfg.UserNumber, "call back", "", from)
+		p.arranged.Wait()
+		select {
+		case m := <-told:
+			if !m.System || m.Channel != from.Channel || m.ChatID != from.ChatID || !strings.Contains(m.Content, "failed to connect") {
+				t.Errorf("told %+v", m)
+			}
+			// Nobody is on the line to hear the answer.
+			if strings.Contains(m.Content, "message_user") != (from.Channel == "phone") {
+				t.Errorf("asked from %s, told %q", from.Channel, m.Content)
+			}
+		default:
+			t.Errorf("asked from %s, nobody was told", from.Channel)
+		}
 	}
 }
 

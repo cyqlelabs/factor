@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cyqlelabs/factor/internal/speakers"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
 
@@ -105,7 +106,7 @@ func TestUnaddressedSpeechFillsTheRoomWithoutRunningATurn(t *testing.T) {
 	h.enableSpeakerID(unknownEnroll)
 	h.enableRoom(time.Hour)
 	// The owner is already known; this machine has heard them before.
-	h.v.speakers.enroll([]float64{1, 0, 0})
+	h.v.speakers.Enroll(speakers.Reading{Embedding: []float64{1, 0, 0}})
 	h.start()
 
 	// A guest says something to the user. Nothing is armed: no turn.
@@ -135,7 +136,7 @@ func TestPresenceReadingHasNoSideEffects(t *testing.T) {
 	h := newVoiceHarness(t, func(c *Config) { c.Activation = activationPTT })
 	h.enableSpeakerID(unknownEnroll)
 	h.enableRoom(time.Hour)
-	h.v.speakers.enroll([]float64{1, 0, 0})
+	h.v.speakers.Enroll(speakers.Reading{Embedding: []float64{1, 0, 0}})
 	h.start()
 
 	// One real turn, so there is a sticky speaker worth stealing.
@@ -145,7 +146,7 @@ func TestPresenceReadingHasNoSideEffects(t *testing.T) {
 	h.turn(10 * time.Second)
 	h.waitQuiet()
 
-	before := len(h.v.speakers.list())
+	before := len(h.v.speakers.List())
 	lastBefore := h.v.lastSpeakerName()
 	if lastBefore == "" {
 		t.Fatal("the owner's turn left no sticky speaker to protect")
@@ -156,7 +157,7 @@ func TestPresenceReadingHasNoSideEffects(t *testing.T) {
 	h.noTurn(2 * time.Second)
 	waitUntil(t, func() bool { return h.v.room.snapshot(time.Now()).Shared })
 
-	if after := len(h.v.speakers.list()); after != before {
+	if after := len(h.v.speakers.List()); after != before {
 		t.Errorf("ambient speech enrolled a profile: %d → %d", before, after)
 	}
 	if got := h.v.lastSpeakerName(); got != lastBefore {
@@ -257,12 +258,12 @@ func TestRoomTimeoutDefaults(t *testing.T) {
 // A speaker renamed into the room's slug would inherit the whole room's
 // conversation.
 func TestRoomSlugIsReservedAgainstSpeakerNames(t *testing.T) {
-	s := newSpeakerStore(t.TempDir())
-	name := s.enroll([]float64{1, 0})
-	if err := s.rename(name, "Room"); err == nil {
+	s := speakers.Open(t.TempDir())
+	name := s.Enroll(speakers.Reading{Embedding: vec(1, 0)})
+	if err := s.Rename(name, "Room"); err == nil {
 		t.Error("a speaker was renamed into the room session")
 	}
-	if err := s.rename(name, "Roxana"); err != nil {
+	if err := s.Rename(name, "Roxana"); err != nil {
 		t.Errorf("an ordinary rename was refused: %v", err)
 	}
 }

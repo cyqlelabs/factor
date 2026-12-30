@@ -28,6 +28,9 @@ type speechSupervisor struct {
 	needSTT     bool
 	needTTS     bool
 	needSpeaker bool
+	// speakerOptional says speech matters more than knowing whose it is:
+	// where the speaker models cannot be had, the server runs without them.
+	speakerOptional bool
 
 	scriptPath string
 	client     *controlClient
@@ -35,6 +38,7 @@ type speechSupervisor struct {
 	healthy      atomic.Bool
 	down         atomic.Value // string: why it cannot run, "" when fine
 	installTried atomic.Bool
+	cameUp       atomic.Bool // it has answered at least once
 	cancel       context.CancelFunc
 	wg           sync.WaitGroup
 
@@ -121,6 +125,9 @@ func (s *speechSupervisor) run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if !s.cameUp.Load() {
+			s.goWithoutSpeaker(err)
+		}
 		slog.Warn("speech server exited; restarting", "error", err, "backoff", backoff)
 		sleepCtx(ctx, backoff)
 		if backoff *= 2; backoff > time.Minute {
@@ -163,7 +170,7 @@ func (s *speechSupervisor) resolveCommand(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("the local speech engines are not installed and the automatic install already failed this run")
 	}
 	slog.Info("local speech engines missing; installing them automatically", "language", s.language)
-	choices, err := InstallSpeech(ctx, s.home, s.language, s.cfg, s.needSTT, s.needTTS, s.needSpeaker,
+	choices, err := InstallSpeech(ctx, s.home, s.language, s.cfg, s.needSTT, s.needTTS, s.needSpeaker && !s.speakerOptional,
 		func(format string, args ...any) {
 			slog.Info("speech install: " + fmt.Sprintf(format, args...))
 		})
@@ -176,7 +183,21 @@ func (s *speechSupervisor) resolveCommand(ctx context.Context) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("the speech engines installed but %s is still not usable", SpeechVenvDir(s.home))
 	}
+	if err := s.ensureSherpa(ctx, path); err != nil {
+		return "", err
+	}
 	return path, nil
+}
+
+// goWithoutSpeaker gives up on telling voices apart where that is optional,
+// and reports whether it did.
+func (s *speechSupervisor) goWithoutSpeaker(err error) bool {
+	if !s.needSpeaker || !s.speakerOptional {
+		return false
+	}
+	s.needSpeaker = false
+	slog.Warn("speech runs without telling voices apart", "error", err)
+	return true
 }
 
 // adopt records what the installer chose, so the server that starts next runs
@@ -215,6 +236,9 @@ func (s *speechSupervisor) ensureSherpa(ctx context.Context, python string) erro
 		return nil
 	}
 	err := s.installSherpa(ctx)
+	if err != nil && s.goWithoutSpeaker(err) && !senseVoice {
+		return nil
+	}
 	if err != nil && !s.needSpeaker && !s.cfg.asksForSenseVoice() {
 		slog.Warn("SenseVoice is not available; transcribing with Whisper instead",
 			"language", s.language, "error", err)
@@ -285,10 +309,16 @@ func (s *speechSupervisor) spawnAndWait(ctx context.Context) error {
 	// been told what to load. It settles the hardware question too, which is
 	// why a transcription-only tier needs it just as much as a voice does.
 	if s.needsPrepare() {
-		choices, prepErr := PrepareSpeech(ctx, s.home, s.language, s.cfg, s.needSTT, s.needTTS, s.needSpeaker,
-			func(format string, args ...any) {
-				slog.Info("speech models: " + fmt.Sprintf(format, args...))
-			})
+		prepare := func() (SpeechChoices, error) {
+			return PrepareSpeech(ctx, s.home, s.language, s.cfg, s.needSTT, s.needTTS, s.needSpeaker,
+				func(format string, args ...any) {
+					slog.Info("speech models: " + fmt.Sprintf(format, args...))
+				})
+		}
+		choices, prepErr := prepare()
+		if prepErr != nil && s.goWithoutSpeaker(prepErr) {
+			choices, prepErr = prepare()
+		}
 		if prepErr != nil {
 			s.setDown("%v", prepErr)
 			return prepErr
@@ -360,6 +390,7 @@ func (s *speechSupervisor) pollUntilHealthy(ctx context.Context) {
 				slog.Info("speech server healthy", "port", speechPort(s.cfg))
 			}
 			s.healthy.Store(true)
+			s.cameUp.Store(true)
 			sleepCtx(ctx, s.reprobeInterval())
 			continue
 		}

@@ -55,7 +55,7 @@ class Tts:
 class Call:
     def __init__(self, greeting="", texts=(), answers=(), think=0.0, early=True, read_s=0.0):
         self.line, self.tts, self.log, self.said = Line(), Tts(), [], []
-        self.texts, self.answers, self.asked, self.heard, self.ended = list(texts), list(answers), [], [], 0
+        self.texts, self.answers, self.asked, self.voices, self.heard, self.ended = list(texts), list(answers), [], [], [], 0
         self.think, self.read_s = think, read_s
         self.talk = phonecall.Conversation(
             sender=self.line, voice=self.tts, bytes_per_s=32000, greeting=greeting,
@@ -67,9 +67,10 @@ class Call:
         await asyncio.sleep(self.read_s)
         if isinstance(text, Exception):
             raise text
-        return text
-    async def ask(self, question):
+        return phonecall.Heard(text, str(len(self.heard)))
+    async def ask(self, question, voices):
         self.asked.append(question)
+        self.voices.append(voices)
         try:
             await asyncio.sleep(self.think)
             answer = self.answers.pop(0) if self.answers else "Listo."
@@ -235,6 +236,26 @@ run(all())
 `)
 }
 
+// Factor is told which of the voices it has read asked each question. One said
+// over its own reply may have the reply in it, so that one says nothing.
+func TestCallSaysWhoseVoicesAsked(t *testing.T) {
+	runCallTest(t, `
+async def scenario():
+    call = Call(texts=["Dale.", "No.", "Pará."], think=0.3, answers=["Uno.", "Esta respuesta dura lo suyo."])
+    call.talk._listener._vad.sure = 0.12
+    await call.talk.start()
+    await call.hears((SPEECH, 1), (QUIET, 0.6), (SPEECH, 0.16), (QUIET, 0.8))
+    await until(lambda: len(call.asked) >= 1 and call.asked[-1] == "Dale. No.")
+    assert " ".join(call.voices).split() == ["1", "2"], call.voices
+    await until(lambda: call.talk._voice.audible())
+    await call.hears((SPEECH, 1), (QUIET, 0.8))
+    await until(lambda: call.asked[-1].endswith("Pará."))
+    assert call.voices[-1] == "", call.voices
+    await call.talk.cleanup()
+run(scenario())
+`)
+}
+
 // Whatever fails, the caller hears something and the turn is not lost with it.
 func TestCallSurvivesWhatFailsAroundIt(t *testing.T) {
 	runCallTest(t, `
@@ -370,12 +391,14 @@ class Client:
         return Reply()
 async def scenario():
     client = Client()
-    words = [w async for w in phonecall.ask_agent(client, "http://b", "tok", "c1", "+15550001111", "¿qué hora es?")]
+    words = [w async for w in phonecall.ask_agent(client, "http://b", "tok", "c1", "+15550001111", "¿qué hora es?", "4 5")]
     assert words == ["Son ", "las seis.", None], words
     url, headers, body = client.request
     assert url == "http://b/v1/chat/completions" and body["stream"] and headers["X-Factor-Call-Id"] == "c1"
     assert headers["X-Factor-Caller"] == "+15550001111"
-    assert await phonecall.transcribe(client, "http://b", "tok", b"pcm") == "hola"
+    assert headers["X-Factor-Voices"] == "4 5"
+    assert await phonecall.transcribe(client, "http://b", "tok", "c1", b"pcm") == ("hola", "")
+    assert client.request[1]["X-Factor-Call-Id"] == "c1"
     assert client.request[0] == "http://b/v1/audio/transcriptions" and client.request[1]["Authorization"] == "Bearer tok"
 run(scenario())
 `)

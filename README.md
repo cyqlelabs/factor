@@ -178,6 +178,7 @@ reports back to. A save that doesn't parse is warned about and retried, never ap
       "language": "en",
       "stt": { "provider": "deepgram" },       // deepgram | whisper | local-openai
       "tts": { "provider": "elevenlabs" },     // elevenlabs | local-openai
+      "speaker_id": null,                      // recognize callers by voice; null = on with a local speech tier
       "proactive": "sms",                      // sms | call | off
       "max_call_minutes": 15
     },
@@ -406,6 +407,11 @@ The rails are closed by default, because anyone can dial a number and every minu
 costs money: only `user_number` may call in or be dialed, calls end at
 `max_call_minutes`, and transfer is off. `phone_sms` sends a text and `phone_call`
 dials, reporting the outcome and a transcript tail into the conversation that asked.
+Ask on a call to be called back and Factor dials once you have hung up.
+
+On a local speech tier Factor also recognizes who is calling. Anyone it knows at the
+microphone is known on the phone, and the reverse; a new caller says their name, talks
+for a few seconds, and is remembered. A voice it isn't sure of stays unnamed.
 Your carrier's page covers widening the rails, moving off the default Cloudflare
 quick tunnel, and what to check when the line doesn't come up.
 
@@ -463,8 +469,9 @@ speech tiers are the [phone's](#phone-calls-and-sms).
 
 **It tells voices apart.** With `speaker_id` on, which needs a local speech tier, the
 speech server splits each recording by speaker before matching voices to profiles.
-The owner keeps the main conversation, a recognized guest gets one of their own, and
-`voice_speakers` turns a profile born `speaker-2` into Roxana.
+The owner keeps the main conversation, and a recognized guest gets one of their own.
+Say "I'm Roxana" and the profile born `speaker-2` takes your name, here and
+[on the phone](#phone-calls-and-sms).
 
 **And it knows who is listening.** A second voice in one recording, or about three
 seconds of a voice that isn't yours over a couple of minutes, makes the room shared.

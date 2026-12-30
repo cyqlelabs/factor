@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cyqlelabs/factor/internal/channel"
 	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/cyqlelabs/factor/internal/provider"
 	"github.com/cyqlelabs/factor/internal/tools"
@@ -135,10 +136,9 @@ func TestBriefingCoversTheOutletAndItsLanguage(t *testing.T) {
 		}
 	}
 
-	// A caller hears the line and not the house, and nothing on a call says
-	// whose voice it is.
+	// A caller hears the line and not the house.
 	phone := channelBriefing(tools.ToolContext{Channel: "phone"})
-	for _, want := range []string{"live phone call", "voice_say", "never guess who is speaking"} {
+	for _, want := range []string{"live phone call", "voice_say"} {
 		if !strings.Contains(phone, want) {
 			t.Errorf("a phone turn was not told %q: %q", want, phone)
 		}
@@ -155,5 +155,36 @@ func TestBriefingCoversTheOutletAndItsLanguage(t *testing.T) {
 	// No fixed language, no sentence about one: the user's own is matched.
 	if got := channelBriefing(tools.ToolContext{Channel: "voice"}); strings.Contains(got, "one language") {
 		t.Errorf("a voice with no configured language was told it had one: %q", got)
+	}
+}
+
+type fakeTalker struct{ about string }
+
+func (f fakeTalker) Describe() string               { return f.about }
+func (fakeTalker) Name() string                     { return "" }
+func (fakeTalker) Introduce(string) (string, error) { return "", nil }
+
+// A call says whose voice it is where the phone can tell, and says not to
+// guess where it cannot. A microphone turn already names its speaker.
+func TestTurnContextSaysWhoIsTalking(t *testing.T) {
+	cfg := config.Default()
+	cfg.Agent.Workspace = t.TempDir()
+	cb := NewContextBuilder(cfg, nil, nil)
+	about := func(channelName string, talker channel.Talker) string {
+		ctx := tools.WithToolContext(context.Background(), tools.ToolContext{Channel: channelName})
+		if talker != nil {
+			ctx = channel.WithTalker(ctx, talker)
+		}
+		return cb.TurnContext(ctx, nil, "hola", 0)
+	}
+	if got := about("phone", fakeTalker{"The voice asking this was recognized as Ana."}); !strings.Contains(got, "recognized as Ana") ||
+		strings.Contains(got, "not told apart") {
+		t.Errorf("a recognized caller: %q", got)
+	}
+	if got := about("phone", nil); !strings.Contains(got, "never guess who is speaking") {
+		t.Errorf("a phone that cannot tell voices apart: %q", got)
+	}
+	if got := about("voice", fakeTalker{}); got != about("voice", nil) {
+		t.Errorf("the microphone was told something extra: %q", got)
 	}
 }

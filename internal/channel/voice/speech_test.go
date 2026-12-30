@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/cyqlelabs/factor/internal/channel/phone"
+	"github.com/cyqlelabs/factor/internal/speakers"
 )
 
 // fakeSpeechAPI serves every dialect the clients speak and records what it
@@ -30,7 +31,7 @@ type fakeSpeechAPI struct {
 	// Each entry's Seconds is filled in from the audio actually uploaded
 	// unless the test set one, so the length bars are exercised by the frames
 	// a test feeds rather than by a number it asserts against itself.
-	voices []voiceReading
+	voices []speakers.Reading
 	model  string
 	// embedded is how many bytes of audio each request carried, so a test can
 	// assert what was actually judged rather than what was captured, and
@@ -115,7 +116,7 @@ func newFakeSpeechAPI(t testing.TB) *fakeSpeechAPI {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/audio/voices"):
 			f.mu.Lock()
-			voices, model, spoken := append([]voiceReading(nil), f.voices...), f.model, f.spoken
+			voices, model, spoken := append([]speakers.Reading(nil), f.voices...), f.model, f.spoken
 			f.mu.Unlock()
 			for i := range voices {
 				if voices[i].Seconds == 0 {

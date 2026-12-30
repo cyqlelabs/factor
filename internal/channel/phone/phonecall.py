@@ -20,6 +20,7 @@ import json
 import math
 import re
 import time
+import typing
 
 LINE_RATE = 8000  # what a phone network carries
 RATE = 16000  # what the detector and the transcribers read
@@ -99,6 +100,13 @@ def detector():
         min_speech_duration=SPEECH_MIN_S, min_silence_duration=READ_AFTER_S)
 
 
+class Heard(typing.NamedTuple):
+    """What a sentence says, and the number Factor knows its voice by."""
+
+    text: str
+    voice: str = ""
+
+
 class Listener:
     """Cuts the line's audio into what the caller said."""
 
@@ -172,7 +180,7 @@ class Listener:
         del self._heard[:ended]
         self._finished(reading, self._loudest, why, ended / BYTES_PER_S)
 
-    async def _settle(self, early: asyncio.Task | None, sentence: bytes) -> str:
+    async def _settle(self, early: asyncio.Task | None, sentence: bytes) -> Heard:
         """What the early reading made of the sentence, or a second one where
         there was none or it failed."""
         if early is not None:
@@ -322,6 +330,7 @@ class Sentence:
     loudest: float
     over_us: bool  # it began while Factor's own voice was on the line
     ended: float
+    voice: str = ""
 
 
 class Conversation:
@@ -406,9 +415,12 @@ class Conversation:
             read = [await self._text(sentence) for sentence in sentences]
             text = " ".join(filter(None, read))
             if text:
+                # Factor's own voice may be in a sentence said over it.
+                voices = " ".join(s.voice for s in sentences if s.voice and not s.over_us)
                 await self._stop_answering()
                 self._unanswered = f"{self._unanswered} {text}".strip()
-                self._answering = asyncio.create_task(self._answer(self._unanswered, text, sentences[-1].ended))
+                self._answering = asyncio.create_task(
+                    self._answer(self._unanswered, voices, text, sentences[-1].ended))
             elif None in read and (self._answering is None or self._answering.done()):
                 self._answering = asyncio.create_task(self._announce(self._apology))
             else:
@@ -421,10 +433,11 @@ class Conversation:
         """What a sentence says, empty where nobody spoke, or None where that
         could not be found out."""
         try:
-            text = (await sentence.reading).strip()
+            text, sentence.voice = await sentence.reading
         except Exception as exc:  # noqa: BLE001 - the call goes on without it
             self._log("could not transcribe what the caller said", error=repr(exc))
             return None
+        text = text.strip()
         if sentence.over_us and is_echo(text, self._saying):
             self._log("heard our own voice back")
             return ""
@@ -485,7 +498,7 @@ class Conversation:
             await asyncio.gather(self._answering, return_exceptions=True)
         self._voice.drop()
 
-    async def _answer(self, question: str, text: str, ended: float) -> None:
+    async def _answer(self, question: str, voices: str, text: str, ended: float) -> None:
         read = time.monotonic()
         waiting = True
 
@@ -497,15 +510,16 @@ class Conversation:
             waiting = False
 
         await self._said("user", text)
-        await self._speak(self._ask(question), started)
+        await self._speak(self._ask(question, voices), started)
 
 
-async def ask_agent(client, url: str, token: str, call_id: str, caller: str, question: str):
+async def ask_agent(client, url: str, token: str, call_id: str, caller: str, question: str, voices: str):
     """Put a question to the agent and yield its answer as it is written, then
     None once it is complete."""
     async with client.stream(
         "POST", url + "/v1/chat/completions",
-        headers={"Authorization": "Bearer " + token, "X-Factor-Call-Id": call_id, "X-Factor-Caller": caller},
+        headers={"Authorization": "Bearer " + token, "X-Factor-Call-Id": call_id, "X-Factor-Caller": caller,
+                 "X-Factor-Voices": voices},
         json={"model": "factor", "stream": True, "messages": [{"role": "user", "content": question}]},
     ) as reply:
         reply.raise_for_status()
@@ -519,8 +533,10 @@ async def ask_agent(client, url: str, token: str, call_id: str, caller: str, que
     yield None
 
 
-async def transcribe(client, url: str, token: str, pcm: bytes) -> str:
+async def transcribe(client, url: str, token: str, call_id: str, pcm: bytes) -> Heard:
     reply = await client.post(url + "/v1/audio/transcriptions", content=pcm,
-                              headers={"Authorization": "Bearer " + token, "Content-Type": "audio/pcm"})
+                              headers={"Authorization": "Bearer " + token, "Content-Type": "audio/pcm",
+                                       "X-Factor-Call-Id": call_id})
     reply.raise_for_status()
-    return reply.json()["text"]
+    heard = reply.json()
+    return Heard(heard["text"], heard.get("voice", ""))

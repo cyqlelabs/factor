@@ -119,8 +119,16 @@ func (o *Options) defaults() {
 	if o.InstallSpeech == nil {
 		o.InstallSpeech = func(ctx context.Context, language, voice string, needSTT, needTTS bool,
 			progress phone.Progress) (phone.SpeechChoices, error) {
-			return phone.InstallSpeech(ctx, o.Home, language,
-				phone.SpeechConfig{PiperVoice: voice}, needSTT, needTTS, false, progress)
+			install := func(needSpeaker bool) (phone.SpeechChoices, error) {
+				return phone.InstallSpeech(ctx, o.Home, language,
+					phone.SpeechConfig{PiperVoice: voice}, needSTT, needTTS, needSpeaker, progress)
+			}
+			choices, err := install(true)
+			if err != nil && ctx.Err() == nil {
+				// Speech without telling voices apart is still speech.
+				choices, err = install(false)
+			}
+			return choices, err
 		}
 	}
 	if o.EnsureBrowser == nil {

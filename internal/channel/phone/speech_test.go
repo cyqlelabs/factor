@@ -754,6 +754,27 @@ func TestRenderSpeechConfigCarriesNeedSpeaker(t *testing.T) {
 	}
 }
 
+// The filter that makes a microphone sound like a phone keeps the voice and
+// drops what no phone line carries.
+func TestEmbeddedSpeechServerFiltersToThePhoneBand(t *testing.T) {
+	out := strings.TrimSpace(runSpeechSnippet(t, `
+try:
+    import numpy as np
+except ImportError:
+    print("no numpy")
+else:
+    at = np.arange(16000) / 16000
+    level = lambda hertz: float(np.std(mod.phone_band(np.sin(2 * np.pi * hertz * at).astype(np.float32)))) * 2 ** 0.5
+    print(*(round(level(h), 2) for h in (300, 1000, 3400, 4200, 6000)), mod.phone_band(np.zeros(1601, np.float32)).shape[0])
+`))
+	if out == "no numpy" {
+		t.Skip("this python has no numpy")
+	}
+	if out != "1.0 1.0 1.0 0.0 0.0 1601" {
+		t.Errorf("levels through the filter = %s", out)
+	}
+}
+
 // The embedded server's speaker-identification pieces, same reasoning as the
 // engine test above: their silent loss the Go side would never notice.
 func TestEmbeddedSpeechServerKnowsTheSpeakerModel(t *testing.T) {

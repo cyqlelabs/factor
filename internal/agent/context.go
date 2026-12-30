@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cyqlelabs/factor/internal/channel"
 	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/cyqlelabs/factor/internal/memory"
 	"github.com/cyqlelabs/factor/internal/provider"
@@ -93,6 +94,9 @@ func (cb *ContextBuilder) TurnContext(ctx context.Context, history []provider.Me
 	}
 	if brief := channelBriefing(tools.ToolContextFrom(ctx)); brief != "" {
 		parts = append(parts, brief)
+	}
+	if line := talkerBriefing(ctx); line != "" {
+		parts = append(parts, line)
 	}
 	// Last of all, so it is the last thing read before the user's own
 	// message. On voice and phone the line above it tells the model to be
@@ -232,6 +236,17 @@ func channelBriefing(tc tools.ToolContext) string {
 	return brief
 }
 
+// talkerBriefing is whose voice this turn is answering, as far as that is known.
+func talkerBriefing(ctx context.Context) string {
+	if talker := channel.TalkerFrom(ctx); talker != nil {
+		return talker.Describe()
+	}
+	if tools.ToolContextFrom(ctx).Channel == "phone" {
+		return "Voices are not told apart on this call, and several people may share the phone: never guess who is speaking, and use a name only for somebody who has just given it."
+	}
+	return ""
+}
+
 // mediumBriefing is what a channel's medium asks of a reply, for the three
 // where it asks anything.
 func mediumBriefing(channel string) string {
@@ -240,8 +255,7 @@ func mediumBriefing(channel string) string {
 		return "This reply is spoken aloud on the user's speakers, not read. Compose it to be said: no markdown, no lists, no code, no bare URLs, and a couple of sentences rather than a page. Anything long or written goes through message_user instead."
 	case "phone":
 		return "This reply is spoken aloud on a live phone call, not read. Compose it to be said — no markdown, no lists, no code — lead with the answer, and keep it short: the user is holding a phone and can hang up mid-sentence. " +
-			"The caller hears this reply and nothing else. voice_say, room and voice_speakers act on the microphone and speakers of the machine at home, not on the line, so use them only when asked for something there. " +
-			"Voices are not told apart on a call and several people may share the phone: never guess who is speaking, and use a name only for somebody who has just given it."
+			"The caller hears this reply and nothing else. voice_say and room act on the microphone and speakers of the machine at home, not on the line, so use them only when asked for something there."
 	case "cron":
 		return "This is a scheduled job running with nobody watching. Its reply is delivered to whichever chat the user last used, so it has to stand on its own: say what ran and what came of it, without leaning on a conversation the reader was not part of."
 	}

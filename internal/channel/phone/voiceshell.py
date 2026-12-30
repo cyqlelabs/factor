@@ -418,10 +418,10 @@ def converse(*, agent, audio_sender, call_id, **_):
         greeting=live["greeting"] or agent.first_message,
         apology=CFG["apology"],
         vad=phonecall.detector(),
-        transcribe=lambda pcm: phonecall.transcribe(bridge_client(), BRIDGE_URL, BRIDGE_TOKEN, pcm),
+        transcribe=lambda pcm: phonecall.transcribe(bridge_client(), BRIDGE_URL, BRIDGE_TOKEN, call_id, pcm),
         read_early=bool(CFG.get("read_early")),
-        ask=lambda question: phonecall.ask_agent(
-            bridge_client(), BRIDGE_URL, BRIDGE_TOKEN, call_id, live["peer"], question),
+        ask=lambda question, voices: phonecall.ask_agent(
+            bridge_client(), BRIDGE_URL, BRIDGE_TOKEN, call_id, live["peer"], question, voices),
         said=said,
         log=log,
     )

@@ -25,6 +25,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/channel"
 	"github.com/cyqlelabs/factor/internal/channel/phone"
+	"github.com/cyqlelabs/factor/internal/speakers"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
 
@@ -267,11 +268,11 @@ func (h *voiceHarness) setReplyPCM(pcm []byte) {
 
 // setEmbedding scripts one voice in the recording — the ordinary case.
 func (h *voiceHarness) setEmbedding(embedding []float64) {
-	h.setVoices(voiceReading{Embedding: embedding})
+	h.setVoices(speakers.Reading{Embedding: embedding})
 }
 
 // setVoices scripts what the speech server heard, in speaking order.
-func (h *voiceHarness) setVoices(voices ...voiceReading) {
+func (h *voiceHarness) setVoices(voices ...speakers.Reading) {
 	h.api.mu.Lock()
 	h.api.voices = voices
 	h.api.mu.Unlock()
@@ -285,12 +286,12 @@ func (h *voiceHarness) enableSpeakerID(policy string) {
 	h.v.cfg.SpeakerID = true
 	h.v.cfg.SpeakerThreshold = defaultSpeakerThreshold
 	h.v.cfg.UnknownSpeaker = policy
-	h.v.speakers = newSpeakerStore(h.v.home)
+	h.v.openSpeakers()
 	// Profiles a test plants by hand belong to the model the fake server
 	// answers with; without this the first reading would see the model change
 	// and clear them, which is the right production behaviour and the wrong
 	// test fixture.
-	h.v.speakers.useModel(h.api.model)
+	h.v.speakers.UseModel(h.api.model)
 }
 
 // enableRoom turns audience scoping on. Like enableSpeakerID it reaches past
@@ -703,7 +704,7 @@ func TestVoiceRunsTheTurnWhenTheEmbeddingIsUnavailable(t *testing.T) {
 	if call.session != sessionKey || call.content != "hello there" {
 		t.Errorf("the unnamed turn ran as %q in %q", call.content, call.session)
 	}
-	if profiles := h.v.speakers.list(); len(profiles) != 0 {
+	if profiles := h.v.speakers.List(); len(profiles) != 0 {
 		t.Errorf("an utterance nobody could embed was enrolled: %+v", profiles)
 	}
 }
@@ -721,7 +722,7 @@ func TestVoiceUnknownSpeakerStaysAnonymousByDefault(t *testing.T) {
 	if call.session != sessionKey || call.content != "hello there" {
 		t.Errorf("an anonymous turn ran as %q in %q", call.content, call.session)
 	}
-	if profiles := h.v.speakers.list(); len(profiles) != 0 {
+	if profiles := h.v.speakers.List(); len(profiles) != 0 {
 		t.Errorf("the anonymous policy enrolled %+v", profiles)
 	}
 }
@@ -737,38 +738,46 @@ func TestVoiceSpeakersTool(t *testing.T) {
 	if len(h.v.Toolset()) != 2 {
 		t.Error("speaker_id did not bring the speakers tool")
 	}
-	h.v.speakers.enroll(vec(1, 0))
-	h.v.speakers.enroll(vec(0, 1))
-	h.v.rememberSpeaker(speakerIdentity{name: "speaker-2", via: viaMatch, similarity: 0.9})
+	h.v.speakers.Enroll(speakers.Reading{Embedding: vec(1, 0)})
+	h.v.speakers.Enroll(speakers.Reading{Embedding: vec(0, 1)})
 
-	tool := &speakersTool{voice: h.v}
-	// Whoever spoke last at the microphone is not whoever is on the phone.
-	call := tools.WithToolContext(context.Background(), tools.ToolContext{Channel: "phone"})
-	if res := tool.Execute(call, map[string]any{"action": "rename", "new_name": "Ana"}); !res.IsError {
-		t.Error("a caller's name was given to the last voice at the microphone")
+	tool := &speakers.Tool{Store: h.v.speakers}
+	run := func(ctx context.Context, args map[string]any) *tools.Result { return tool.Execute(ctx, args) }
+	atMic := channel.WithTalker(context.Background(), talker{h.v})
+	imRoxana := map[string]any{"action": "introduce", "name": "Roxana"}
+
+	if res := run(atMic, imRoxana); !res.IsError {
+		t.Error("a name was given to a voice nobody had saved")
 	}
-	if res := tool.Execute(context.Background(), map[string]any{
-		"action": "rename", "new_name": "Roxana"}); res.IsError {
-		t.Fatalf("rename: %s", res.ForLLM)
+	h.v.rememberSpeaker(speakerIdentity{name: "speaker-2", via: viaMatch, similarity: 0.9})
+	// Whoever spoke last at the microphone is not whoever is writing in a chat.
+	if res := run(context.Background(), imRoxana); !res.IsError {
+		t.Error("a name given in a chat went to the last voice at the microphone")
 	}
-	if name := h.v.speakers.match(vec(0, 1)).name; name != "Roxana" {
-		t.Errorf("the last speaker was not the one renamed; match = %q", name)
+	if res := run(atMic, imRoxana); res.IsError {
+		t.Fatalf("introduce: %s", res.ForLLM)
+	}
+	if name := h.v.speakers.Match(vec(0, 1)).Name; name != "Roxana" {
+		t.Errorf("the voice that was speaking was not the one named; match = %q", name)
 	}
 	if h.v.lastSpeakerName() != "Roxana" {
 		t.Errorf("the sticky speaker still answers to %q", h.v.lastSpeakerName())
 	}
+	if res := run(atMic, imRoxana); res.IsError {
+		t.Errorf("introducing herself again: %s", res.ForLLM)
+	}
+	if res := run(atMic, map[string]any{"action": "introduce", "name": "Lucía"}); !res.IsError {
+		t.Error("a voice saved under a person's name was handed to somebody else")
+	}
 
-	listed := tool.Execute(context.Background(), map[string]any{"action": "list"})
-	if !contains(listed.ForLLM, "speaker-1 (primary)") || !contains(listed.ForLLM, "Roxana") ||
-		!contains(listed.ForLLM, "Last heard: Roxana") {
+	listed := run(atMic, map[string]any{"action": "list"})
+	if !contains(listed.ForLLM, "speaker-1 (primary)") || !contains(listed.ForLLM, "Speaking now: Roxana") {
 		t.Errorf("list = %q", listed.ForLLM)
 	}
-
-	if res := tool.Execute(context.Background(), map[string]any{
-		"action": "forget", "name": "Roxana"}); res.IsError {
+	if res := run(atMic, map[string]any{"action": "forget", "name": "Roxana"}); res.IsError {
 		t.Fatalf("forget: %s", res.ForLLM)
 	}
-	if name := h.v.speakers.match(vec(0, 1)).name; name == "Roxana" {
+	if name := h.v.speakers.Match(vec(0, 1)).Name; name == "Roxana" {
 		t.Error("a forgotten voice still matches")
 	}
 }
@@ -1312,7 +1321,7 @@ func TestVoiceNeverEmbedsAudioItsOwnVoiceIsIn(t *testing.T) {
 	if got := h.embedded(); len(got) != 0 {
 		t.Errorf("audio the agent was speaking during was embedded anyway: %v bytes", got)
 	}
-	if h.v.speakers.hasProfiles() {
+	if h.v.speakers.HasProfiles() {
 		t.Error("a profile was enrolled from a recording holding two voices")
 	}
 }
@@ -1343,7 +1352,7 @@ func TestVoiceDoesNotReadVoicesOutOfAudioNobodySpokeIn(t *testing.T) {
 			if got := h.embedded(); len(got) != 0 {
 				t.Errorf("audio no person was transcribed out of was embedded anyway: %v", got)
 			}
-			if h.v.speakers.hasProfiles() {
+			if h.v.speakers.HasProfiles() {
 				t.Error("a profile was enrolled from audio nobody spoke in")
 			}
 			if h.v.room.snapshot(time.Now()).Shared {
@@ -1365,7 +1374,7 @@ func TestVoiceDoesNotEnrollFromAGlimpseOfAVoice(t *testing.T) {
 	h.setEmbedding([]float64{1, 0, 0})
 	h.sayFor(70) // around two seconds: enough to match on, not to enroll from
 	h.turn(10 * time.Second)
-	if got := h.v.speakers.list(); len(got) != 0 {
+	if got := h.v.speakers.List(); len(got) != 0 {
 		t.Errorf("a profile was minted from a glimpse of a voice: %+v", got)
 	}
 }
@@ -1389,8 +1398,8 @@ func TestVoiceTellsTwoPeopleApartInOneRecording(t *testing.T) {
 	// Now the owner and somebody else, in one recording the segmenter never
 	// closed between them.
 	h.setVoices(
-		voiceReading{Embedding: []float64{1, 0, 0}},
-		voiceReading{Embedding: []float64{0, 1, 0}})
+		speakers.Reading{Embedding: []float64{1, 0, 0}},
+		speakers.Reading{Embedding: []float64{0, 1, 0}})
 	h.sayFor(220)
 	call := h.turn(10 * time.Second)
 
@@ -1404,7 +1413,7 @@ func TestVoiceTellsTwoPeopleApartInOneRecording(t *testing.T) {
 	// the one the diarizer is most likely to have split wrongly, and a
 	// profile outlives the mistake — so the guest is recognized as somebody
 	// else without a profile being minted for them here.
-	if got := h.v.speakers.list(); len(got) != 1 {
+	if got := h.v.speakers.List(); len(got) != 1 {
 		t.Errorf("a recording holding two voices minted profiles: %+v", got)
 	}
 
@@ -1413,7 +1422,7 @@ func TestVoiceTellsTwoPeopleApartInOneRecording(t *testing.T) {
 	h.setEmbedding([]float64{0, 1, 0})
 	h.say()
 	h.turn(10 * time.Second)
-	if got := h.v.speakers.list(); len(got) != 2 {
+	if got := h.v.speakers.List(); len(got) != 2 {
 		t.Errorf("a guest speaking alone was not enrolled: %+v", got)
 	}
 }
@@ -1430,13 +1439,13 @@ func TestVoiceWillNotChooseBetweenTwoProfilesTooCloseTogether(t *testing.T) {
 	h.enableSpeakerID(unknownAnonymous)
 	h.start()
 
-	h.v.speakers.enroll(vec(0, 0, 1)) // the owner, who keeps the plain session
-	h.v.speakers.enroll(vec(1, 0, 0))
-	h.v.speakers.enroll(vec(0, 1, 0))
-	if err := h.v.speakers.rename("speaker-2", "Ana"); err != nil {
+	h.v.speakers.Enroll(speakers.Reading{Embedding: vec(0, 0, 1)}) // the owner, who keeps the plain session
+	h.v.speakers.Enroll(speakers.Reading{Embedding: vec(1, 0, 0)})
+	h.v.speakers.Enroll(speakers.Reading{Embedding: vec(0, 1, 0)})
+	if err := h.v.speakers.Rename("speaker-2", "Ana"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.v.speakers.rename("speaker-3", "Bob"); err != nil {
+	if err := h.v.speakers.Rename("speaker-3", "Bob"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1447,7 +1456,7 @@ func TestVoiceWillNotChooseBetweenTwoProfilesTooCloseTogether(t *testing.T) {
 		t.Fatalf("session = %q, want Ana's", got)
 	}
 	h.waitQuiet()
-	settled := h.v.speakers.list()
+	settled := h.v.speakers.List()
 
 	// Now a reading exactly between Ana and Bob.
 	h.setEmbedding(vec(1, 1, 0))
@@ -1457,7 +1466,7 @@ func TestVoiceWillNotChooseBetweenTwoProfilesTooCloseTogether(t *testing.T) {
 	if call.session != sessionKey+":ana" {
 		t.Errorf("session = %q: an unreadable moment mid-conversation belongs to whoever was just talking", call.session)
 	}
-	if got := h.v.speakers.list(); !reflect.DeepEqual(got, settled) {
+	if got := h.v.speakers.List(); !reflect.DeepEqual(got, settled) {
 		t.Errorf("an ambiguous reading moved the store: %+v, was %+v", got, settled)
 	}
 }
@@ -1483,8 +1492,8 @@ func TestVoiceSharesTheRoomForASecondVoiceItCannotName(t *testing.T) {
 	}
 
 	h.setVoices(
-		voiceReading{Embedding: []float64{1, 0, 0}, Seconds: 3},
-		voiceReading{Embedding: []float64{0, 1, 0}, Seconds: 1.2}) // a remark nobody can name
+		speakers.Reading{Embedding: []float64{1, 0, 0}, Seconds: 3},
+		speakers.Reading{Embedding: []float64{0, 1, 0}, Seconds: 1.2}) // a remark nobody can name
 	h.say()
 	if call := h.turn(10 * time.Second); call.audience != tools.AudienceShared {
 		t.Errorf("audience = %q, want shared: a voice that is not the owner's was in the room",
@@ -1505,7 +1514,7 @@ func TestVoiceLearnsOnlyFromAConfidentMatch(t *testing.T) {
 	h.say()
 	h.turn(10 * time.Second)
 	h.waitQuiet()
-	if got := h.v.speakers.list(); len(got) != 1 || got[0].Utterances != 1 {
+	if got := h.v.speakers.List(); len(got) != 1 || got[0].Utterances != 1 {
 		t.Fatalf("the first voice enrolled as %+v", got)
 	}
 
@@ -1517,7 +1526,7 @@ func TestVoiceLearnsOnlyFromAConfidentMatch(t *testing.T) {
 		t.Errorf("a borderline match ran in %q", call.session)
 	}
 	h.waitQuiet()
-	if got := h.v.speakers.list(); got[0].Utterances != 1 {
+	if got := h.v.speakers.List(); got[0].Utterances != 1 {
 		t.Errorf("a borderline match was folded into the profile: %+v", got)
 	}
 
@@ -1525,7 +1534,7 @@ func TestVoiceLearnsOnlyFromAConfidentMatch(t *testing.T) {
 	h.setEmbedding([]float64{1, 0, 0})
 	h.say()
 	h.turn(10 * time.Second)
-	waitUntil(t, func() bool { return h.v.speakers.list()[0].Utterances == 2 })
+	waitUntil(t, func() bool { return h.v.speakers.List()[0].Utterances == 2 })
 }
 
 // A conversation under way is mostly short replies, and none of them carry
@@ -1582,7 +1591,7 @@ func TestVoiceToolsDeclareUsableSchemas(t *testing.T) {
 		Description() string
 		Parameters() map[string]any
 	}{
-		&speakersTool{voice: h.v},
+		&speakers.Tool{Store: h.v.speakers},
 		&roomTool{voice: h.v},
 	} {
 		name := tool.Name()
@@ -1614,7 +1623,7 @@ func TestVoiceToolsDeclareUsableSchemas(t *testing.T) {
 			}
 		}
 	}
-	if got := (&speakersTool{voice: h.v}).Name(); got != "voice_speakers" {
+	if got := (&speakers.Tool{Store: h.v.speakers}).Name(); got != "voice_speakers" {
 		t.Errorf("speakers tool = %q", got)
 	}
 	if got := (&roomTool{voice: h.v}).Name(); got != "room" {
@@ -1840,7 +1849,7 @@ func TestVoiceDoesNotReadPeopleOutOfMusic(t *testing.T) {
 	h.start()
 
 	h.setEmbedding([]float64{1, 0, 0})
-	h.setVoices(voiceReading{Seconds: 4, Embedding: []float64{1, 0, 0}}, voiceReading{Seconds: 3, Embedding: []float64{0, 1, 0}})
+	h.setVoices(speakers.Reading{Seconds: 4, Embedding: []float64{1, 0, 0}}, speakers.Reading{Seconds: 3, Embedding: []float64{0, 1, 0}})
 	h.say()
 	call := h.turn(10 * time.Second)
 	if call.session != sessionKey || call.audience != "" {
@@ -1849,7 +1858,7 @@ func TestVoiceDoesNotReadPeopleOutOfMusic(t *testing.T) {
 	if got := h.embedded(); len(got) != 0 {
 		t.Errorf("audio with music in it was embedded: %v", got)
 	}
-	if h.v.speakers.hasProfiles() {
+	if h.v.speakers.HasProfiles() {
 		t.Error("a profile was enrolled out of a recording with music in it")
 	}
 	if st := h.v.room.snapshot(time.Now()); st.Shared {

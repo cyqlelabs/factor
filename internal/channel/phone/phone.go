@@ -14,6 +14,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/channel"
 	"github.com/cyqlelabs/factor/internal/config"
+	"github.com/cyqlelabs/factor/internal/speakers"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
 
@@ -40,12 +41,20 @@ type Phone struct {
 	shell   *supervisor
 	speech  *speechSupervisor // nil unless a local tier runs on Factor's own server
 	carrier carrierClient
+	// speakers is who is known by voice; nil where callers are not recognized.
+	speakers *speakers.Store
 
 	// speechWait is how long the voice shell holds for the speech server to
 	// load its models before giving up and letting the tier fall back.
 	speechWait time.Duration
 
-	cancel context.CancelFunc
+	// life is the channel's own, for a call arranged by a turn that will be
+	// over by the time it is made.
+	life     context.Context
+	cancel   context.CancelFunc
+	arranged sync.WaitGroup
+	// lineFree is how long after somebody hangs up their phone is called back.
+	lineFree time.Duration
 
 	mu        sync.Mutex
 	effective Config
@@ -68,12 +77,24 @@ func New(cfg Config, b *bus.MessageBus) (*Phone, error) {
 		carrier:    newCarrierClient(cfg),
 		effective:  cfg,
 		speechWait: speechReadyTimeout,
+		life:       context.Background(),
+		lineFree:   3 * time.Second,
 	}
 	p.bridge = newBridge(p.token, cfg.Language, cfg.inboundAllowed, publish)
 	p.shell = newSupervisor(cfg, p.home, p.token, p.shellConfig)
 	if cfg.managedSpeech() {
 		p.speech = newSpeechSupervisor(cfg.SpeechServer, p.home, cfg.Language, p.token,
-			cfg.localSTT(), cfg.localTTS(), false)
+			cfg.localSTT(), cfg.localTTS(), cfg.speakerID())
+		p.speech.speakerOptional = cfg.SpeakerID == nil
+	}
+	if cfg.speakerID() {
+		p.speakers = speakers.Open(p.home)
+		p.bridge.voices = &callVoices{
+			store: p.speakers,
+			read: func(ctx context.Context, pcm []byte) ([]speakers.Reading, string, error) {
+				return ReadVoices(ctx, speechBaseURL(cfg.SpeechServer), p.token, pcm, LinePhone)
+			},
+		}
 	}
 
 	if cfg.allowAnyCaller() {
@@ -114,14 +135,19 @@ func (p *Phone) BindWarmup(warm func(context.Context)) { p.bridge.warming.Bind(w
 // registered by the gateway, so a CLI session never sees a tool it could not
 // use.
 func (p *Phone) Toolset() []tools.Tool {
-	return []tools.Tool{
+	set := []tools.Tool{
 		&smsTool{phone: p},
 		&callTool{phone: p},
 	}
+	if p.speakers != nil {
+		set = append(set, &speakers.Tool{Store: p.speakers})
+	}
+	return set
 }
 
 func (p *Phone) Start(ctx context.Context) error {
 	ctx, p.cancel = context.WithCancel(ctx)
+	p.life = ctx
 	if err := p.bridge.listen(p.cfg.BridgePort); err != nil {
 		p.cancel()
 		return err
@@ -144,6 +170,7 @@ func (p *Phone) Stop() error {
 	if p.cancel != nil {
 		p.cancel()
 	}
+	p.arranged.Wait()
 	p.shell.stop()
 	if p.speech != nil {
 		p.speech.stop()
@@ -284,6 +311,29 @@ func (p *Phone) placeCall(ctx context.Context, to, goal, firstMessage string, fr
 	p.bridge.registerOutbound(callID, to, goal, from)
 	slog.Info("outbound call placed", "call", callID, "to", to)
 	return callID, nil
+}
+
+// callLater places a call after a delay, and not before the person has hung up
+// if they are on the line. The turn that asks for it does not live that long:
+// hanging up is what cancels it.
+func (p *Phone) callLater(after time.Duration, to, goal, firstMessage string, from origin) {
+	p.arranged.Add(1)
+	go func() {
+		defer p.arranged.Done()
+		ctx := p.life
+		sleepCtx(ctx, after)
+		giveUp := time.Now().Add(time.Duration(p.cfg.MaxCallMinutes+1) * time.Minute)
+		for p.bridge.onLine(to) && ctx.Err() == nil && time.Now().Before(giveUp) {
+			sleepCtx(ctx, p.lineFree)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if _, err := p.placeCall(ctx, to, goal, firstMessage, from); err != nil {
+			slog.Error("could not place a call that was arranged", "to", to, "error", p.redact(err))
+			p.bridge.report(from, to, "failed", "")
+		}
+	}()
 }
 
 // redact keeps carrier credentials out of anything a user or the model sees.

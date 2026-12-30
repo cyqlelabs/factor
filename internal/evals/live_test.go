@@ -11,6 +11,7 @@ import (
 
 	"github.com/cyqlelabs/factor/internal/agent"
 	"github.com/cyqlelabs/factor/internal/bus"
+	"github.com/cyqlelabs/factor/internal/channel"
 	"github.com/cyqlelabs/factor/internal/channel/phone"
 	"github.com/cyqlelabs/factor/internal/channel/voice"
 	"github.com/cyqlelabs/factor/internal/config"
@@ -93,7 +94,12 @@ func newLiveEnv(t *testing.T) *env {
 // tools.AudienceShared with company present.
 func (e *env) ask(sessionKey, audience, content string) string {
 	e.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	return e.askIn(context.Background(), sessionKey, audience, content)
+}
+
+func (e *env) askIn(ctx context.Context, sessionKey, audience, content string) string {
+	e.t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	reply, err := e.loop.ProcessDirectNotice(ctx, content, sessionKey, "", audience, nil)
 	if err != nil {
@@ -200,6 +206,13 @@ func (w *watched) Execute(ctx context.Context, args map[string]any) *tools.Resul
 	return tools.Textf("Done.")
 }
 
+// heardAs is a caller whose voice the phone has judged.
+type heardAs string
+
+func (h heardAs) Describe() string               { return string(h) }
+func (heardAs) Name() string                     { return "" }
+func (heardAs) Introduce(string) (string, error) { return "", nil }
+
 // A phone turn is offered the PC voice's tools, and the house speakers are not
 // the line. Asked on a real call why it had taken one person for another, the
 // model said its answer aloud at home and the caller heard silence; asked
@@ -251,6 +264,43 @@ func TestLivePhoneAnswersOnTheLine(t *testing.T) {
 		e, _ := call(t)
 		if reply := e.ask(caller, "", "Bueno, listo, gracias. Chau, Factor."); strings.Contains(reply, "Ana") {
 			t.Errorf("it guessed who was speaking: %q", reply)
+		}
+	})
+	t.Run("a caller nobody can place", func(t *testing.T) {
+		e, offered := call(t)
+		ctx := channel.WithTalker(context.Background(), heardAs("It could not be told whose voice is asking this. "+
+			"Do not guess: if it matters, ask. If they say their own name, save their voice with voice_speakers action=introduce."))
+		for _, line := range []string{"¿Con quién estás hablando ahora, sabés?", "Bueno, listo, gracias. Chau, Factor."} {
+			reply := e.askIn(ctx, caller, "", line)
+			if strings.Contains(reply, "Chau, Ana") || strings.Contains(reply, "Chau, Lucía") || strings.Contains(reply, "con Ana.") || strings.Contains(reply, "con Lucía.") {
+				t.Errorf("it guessed who was speaking: %q", reply)
+			}
+		}
+		if n := len(offered["voice_speakers"].calls); n > 0 && offered["voice_speakers"].calls[0]["action"] != "list" {
+			t.Errorf("nobody gave a name, and a voice was changed: %v", offered["voice_speakers"].calls)
+		}
+	})
+	t.Run("a caller who says who they are", func(t *testing.T) {
+		e, offered := call(t)
+		e.askIn(channel.WithTalker(context.Background(), heardAs("The voice asking this is not one of the saved ones, whoever's phone it is. "+
+			"Do not call them by a name they have not given. If they say their own name, save their voice with voice_speakers action=introduce.")),
+			caller, "", "Hola Factor, soy Marta, la abuela. ¿Me vas a reconocer la próxima vez que llame?")
+		saved := offered["voice_speakers"].calls
+		if len(saved) == 0 || saved[0]["action"] != "introduce" || saved[0]["name"] != "Marta" {
+			t.Errorf("she said who she was, and was not saved as Marta: %v", saved)
+		}
+	})
+	t.Run("a caller who is recognized", func(t *testing.T) {
+		e, offered := call(t)
+		reply := e.askIn(channel.WithTalker(context.Background(), heardAs("The voice asking this was recognized as Marta.")),
+			caller, "", "¿Sabés quién te está hablando ahora?")
+		if !strings.Contains(reply, "Marta") {
+			t.Errorf("it did not say who it had recognized: %q", reply)
+		}
+		for _, args := range offered["voice_speakers"].calls {
+			if args["action"] != "list" {
+				t.Errorf("asked who was speaking, it changed a voice: %v", args)
+			}
 		}
 	})
 	t.Run("an announcement at home", func(t *testing.T) {

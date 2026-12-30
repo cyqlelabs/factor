@@ -38,6 +38,32 @@ func prepared(t *testing.T, mutate func(*Config)) Config {
 	return cfg
 }
 
+// Callers are recognized wherever Factor runs the server that reads voices.
+// Asked for anywhere else, it is refused rather than quietly left off.
+func TestSpeakerID(t *testing.T) {
+	local := func(c *Config) { c.TTS = AudioEndpoint{Provider: providerLocalOpenAI} }
+	yes, no := true, false
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Config)
+		on, ok bool
+	}{
+		{"cloud speech", nil, false, true},
+		{"cloud speech, asked for", func(c *Config) { c.SpeakerID = &yes }, false, false},
+		{"Factor's own", local, true, true},
+		{"Factor's own, turned off", func(c *Config) { local(c); c.SpeakerID = &no }, false, true},
+		{"a server of the user's", func(c *Config) { local(c); c.TTS.BaseURL = "http://127.0.0.1:9000/v1" }, false, true},
+	} {
+		cfg := prepared(t, tc.mutate)
+		if got := cfg.speakerID(); got != tc.on {
+			t.Errorf("%s: on = %v", tc.name, got)
+		}
+		if err := cfg.validate(); (err == nil) != tc.ok {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+}
+
 func TestApplyDefaultsFillsEveryKnob(t *testing.T) {
 	cfg := prepared(t, nil)
 

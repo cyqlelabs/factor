@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/cyqlelabs/factor/internal/tools"
 )
@@ -54,11 +55,15 @@ func (t *smsTool) Execute(ctx context.Context, args map[string]any) *tools.Resul
 	return tools.Textf("Text sent to %s.", to)
 }
 
+// maxCallDelay is how far ahead a call is arranged in memory. A restart forgets
+// it, which a schedule does not.
+const maxCallDelay = time.Hour
+
 type callTool struct{ phone *Phone }
 
 func (t *callTool) Name() string { return "phone_call" }
 func (t *callTool) Description() string {
-	return "Call someone on the phone and talk with them out loud. Returns as soon as the call is dialling — you are notified automatically when it ends, with how it went and what was said, so tell the user you are calling and stop waiting. Defaults to the owner's number; any other number must be on the outbound allowlist."
+	return "Call someone on the phone and talk with them out loud. Returns as soon as the call is dialling — you are notified automatically when it ends, with how it went and what was said, so tell the user you are calling and stop waiting. To call somebody back, set after_seconds: hanging up ends your turn, so never wait for the time to pass yourself. Defaults to the owner's number; any other number must be on the outbound allowlist."
 }
 func (t *callTool) Parameters() map[string]any {
 	return map[string]any{
@@ -67,6 +72,7 @@ func (t *callTool) Parameters() map[string]any {
 			"goal":          map[string]any{"type": "string", "description": "Why you are calling, in one sentence — you are told this again at the start of the call"},
 			"first_message": map[string]any{"type": "string", "description": "The exact words to open with when they pick up; omit to open in your own words"},
 			"to":            map[string]any{"type": "string", "description": "Destination in E.164 (e.g. +15550001234); defaults to the owner's number"},
+			"after_seconds": map[string]any{"type": "integer", "description": "Call this many seconds from now instead of at once, up to an hour. Somebody who is on the line with you is called once they have hung up, whatever this says"},
 		},
 		"required": []any{"goal"},
 	}
@@ -86,8 +92,19 @@ func (t *callTool) Execute(ctx context.Context, args map[string]any) *tools.Resu
 	}
 
 	tc := tools.ToolContextFrom(ctx)
-	callID, err := t.phone.placeCall(ctx, to, goal, strings.TrimSpace(tools.StringArg(args, "first_message")),
-		origin{Channel: tc.Channel, ChatID: tc.ChatID})
+	first := strings.TrimSpace(tools.StringArg(args, "first_message"))
+	asked := origin{Channel: tc.Channel, ChatID: tc.ChatID}
+	after := time.Duration(tools.IntArg(args, "after_seconds", 0)) * time.Second
+	if after > maxCallDelay {
+		return tools.Errorf("a call can be arranged up to an hour ahead; schedule it with the cron tool instead")
+	}
+	if after > 0 || t.phone.bridge.onLine(to) {
+		t.phone.callLater(after, to, goal, first, asked)
+		return tools.Textf("Arranged: %s will be called in %d seconds, or once they have hung up if they are "+
+			"still on the line then. It happens by itself; tell the user now and do not arrange it again.",
+			to, int(after.Seconds()))
+	}
+	callID, err := t.phone.placeCall(ctx, to, goal, first, asked)
 	if err != nil {
 		return tools.Errorf("could not place the call: %v", t.phone.redact(err))
 	}
