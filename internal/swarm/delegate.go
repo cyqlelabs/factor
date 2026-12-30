@@ -487,11 +487,11 @@ func (s *Service) reportText(d *Delegation, name string) string {
 	switch d.State {
 	case stDone:
 		return fmt.Sprintf("[system] %s finished the task you passed it (%q). Its answer:\n%s\n\nTell the user.",
-			name, d.Request, d.Said)
+			name, d.Request, tools.FromOutside(d.Said))
 	case stQuestion:
-		return fmt.Sprintf("[system] %s needs an answer to carry on with %q: %s\nPut this question to the user as "+
+		return fmt.Sprintf("[system] %s needs an answer to carry on with %q:\n%s\nPut this question to the user as "+
 			"your reply. When they answer, call swarm_send with agent=%q, task=%q and their answer.",
-			name, d.Request, d.Said, name, d.Task)
+			name, d.Request, tools.FromOutside(d.Said), name, d.Task)
 	}
 	return fmt.Sprintf("[system] %s could not do %q: %s. Tell the user.", name, d.Request, d.Said)
 }
@@ -500,10 +500,10 @@ func (s *Service) inlineText(d *Delegation) string {
 	name := s.book.Read().Label(d.Peer)
 	switch d.State {
 	case stDone:
-		return fmt.Sprintf("%s answered: %s", name, d.Said)
+		return fmt.Sprintf("%s answered:\n%s", name, tools.FromOutside(d.Said))
 	case stQuestion:
-		return fmt.Sprintf("%s needs an answer before it can go on: %s\nPut the question to the user as your reply. "+
-			"When they answer, call swarm_send with agent=%q, task=%q and their answer.", name, d.Said, name, d.Task)
+		return fmt.Sprintf("%s needs an answer before it can go on:\n%s\nPut the question to the user as your reply. "+
+			"When they answer, call swarm_send with agent=%q, task=%q and their answer.", name, tools.FromOutside(d.Said), name, d.Task)
 	}
 	return fmt.Sprintf("%s could not do it: %s", name, d.Said)
 }

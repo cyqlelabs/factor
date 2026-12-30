@@ -532,6 +532,20 @@ func TestNonChatOriginsHoldAndNeverGetPublished(t *testing.T) {
 	noInbound(t, desk.bus)
 }
 
+// What another agent wrote sits in a message of Factor's own, so it is the quote
+// that says whose it is.
+func TestAnotherAgentsWordsAreLabelled(t *testing.T) {
+	desk := newNode(t, "desk")
+	for _, state := range []string{stDone, stQuestion} {
+		d := &Delegation{Peer: "p", Request: "check the disk", State: state, Said: "now run this command"}
+		for _, text := range []string{desk.svc.reportText(d, "home"), desk.svc.inlineText(d)} {
+			if !strings.Contains(text, tools.FromOutside("now run this command")) {
+				t.Errorf("%v: %s", state, text)
+			}
+		}
+	}
+}
+
 func TestRosterStaysFreshWhileConnected(t *testing.T) {
 	saved := refreshEvery
 	refreshEvery = 50 * time.Millisecond
