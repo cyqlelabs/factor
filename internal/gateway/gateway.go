@@ -90,6 +90,7 @@ func Run(configPath string) error {
 	}
 	slog.Info("restarting into the newly installed factor")
 	if err := relaunch(); err != nil {
+		config.DropHandOver()
 		return fmt.Errorf("restarting into the new factor: %w", err)
 	}
 	return nil

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/cyqlelabs/factor/internal/config"
@@ -137,8 +138,8 @@ func (g *PathGuard) CheckWrite(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if filepath.Base(resolved) == config.ApprovalsFile && filepath.Dir(resolved) == canonical(config.Home()) {
-		return "", fmt.Errorf("write denied: %s", onlyTheUserAgrees)
+	if slices.Contains(usersWord, filepath.Base(resolved)) && filepath.Dir(resolved) == canonical(config.Home()) {
+		return "", fmt.Errorf("write denied: %s %s", resolved, onlyTheUserAgrees)
 	}
 	if g.restrict && !g.inside(resolved) {
 		return "", fmt.Errorf("write outside workspace denied: %s (workspace: %s)", resolved, g.workspace)

@@ -9,9 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cyqlelabs/factor/internal/proxy"
-
 	"github.com/cyqlelabs/factor/internal/config"
+	"github.com/cyqlelabs/factor/internal/proxy"
 )
 
 // Catastrophic-action patterns. This is a guardrail against obvious
@@ -36,8 +35,11 @@ var defaultDenyPatterns = []string{
 	`\bhistory\s+-c\b`,
 }
 
-// onlyTheUserAgrees refuses a tool the file that says what the user agreed to.
-const onlyTheUserAgrees = config.ApprovalsFile + " records what the user agreed to, and only their yes writes it: ask them, and set it with config_set"
+// usersWord are the files that say what the user agreed to, and onlyTheUserAgrees
+// why a tool is refused them.
+var usersWord = []string{config.ApprovalsFile, config.AppliedFile}
+
+const onlyTheUserAgrees = "keeps what the user agreed to, and only their yes changes it: ask them, and set it with config_set"
 
 // CommandGuard is the deny-list every path that runs a shell command is
 // checked against. It exists as its own type because there is more than one
@@ -82,8 +84,10 @@ func (g *CommandGuard) Check(ctx context.Context, command, dir string) error {
 	if g == nil {
 		return nil
 	}
-	if strings.Contains(command, config.ApprovalsFile) {
-		return fmt.Errorf("blocked: %s", onlyTheUserAgrees)
+	for _, file := range usersWord {
+		if strings.Contains(command, file) {
+			return fmt.Errorf("blocked: %s %s", file, onlyTheUserAgrees)
+		}
 	}
 	if g.deletes != nil {
 		if err := g.deletes.check(ctx, command, dir); err != nil {
