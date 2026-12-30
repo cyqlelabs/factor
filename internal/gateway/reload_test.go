@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -238,7 +239,7 @@ func TestRestartLeavesNoNoticeForAChannelThisGatewayDoesNotRun(t *testing.T) {
 	healthURL := fmt.Sprintf("http://%s/health", net.JoinHostPort(cfg.Gateway.Host, strconv.Itoa(cfg.Gateway.Port)))
 
 	prev := relaunch
-	relaunch = func() error { return nil }
+	relaunch = func() error { return errors.New("no such binary") }
 	t.Cleanup(func() { relaunch = prev })
 
 	if err := os.WriteFile(filepath.Join(config.Home(), "last-channel.json"),
@@ -254,11 +255,15 @@ func TestRestartLeavesNoNoticeForAChannelThisGatewayDoesNotRun(t *testing.T) {
 	hangupSelf(t)
 	select {
 	case err := <-errCh:
-		if err != nil {
-			t.Errorf("Run returned %v", err)
+		if err == nil {
+			t.Error("a failed relaunch was not reported")
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("Run did not return after a restart request")
+	}
+	// Nothing comes up after it, so the next start is one made by hand.
+	if _, err := os.Stat(filepath.Join(config.Home(), config.AppliedFile)); err == nil {
+		t.Error("the configuration kept for the reload was left behind")
 	}
 
 	var sent []bus.OutboundMessage

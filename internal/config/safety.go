@@ -139,9 +139,13 @@ func (l Loosening) Touches(key string) bool {
 // not picked the change up yet. It looks every few seconds.
 const approvalLasts = 10 * time.Minute
 
-// ApprovalsFile holds what the user agreed to, under Home. The agent's own
-// shell and file tools do not write it: that would be agreeing for them.
-const ApprovalsFile = "approved-settings.json"
+// ApprovalsFile holds what the user agreed to, and AppliedFile what a reload
+// goes on running while they have not, both under Home. The agent's own shell and
+// file tools write neither: that would be agreeing for them.
+const (
+	ApprovalsFile = "approved-settings.json"
+	AppliedFile   = "applied-config.json"
+)
 
 func approvalPath() string { return filepath.Join(Home(), ApprovalsFile) }
 
@@ -197,7 +201,7 @@ func approvals() map[string]time.Time {
 // the next one, whatever that was for: the agent's own upgrade tool, a new
 // release, a SIGHUP. So the process that goes leaves the configuration it ran on
 // for the one that comes, which stays on it while the change waits.
-func handOverPath() string { return filepath.Join(Home(), "applied-config.json") }
+func handOverPath() string { return filepath.Join(Home(), AppliedFile) }
 
 // HandOver leaves the configuration this process runs on to the one a reload
 // starts, as the file said it.
