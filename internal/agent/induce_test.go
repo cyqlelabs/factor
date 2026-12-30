@@ -605,6 +605,18 @@ func TestOnlyACommandFitToRunAgainIsKept(t *testing.T) {
 	if !strings.Contains(body, "exec `sh \""+scripts[0]+"\"` with working_dir /srv") || strings.Contains(body, "script: run") {
 		t.Errorf("the skill says\n%s", body)
 	}
+
+	// An update that asks for the same script finds its line already there.
+	h.loop.noteInduceCandidate(turnInput{sessionKey: "cli:x"}, turn, len(turn), "done", false)
+	h.chat.script = append(h.chat.script,
+		final("LEARN\nname: report\ndescription: d\n---\n1. exec the report\n2. read it\nscript: run 1"),
+		final("LEARN\nname: report\ndescription: d\n---\n"+body+"\n2. read it"))
+	if err := h.loop.induce(context.Background(), "cli:x", h.loop.pendingInduce["cli:x"]); err != nil {
+		t.Fatal(err)
+	}
+	if body, _ = skills.Body(filepath.Join(skillsRoot(h), "report", "SKILL.md")); strings.Count(body, "Saved script") != 1 || !strings.Contains(body, "2. read it") {
+		t.Errorf("the updated skill says\n%s", body)
+	}
 }
 
 func TestAScriptThatWasNotOfferedIsNotKept(t *testing.T) {

@@ -45,7 +45,9 @@ func TestRedactLeavesARecipeAlone(t *testing.T) {
 4. set the callback token: http://127.0.0.1:8720/hook1, wait 30 seconds, port 8080, version 1.24.3, 2026-12-30T10:20:30Z, 1735554030, 192.168.100.200, 1920x1080
 5. ask for the password before going on; the token expires tomorrow, and a password: required fields
 6. mail someone@example.com, sha256 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
-7. ISO8601, UTF8, order 1234567890123, uuid 123e4567-e89b-12d3-a456-426614174000`
+7. exec npx typescript@5.4.2 --init, go install golang.org/x/tools/cmd/stringer@v0.1.0, uses: actions/checkout@v4.1.0, then KB5031234
+8. exec ssh -p 22 deploy@build.internal.lan uptime && scp out.txt root@192.168.0.106:/srv && rsync -a out/ deploy@build.internal.lan:site/
+9. ISO8601, UTF8, order 1234567890123, uuid 123e4567-e89b-12d3-a456-426614174000`
 	if got, found := Redact(recipe); got != recipe {
 		t.Errorf("found %v:\n%s", found, got)
 	}

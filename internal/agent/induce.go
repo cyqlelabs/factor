@@ -406,9 +406,12 @@ func (l *Loop) induce(ctx context.Context, sessionKey string, cand induceCandida
 		sum := sha256.Sum256([]byte(script.Command))
 		file := "run-" + hex.EncodeToString(sum[:4]) + ".sh"
 		files[file] = script.Command + "\n"
-		body += "\n\nSaved script, exactly as it ran: exec `sh \"" + filepath.Join(root, name, file) + "\"`"
+		line := "Saved script, exactly as it ran: exec `sh \"" + filepath.Join(root, name, file) + "\"`"
 		if script.Dir != "" {
-			body += " with working_dir " + script.Dir
+			line += " with working_dir " + script.Dir
+		}
+		if !strings.Contains(body, line) { // a merge keeps the one there is
+			body += "\n\n" + line
 		}
 	}
 	path, existed, err := skills.WriteLearnedWith(root, name, desc, body, files)

@@ -22,14 +22,18 @@ var private = []struct {
 	{"private key", regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(-----END [A-Z ]*PRIVATE KEY-----|$)`), nil},
 	{"secret", regexp.MustCompile(`\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|xox[abprs]-[\w-]{10,}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}|\d{8,10}:[\w-]{35})`), nil},
 	{"secret", regexp.MustCompile(`(?i)\b((password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|authorization)\b["']?\s*[:=]\s*["']?|bearer\s+)+[^\s"'{}<>$]{8,}`), mixed},
-	{"email", regexp.MustCompile(`\b[\w.+-]+@[\w-]+(\.[\w-]+)+\b`), func(m string) bool {
-		return !strings.HasPrefix(m, "git@") && !strings.Contains(m, "@example.")
+	// A package at a version (typescript@5.4.2), and the machine a step logs in to
+	// or copies from, are written the same way.
+	{"email", regexp.MustCompile(`(\b(ssh|sftp|mosh|ssh-copy-id)(\s+-\w+(\s+[^\s@-][^\s@]*)?)*\s+)?\b[\w.+-]+@[\w-]+(\.[\w-]+)*\.[A-Za-z]{2,}\b(:[\w.~-]*/)?`), func(m string) bool {
+		return !strings.HasPrefix(m, "git@") && !strings.Contains(m, "@example.") && !strings.ContainsAny(m, " \t\n:")
 	}},
 	{"bank account", regexp.MustCompile(`\b[A-Z]{2}\d{2}( ?[A-Z0-9]{4}){2,7}( ?[A-Z0-9]{1,3})?\b`), iban},
 	{"card number", regexp.MustCompile(`\b\d(?:[ -]?\d){12,18}\b`), luhn},
 	{"phone number", regexp.MustCompile(`\+\d(?:[ .()-]{0,2}\d){7,14}\b`), nil},
 	{"phone number", regexp.MustCompile(`(\(\d{3}\) ?|\b\d{3}[-. ])\d{3}[-. ]\d{4}\b`), nil},
-	{"id number", regexp.MustCompile(`\b(\d{3}-\d{2}-\d{4}|\d{8}-?[A-Z]|[XYZ]-?\d{7}-?[A-Z]|[A-Z]{1,3}\d{6,9}|\d{2}\.\d{3}\.\d{3}(-\w)?)\b`), nil},
+	{"id number", regexp.MustCompile(`\b(\d{3}-\d{2}-\d{4}|\d{8}-?[A-Z]|[XYZ]-?\d{7}-?[A-Z]|[A-Z]{1,3}\d{6,9}|\d{2}\.\d{3}\.\d{3}(-\w)?)\b`), func(m string) bool {
+		return !strings.HasPrefix(m, "KB") // a Windows update
+	}},
 }
 
 // Redact puts a {placeholder} where text holds a private detail, which is how a
