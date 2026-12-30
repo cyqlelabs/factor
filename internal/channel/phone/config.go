@@ -117,6 +117,12 @@ type Config struct {
 	Tunnel     string `json:"tunnel"`
 	WebhookURL string `json:"webhook_url,omitempty"`
 
+	// AnswerCalls attaches the number to this machine at every start. nil means
+	// on. With two machines on one number exactly one of them may, or each
+	// start takes the line from the other; the one that does not still places
+	// calls, on Telnyx through a Call Control Application of its own.
+	AnswerCalls *bool `json:"answer_calls,omitempty"`
+
 	SidecarPort int `json:"sidecar_port"`
 	BridgePort  int `json:"bridge_port"`
 
@@ -134,6 +140,10 @@ type Config struct {
 
 func (c Config) autoInstall() bool {
 	return c.AutoInstall == nil || *c.AutoInstall
+}
+
+func (c Config) answerCalls() bool {
+	return c.AnswerCalls == nil || *c.AnswerCalls
 }
 
 // speakerID reports whether callers are recognized by voice.

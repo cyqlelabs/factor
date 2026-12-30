@@ -294,7 +294,7 @@ func (s *speechSupervisor) needsPrepare() bool {
 	if s.cfg.PiperVoice == "" {
 		return true
 	}
-	_, err := os.Stat(filepath.Join(speechDataDir(s.cfg, s.home), "piper", s.cfg.PiperVoice+".onnx"))
+	_, err := os.Stat(voicePath(s.cfg, s.home))
 	return err != nil
 }
 
@@ -358,7 +358,7 @@ func (s *speechSupervisor) spawnAndWait(ctx context.Context) error {
 		return err
 	}
 	stt := s.cfg.WhisperModel
-	if s.cfg.SttEngine == "parakeet" || s.cfg.asksForSenseVoice() {
+	if s.cfg.SttEngine != "" && s.cfg.SttEngine != engineWhisper {
 		stt = s.cfg.SttModel
 	}
 	slog.Info("speech server started",

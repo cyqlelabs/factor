@@ -43,6 +43,10 @@ const (
 	// MinPythonMinor is the oldest Python 3.x minor Patter supports.
 	MinPythonMinor = 11
 
+	// uvPython is what uv is asked for where the machine's own Python is older
+	// than that. The newest release is a poor choice: wheels trail it.
+	uvPython = "3.12"
+
 	// unixInstallHint and windowsInstallHint are what a user is told to run
 	// when the automatic install is off or has failed. Windows keeps a venv's
 	// programs in Scripts, not bin, so one string cannot serve both.
@@ -194,21 +198,40 @@ func pythonCandidates() []string {
 	return names
 }
 
+// createVenv builds a private virtualenv at dir unless python is already in it.
+// A machine whose own Python is too old, which is what a box from 2011 still
+// runs, gets one from uv.
+func createVenv(ctx context.Context, dir, python string, progress Progress) error {
+	if _, err := os.Stat(python); err == nil {
+		return nil
+	}
+	system, err := systemPython()
+	build := []string{system, "-m", "venv", dir}
+	if err != nil {
+		uv, missing := lookPath("uv")
+		if missing != nil {
+			return err
+		}
+		progress.emit("%v; letting uv fetch Python %s…", err, uvPython)
+		// uv leaves pip out unless told, and refuses a directory an
+		// interrupted install left behind.
+		build = []string{uv, "venv", "--seed", "--allow-existing", "--python", uvPython, dir}
+	}
+	progress.emit("creating the virtualenv at %s…", dir)
+	if out, err := runCmd(ctx, build); err != nil {
+		return fmt.Errorf("could not create %s: %v\n%s", dir, err, lastLines(out, 8))
+	}
+	return nil
+}
+
 // Install builds the private venv and installs the pinned Patter release into
 // it, returning the interpreter to run the voice shell with.
 func Install(ctx context.Context, home string, progress Progress) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, InstallTimeout)
 	defer cancel()
 
-	python, err := systemPython()
-	if err != nil {
+	if err := createVenv(ctx, VenvDir(home), venvPython(home), progress); err != nil {
 		return "", err
-	}
-	if _, statErr := os.Stat(venvPython(home)); statErr != nil {
-		progress.emit("creating the voice virtualenv at %s…", VenvDir(home))
-		if out, err := runCmd(ctx, []string{python, "-m", "venv", VenvDir(home)}); err != nil {
-			return "", fmt.Errorf("could not create %s: %v\n%s", VenvDir(home), err, lastLines(out, 8))
-		}
 	}
 	progress.emit("installing %s…", PackageSpec)
 	install := append([]string{venvPip(home), "install", "--upgrade"}, memory.Pinned(PackageSpec)...)

@@ -89,6 +89,7 @@ BRIDGE_TOKEN = CFG["bridge_token"]
 CARRIER = CFG["carrier"]
 ALLOW_FROM = CFG.get("allow_from") or []
 ALLOW_CALL_TO = CFG.get("allow_call_to") or []
+ANSWER_CALLS = CFG.get("answer_calls", True)
 MAX_CALL_SECONDS = int(CFG.get("max_call_seconds") or 900)
 RING_TIMEOUT = 25
 
@@ -259,8 +260,20 @@ async def register_telnyx_webhook(phone) -> None:
         log("the tunnel never came up; leaving the telnyx webhook alone", error=repr(exc))
         return
     host = public_host(str(hostname))
-    await asyncio.to_thread(bind_telnyx_number)
+    if ANSWER_CALLS:
+        await asyncio.to_thread(bind_telnyx_number)
     await asyncio.to_thread(point_telnyx_webhook, f"https://{host}/webhooks/telnyx/voice")
+
+
+def leave_twilio_number_alone() -> None:
+    """Keep Patter from pointing the number at this shell, which it does on
+    every start: here the number rings on another machine."""
+    from getpatter.providers.twilio_adapter import TwilioAdapter
+
+    async def configure_number(self, number: str, webhook_url: str) -> None:
+        log("leaving the number to the machine that answers it", number=number)
+
+    take_over(TwilioAdapter, "configure_number", configure_number)
 
 
 def public_host(url: str) -> str:
@@ -1033,6 +1046,8 @@ async def main() -> None:
     )
 
     serve_control(asyncio.get_running_loop(), phone, agent)
+    if CARRIER.get("name") == "twilio" and not ANSWER_CALLS:
+        leave_twilio_number_alone()
     if CARRIER.get("name") == "telnyx":
         # Started before serve(), which does not return: it waits on the same
         # hostname serve() is about to publish.

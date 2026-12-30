@@ -147,6 +147,13 @@ bind `127.0.0.1` and share a bearer secret regenerated every boot.
 
 </details>
 
+## Two machines, one number
+
+Each start takes the number, so two machines with the same settings would keep
+taking the line from each other. Set `"answer_calls": false` on the one that only
+places calls, and give it a public address of its own: calls it places report back
+to it.
+
 ## The rails
 
 A phone number is dialable by anyone and a call costs money, so everything is

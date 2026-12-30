@@ -173,6 +173,21 @@ bind `127.0.0.1` and share a bearer secret regenerated every boot.
 
 </details>
 
+## Two machines, one number
+
+Each start takes the number, so two machines with the same settings would keep
+taking the line from each other. Let one of them answer, and set up the other to
+place calls only:
+
+1. In the Telnyx portal, create a second Voice API application. It is free, and
+   it needs the same outbound voice profile as the first.
+2. On the machine that only places calls, put that application's id in
+   `telnyx_connection_id` and set `"answer_calls": false`.
+3. Give that machine a public address of its own. Calls it places report back to
+   it, so the two cannot share one.
+
+Both show the same number to whoever they call.
+
 ## The rails
 
 A phone number is dialable by anyone and a call costs money, so everything is

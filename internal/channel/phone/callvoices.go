@@ -29,6 +29,10 @@ type callVoices struct {
 
 	next    atomic.Int64
 	failing atomic.Bool
+	// slow says the last reading took longer than a question waits for one. On
+	// such a machine it would also hold up the transcription, so sentences are
+	// transcribed first and read after, and no question waits.
+	slow atomic.Bool
 }
 
 // lineVoices is who has been heard on one call.
@@ -69,7 +73,10 @@ func (c *callVoices) listen(ctx context.Context, line *lineVoices, pcm []byte) s
 	line.mu.Unlock()
 	go func() {
 		defer close(read)
-		if voice, ok := c.main(ctx, pcm); ok {
+		started := time.Now()
+		voice, ok := c.main(ctx, pcm)
+		c.slow.Store(time.Since(started) > voiceWait)
+		if ok {
 			read <- voice
 		}
 	}()
@@ -101,12 +108,16 @@ func (c *callVoices) main(ctx context.Context, pcm []byte) (sentenceVoice, bool)
 // asked says who put a question, from the sentences in it. One still being
 // read when the wait is over counts for the next question.
 func (c *callVoices) asked(ctx context.Context, line *lineVoices, sentences []string) caller {
-	ctx, cancel := context.WithTimeout(ctx, voiceWait)
-	defer cancel()
 	line.mu.Lock()
 	due := append(line.due, sentences...)
 	line.due = nil
 	line.mu.Unlock()
+	wait := voiceWait
+	if c.slow.Load() {
+		wait = 0
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
 	for _, id := range due {
 		line.mu.Lock()
 		read := line.sentences[id]
@@ -118,7 +129,11 @@ func (c *callVoices) asked(ctx context.Context, line *lineVoices, sentences []st
 		select {
 		case voice, ok = <-read:
 		case <-ctx.Done():
-			late = true
+			select {
+			case voice, ok = <-read:
+			default:
+				late = true
+			}
 		}
 		if ok {
 			c.hear(line, voice)

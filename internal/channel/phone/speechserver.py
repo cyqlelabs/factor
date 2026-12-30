@@ -29,24 +29,28 @@ exchange between two people, so one vector over it belongs to neither of them.
 Diarization splits the clip first. The route is served only when need_speaker
 is set, off two sherpa-onnx models.
 
-Speech-to-text is one of three engines, chosen by prepare() for the machine and
-the language: Parakeet TDT (a transducer — it encodes the audio it was given
-rather than a fixed window, which is what makes accuracy affordable on a CPU)
-where its 25 languages reach, SenseVoice for Chinese, Cantonese, Japanese and
-Korean, which Parakeet does not speak, and faster-whisper everywhere else
-(multilingual, so every language Whisper knows). Text-to-speech is Piper (49
-language families, and its wheel carries its own espeak-ng, so no system
-package has to be installed for any of them).
+Speech-to-text is one of four engines, chosen by prepare() for the machine and
+the language: faster-whisper on a GPU, Parakeet TDT (a transducer — it encodes
+the audio it was given rather than a fixed window, which is what makes accuracy
+affordable on a CPU) where it hears a language best on one, SenseVoice for
+Chinese, Cantonese, Japanese and Korean, and TinyASR for the languages the
+others hear badly and for every language on a machine too old or too small for
+them. Text-to-speech is Piper (49 language families, and its wheel carries its
+own espeak-ng, so no system package has to be installed for any of them), or
+sanoTTS's small voices where the processor is too old for Piper's.
 """
 
 from __future__ import annotations
 
 import asyncio
 import audioop
+import concurrent.futures
+import gzip
 import io
 import json
 import math
 import os
+import platform
 import shutil
 import sys
 import threading
@@ -207,6 +211,82 @@ SENSEVOICE_FILES = {
     "tokens.txt": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
 }
 
+# TinyASR, Telegram's recognizer: a 30 MB model for each family of languages and
+# a 1.5 MB library, about 100 MB of memory. It serves two cases.
+#
+# The languages the other engines hear badly. Measured on FLEURS, 12 to 24 clips
+# a language, share of words wrong, Whisper large-v3-turbo's first: Persian 19
+# to 4, Latvian 20 to 6, Lithuanian 29 to 11, Hindi 30 to 10, Belarusian 48 to
+# 10, Bengali 77 to 17, Mongolian 89 to 9. TURBO_LANGUAGES are the ones a GPU
+# hears as well or better with Whisper, and TINYASR_OVER_PARAKEET the ones of
+# Parakeet's own that TinyASR hears better.
+#
+# And a processor without AVX2, where the others cannot keep up or cannot run.
+# On a two-core one from 2011 it reads a sentence in 0.45 of its length, and
+# hears Argentine Spanish off a phone line with 7.5% of the words wrong, against
+# large-v3-turbo's 3.2% on a GPU and whisper base's 18%.
+TINYASR_SOURCE = (
+    "https://huggingface.co/TelegramMessenger/TinyASR/resolve/"
+    "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/"
+)
+TINYASR_VAD = ("silero_vad.onnx", "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13")
+
+# Each pack is named for the languages in it; the first that has a language is
+# the one that serves it.
+TINYASR_PACKS = {
+    "en-es-it-pt": "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20",
+    "fr-de": "bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226",
+    "en-ru-uk": "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53",
+    "bn": "acf676cdf33b97072f83224a5af7af105f1a4d86d7e448b6a4afc5d387cba791",
+    "am": "51a75b6df8bdc1b1d220015c5a9849499dfe63b8e1c59b7e9d4fa5777f6bb827",
+    "ar": "ab77dcb6a17fd2b4b0d0ecf1534f6b1147ab28dbabcd6e5a4c4340bdd5eeb4e3",
+    "be": "550c75a2e67f7d9a8f9a294a30d174ea3d4e6823035ce7905581f034c406f744",
+    "bg-sr-hr-bs-sl-mk": "5a0818f88129b4ca15a6e5684901329a056661d9b8b8025d69ac8bb242d9d189",
+    "el": "d3f8672c1908d2bcc34c92ee33b32ea89deea0c0e94559b923d5b4a7f3cc2361",
+    "en-km": "3c967ecf85208ef859f8610084df306b844f01a82f072aeda1413f960774d590",
+    "fa": "88dce8f9af55e337f325834222808017fe5764a35e5a8ac52375b4779808e71f",
+    "gu-bn-pa-si-or-as": "5199fb8981ed019731d7baa1b078043607814b9c10ee76f0ef741a4583d9c83d",
+    "he": "dcda824d137c690816796803af6dfccaab82beb3a1d9387e446803b12aa2d365",
+    "hi-mr-ur": "e3e961db0dfb0fc7508b70015280a1e7aae97d5a458840ca08b7d475e59a94ed",
+    "hu-fi-et": "1a9748a89206e1dd0d34111d36e9c26e6ce81118da9258287601adcaaebca353",
+    "id-ms": "5f4dc3a9a59b4ffbac3dfcef3cbd487c1859cb3967f38c1400e7a85230ae7eac",
+    "ja": "a45ae9ceefd835f445129186d305162ee40a2c7603b2c8bd762e4a51cbb303d7",
+    "ka-hy": "28977ea8f4dae34968e1bc8f717dc8c34773fdbad97e5991c4fa369e22e5d73b",
+    "kk-ky": "9af0bc3bb49824d7c5e02a9f81118b19d5d8984af75479a8ab18e8e0ccc7bd12",
+    "ko": "90628502ceb88b0d06f7d47a0d01f2a2c5be7ff5df940050c8a58837396a24f0",
+    "ku": "142e1985f19571e75761fecd7d40d27d67f6c21090e4245cdebbb28205b08ae8",
+    "lt-lv": "908d833e27a77289c20ff114b9567e45836d33eb7b79af037df649906b7d6991",
+    "mn": "4ad0c074a4996f2e7de27a96504b5967fb53dc218b1c701c7c7b34d87f50f295",
+    "my": "d0deec7b8c745e5f66424c3b98e745d300b0c5f881372a040216dfcbdffda7ce",
+    "nl-sv-no-da-is-af": "f3953e13b986071c11fc333ae6d9ca973fc0a67e9364fb5203e4ac7082e8d234",
+    "pl-cs-sk": "66ecf9a7b787e9dc77e8b1eb56357e38f309101ea8c531825b34961f8da891fd",
+    "ro-sq": "3ded1e7a2330cf38ebabbf1521d90f91ab6f3c32fbf01be009910fc190546d91",
+    "ta-te-kn-ml": "650a602c38c3472f0edc7aed79419fa059dc1b8887dc2e49e2333503add04853",
+    "tg": "362f72d70df36b7c7dfeb78b440165d2c3035468dcb39eed0997aa371ebe2f69",
+    "th-lo": "0293cfe94a3a344c308365e348570427d6436f7bcc737da961d69eedc4c2b7d8",
+    "tk": "17c8a03f92f6a80f3d20536fea81b685b8fe801f7b2226c767cf0f27fb27c967",
+    "tr-az": "8c24de3262e4615cb0734a32be7ebf9e48eaddf60d9a9bfd4f95d16bb0691a78",
+    "tt-ba": "3417ec872ce7cd9fff0935534a01d788d05b66d5c3e1b6c84f2b46d020442052",
+    "uz": "28593eb4d94907077162a508c3953913e25ee1ae7e1c49888812e86e4a955546",
+    "vi": "57435cb0ccc03aabd571b15fe550dcb5474f7abc75d4e7f541aaa7d5cf6d25fe",
+    "yue": "8e7cce5aed5c546930259bb7f0eb5073b72194c2a403775b5b30e00c32fec29e",
+    "zh": "533cd1ccf30fc6f4e0308dfa81f80f0323bacc51a927c1850a24e7a8e176bb59",
+}
+
+# Factor's own build, from the source and the patch in tinyasr/.
+TINYASR_LIBRARY = "libtinyasr-linux-x86_64.so"
+TINYASR_LIBRARY_URL = "https://github.com/cyqlelabs/factor/releases/download/speech-tinyasr-v1/" + TINYASR_LIBRARY
+TINYASR_LIBRARY_SHA256 = "a45436b527577610732c7625fef5cf2e628e2f9767ea02c8dfcf7c48a948439b"
+
+TURBO_LANGUAGES = {
+    "da", "de", "en", "es", "fi", "fr", "it", "ja", "ko", "ms", "nl", "pl",
+    "pt", "ro", "ru", "sv", "th", "tr", "uk", "zh",
+}
+TINYASR_OVER_PARAKEET = {
+    "bg", "cs", "da", "el", "et", "fi", "hr", "lt", "lv", "ro", "sk", "sl",
+    "sv",
+}
+
 # The models behind /v1/audio/voices, both served by sherpa-onnx.
 #
 # The embedding model turns a stretch of one person's speech into a vector
@@ -307,7 +387,20 @@ _speaker = None
 _diarizer = None
 _stt_lock = threading.Lock()
 _tts_lock = threading.Lock()
-_speaker_lock = threading.Lock()
+
+
+def give_way() -> None:
+    """Put this thread, and every one it starts, behind the others.
+
+    Telling voices apart takes a slow processor about as long as the sentence
+    itself, and at equal priority more than doubled the time the caller waits to
+    be understood. Only Linux gives a thread a priority of its own."""
+    if sys.platform == "linux" and not has_avx2():
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
+
+
+# One thread, so that it is loaded and run in the place give_way puts it.
+_telling_apart = concurrent.futures.ThreadPoolExecutor(1, "voices", initializer=lambda: give_way())
 
 
 def load_models() -> None:
@@ -322,7 +415,14 @@ def load_models() -> None:
     if NEED_STT:
         _stt = load_stt()
 
-    if NEED_TTS:
+    if NEED_TTS and PIPER_VOICE in SMALL_VOICES:
+        from sanotts import Synthesizer
+
+        log("loading text-to-speech", voice=PIPER_VOICE)
+        _tts = Synthesizer(PIPER_VOICE, voice_dir=DATA_DIR / "small" / PIPER_VOICE)
+        # What it loads for its first sentence would keep the first caller waiting.
+        synthesize("a")
+    elif NEED_TTS:
         from piper import PiperVoice
 
         onnx = DATA_DIR / "piper" / f"{PIPER_VOICE}.onnx"
@@ -332,23 +432,28 @@ def load_models() -> None:
         _tts = PiperVoice.load(str(onnx))
 
     if NEED_SPEAKER:
-        import sherpa_onnx
-
-        model = DATA_DIR / "speaker" / SPEAKER_MODEL_FILE
-        if not model.exists():
-            die(f"the speaker model is not downloaded ({model})")
-        log("loading speaker embedding", model=SPEAKER_MODEL_FILE)
-        _speaker = sherpa_onnx.SpeakerEmbeddingExtractor(
-            sherpa_onnx.SpeakerEmbeddingExtractorConfig(
-                model=str(model), num_threads=1, provider="cpu"))
-        _diarizer = load_diarizer(model)
+        _speaker, _diarizer = _telling_apart.submit(load_speaker).result()
 
     log("ready", stt=stt_name() if NEED_STT else "disabled", tts=PIPER_VOICE if NEED_TTS else "disabled",
         speaker=SPEAKER_MODEL_FILE if NEED_SPEAKER else "disabled",
         diarization="on" if _diarizer is not None else "off", rate=OUTPUT_RATE)
 
 
+def load_speaker():
+    import sherpa_onnx
+
+    model = DATA_DIR / "speaker" / SPEAKER_MODEL_FILE
+    if not model.exists():
+        die(f"the speaker model is not downloaded ({model})")
+    log("loading speaker embedding", model=SPEAKER_MODEL_FILE)
+    return sherpa_onnx.SpeakerEmbeddingExtractor(
+        sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+            model=str(model), num_threads=1, provider="cpu")), load_diarizer(model)
+
+
 def load_stt():
+    if STT_ENGINE == "tinyasr":
+        return load_tinyasr()
     if STT_ENGINE == "parakeet":
         stt = load_parakeet(STT_MODEL or PARAKEET_MODEL)
         # The speech detector that gates the transducer, warmed here so the
@@ -359,6 +464,7 @@ def load_stt():
         stt = load_sensevoice()
         get_vad_model()
         return stt
+    require_whisper()
     from faster_whisper import WhisperModel
 
     log("loading speech-to-text", model=WHISPER_MODEL, device=WHISPER_DEVICE, compute=WHISPER_COMPUTE)
@@ -412,6 +518,8 @@ def stt_name() -> str:
         return STT_MODEL or PARAKEET_MODEL
     if STT_ENGINE == "sensevoice":
         return SENSEVOICE_MODEL
+    if STT_ENGINE == "tinyasr":
+        return f"tinyasr-{tinyasr_pack()}"
     return WHISPER_MODEL
 
 
@@ -468,6 +576,31 @@ def load_sensevoice():
     )
 
 
+def tinyasr_pack() -> str | None:
+    """The weights that know this server's language."""
+    return next((pack for pack in TINYASR_PACKS if LANGUAGE in pack.split("-")), None)
+
+
+def load_tinyasr():
+    """Load (downloading if needed) TinyASR, ready to transcribe."""
+    from tinyasr import TinyASR
+
+    pack, target = tinyasr_pack(), DATA_DIR / "tinyasr"
+    if not has_tinyasr():
+        die("TinyASR runs only on Linux, on an x86-64 processor; unset stt_engine to let Factor choose the engine")
+    if pack is None:
+        die(f"TinyASR does not know {LANGUAGE!r}; unset stt_engine to let Factor choose the engine")
+    log("loading speech-to-text", engine="tinyasr", weights=pack)
+    vad, vad_digest = TINYASR_VAD
+    library, weights = target / TINYASR_LIBRARY, target / f"{pack}.tzf"
+    if not library.exists():
+        fetch_pinned(TINYASR_LIBRARY_URL, library, TINYASR_LIBRARY_SHA256, "transcriber")
+    for path, digest in ((target / vad, vad_digest), (weights, TINYASR_PACKS[pack])):
+        if not path.exists():
+            fetch_gzipped(TINYASR_SOURCE + path.name + ".gz", path, digest)
+    return TinyASR(str(library), str(weights), str(target / vad), LANGUAGE, min(4, os.cpu_count() or 1))
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     await asyncio.to_thread(load_models)
@@ -505,10 +638,12 @@ def models() -> dict:
     """The catalogue Factor's startup probe reads to tell that we are alive."""
     listed = []
     if NEED_STT:
-        owner = {"parakeet": "onnx-asr", "sensevoice": "sherpa-onnx"}.get(STT_ENGINE, "faster-whisper")
+        owner = {"parakeet": "onnx-asr", "sensevoice": "sherpa-onnx",
+                 "tinyasr": "tinyasr"}.get(STT_ENGINE, "faster-whisper")
         listed.append({"id": stt_name(), "object": "model", "owned_by": owner})
     if NEED_TTS:
-        listed.append({"id": PIPER_VOICE, "object": "model", "owned_by": "piper"})
+        owner = "sanotts" if PIPER_VOICE in SMALL_VOICES else "piper"
+        listed.append({"id": PIPER_VOICE, "object": "model", "owned_by": owner})
     return {"object": "list", "data": listed}
 
 
@@ -543,14 +678,15 @@ def transcriptions(
 
     # The model name on the wire names the protocol, not the weights, which are
     # whichever ones Factor installed.
-    if STT_ENGINE in ("parakeet", "sensevoice"):
-        decode = transcribe_parakeet if STT_ENGINE == "parakeet" else transcribe_sensevoice
+    decode = {"parakeet": transcribe_parakeet, "sensevoice": transcribe_sensevoice,
+              "tinyasr": transcribe_tinyasr}.get(STT_ENGINE)
+    if decode is not None:
         with _stt_lock:
             text, avg_logprob = decode(raw)
         if response_format != "verbose_json":
             return {"text": text}
-        # SenseVoice scores nothing, and a segment without the field is taken
-        # at its word: better than a number nobody computed.
+        # SenseVoice and TinyASR score nothing, and a segment without the
+        # field is taken at its word: better than a number nobody computed.
         scored = {} if avg_logprob is None else {"avg_logprob": avg_logprob}
         return {
             "task": "transcribe",
@@ -680,10 +816,13 @@ def voices(
     raw = file.file.read()
     if not raw or wav_duration(raw) < MIN_TRANSCRIBE_SECONDS:
         return {"voices": [], "model": SPEAKER_MODEL, "dim": _speaker.dim}
-    waveform = wav_to_float32(raw)
-    spans = diarize(waveform)
+    found = _telling_apart.submit(read_voices, wav_to_float32(raw), line).result()
+    return {"voices": found, "model": SPEAKER_MODEL, "dim": _speaker.dim}
+
+
+def read_voices(waveform, line: str) -> list[dict]:
     found = []
-    for start, end, speech in spans:
+    for start, end, speech in diarize(waveform):
         if len(speech) < int(MIN_TRANSCRIBE_SECONDS * 16000):
             continue
         phoned = phone_band(speech)
@@ -701,7 +840,7 @@ def voices(
         if line != "phone":
             voice["phoned_embedding"] = embed_speech(phoned)
         found.append(voice)
-    return {"voices": found, "model": SPEAKER_MODEL, "dim": _speaker.dim}
+    return found
 
 
 def phone_band(speech):
@@ -717,11 +856,10 @@ def phone_band(speech):
 
 def embed_speech(speech) -> list[float]:
     """One stretch of a single person's speech as a vector."""
-    with _speaker_lock:
-        stream = _speaker.create_stream()
-        stream.accept_waveform(sample_rate=16000, waveform=speech)
-        stream.input_finished()
-        return [float(x) for x in _speaker.compute(stream)]
+    stream = _speaker.create_stream()
+    stream.accept_waveform(sample_rate=16000, waveform=speech)
+    stream.input_finished()
+    return [float(x) for x in _speaker.compute(stream)]
 
 
 def diarize(waveform):
@@ -741,9 +879,7 @@ def diarize(waveform):
 
     if _diarizer is None:
         return [(0.0, len(waveform) / 16000, waveform)]
-    with _speaker_lock:
-        result = _diarizer.process(waveform)
-    segments = result.sort_by_start_time()
+    segments = _diarizer.process(waveform).sort_by_start_time()
     if not segments:
         return []
 
@@ -931,8 +1067,17 @@ def transcribe_sensevoice(raw: bytes) -> tuple[str, None]:
     return text if any(c.isalnum() for c in text) else "", None
 
 
+def transcribe_tinyasr(raw: bytes) -> tuple[str, None]:
+    """One buffered chunk through TinyASR, which has a speech detector of its
+    own and keeps no score."""
+    return _stt.read(wav_to_float32(raw)), None
+
+
 def synthesize(text: str, speed: float = 1.0) -> tuple[bytes, int, int, int]:
-    """Render text through Piper at speed, returning raw PCM and its shape."""
+    """Render text at speed, returning raw PCM and its shape."""
+    if PIPER_VOICE in SMALL_VOICES:
+        spoken = _tts.synthesize(text, duration_length_scale=1 / speed)
+        return (spoken.audio * 32767).astype("<i2").tobytes(), spoken.sample_rate, 2, 1
     syn_config = None
     if speed != 1.0:
         from piper import SynthesisConfig
@@ -1001,6 +1146,65 @@ PREFERRED_VOICES = {
     "zh_CN": "zh_CN-huayan-medium",
 }
 
+# The small voices, for a processor without AVX2. On the two-core one from 2011
+# they speak a three-second sentence in 0.3 s, where Piper's medium voices take
+# longer than the sentence lasts and its smallest take four fifths of it. They
+# are sanoTTS's, made from Piper's own voices, 200 KB each. The languages here
+# are the ones whose voice was understood when it was read back to Whisper and
+# TinyASR, and whose recordings are not licensed against commercial use. The
+# digest is the voice's meta.json, which holds the ones of its weights.
+SMALL_VOICE_SOURCE = "https://huggingface.co/ampixa/sanoTTS/resolve/6a23c5a523377b444af700258dfdc4f4b64ea80d/"
+SMALL_VOICE_WEIGHTS = {
+    "front_q8.bin": "front_sha256",
+    "dsp_decoder.npz": "dsp_decoder_sha256",
+    "nano_q8_meta.h": "offsets_header_sha256",
+}
+SMALL_VOICES = {
+    "ar-kareem-nano": "c041e7950532fd6edecdf3b5987d4230fb63c0ec8bf22a432c0a8f866cc0deea",
+    "bg-dimitar-nano": "b409330db25fb7be6b8fdb041bfaac568143cdf5e0a43ab4a649512e1eb30323",
+    "cs-jirka-nano": "660f2dc2c725fdca6ccfa364a161e14abdfcefc1ce72dec0d377affbbf492486",
+    "da-talesyntese-nano": "a078232fe0565f981362210482ffa57643fd9b1cbb60e675a53067b2beeeefcb",
+    "de-thorsten-nano": "4fcdbc18d512b5c64a244738c64edffb551a207a71f66a47251863021783649b",
+    "el-rapunzelina-nano": "40a72e18c21c2dc662f21fb3a09571c5b1d84259e4bd7d2a3e926e5e0d45b863",
+    "en-amy-nano": "95e1f2cb011ab184b5ae4f0f7a575f8cd222902ade225a985ed6e35cd7e741f2",
+    "es-davefx-nano": "186a243449a963bd3de5694a192b1b6dd874dc49d2bf0aeaa709ade0b6e109ee",
+    "fi-harri-nano": "244ca6d2d24b433e4c130f6dabbf4d03f54e28f12b19c283870a70eff7c5aece",
+    "fr-siwis-nano": "c5f8e9909d92fc7c08fe5f1d4adf865317bf9695d57e92e1f1a621a9f32b12ae",
+    "hi-pratham-nano": "b0badf9b9c3718c8f0c6b53505ea0398870ef6efd5b40e1990f8375129da6300",
+    "hu-anna-nano": "507e1386edcd2269c2e6037bdb5c17f1de7c8a09a6e720b87b887c03ef6138da",
+    "id-newstts-nano": "19b96b7d3a3e21bd46d0679af35deea849a974eee68ae348b79a43cf8ee3bd17",
+    "it-serena-nano": "5761ca88cf18f9989b475f24a4a08038d319b387e55652be2aa13dc9a7e181ae",
+    "lv-aivars-nano": "f05d3c61ad86307abd9adccc42a1326ec382b7866dd5f1103d14258458e5ef5d",
+    "nl-pim-nano": "20668aa9a4bfb92e1fe4945081571ab7ab523b81f97f8ff40b024c4858f34862",
+    "no-talesyntese-nano": "d9bb48715c539edb7bbc9f7fa0d9ea01e9df2157c5a4e651dc5d346414d8d05a",
+    "pl-gosia-nano": "92bf5e0326d44ab714b3747479f15221b5b9e51c41fc1681604718cd4099031b",
+    "pt-cadu-nano": "5488a53b717fd1e7265100a160f7927512c9c064eb47c4ca4879fde7fa91a9ca",
+    "ro-mihai-nano": "cae78b015e5a91833f1aa016e95cf481ceccc9956890401e8eb2ae8de557fec2",
+    "ru-irina-nano": "466f70f96dde32cec26378ebe9cccb6b65c24c273595f7cd8b8796e1dae088bd",
+    "sk-lili-nano": "36adde039f40130010fdfe4067ef93f96ad13074ca567abf7f1da044a9736c04",
+    "sl-artur-nano": "a90cd9e379087c6eaf274d852449f3dee3e4fb92b3cf719d37dc6fe7ff7e4e4a",
+    "uk-mykyta-nano": "211668904e4fe446ef9e9d5773bf1728de7292a99abbc8688f82e52a1204b626",
+    "vi-vais1000-nano": "8b07242cd5c1e9c28a5e56541f79068a734c188d748aa1bd3173e5c2d6a8f6c1",
+}
+
+
+def small_voice(language: str) -> str | None:
+    return next((voice for voice in SMALL_VOICES if voice.startswith(language + "-")), None)
+
+
+def fetch_small_voice(voice: str) -> None:
+    source, target = f"{SMALL_VOICE_SOURCE}{voice}/", DATA_DIR / "small" / voice
+    if (target / "meta.json").exists():
+        return
+    meta = target / "meta.json.fetched"
+    fetch_pinned(source + "meta.json", meta, SMALL_VOICES[voice], "voice")
+    digests = json.loads(meta.read_text())
+    for name, digest in SMALL_VOICE_WEIGHTS.items():
+        fetch_pinned(source + name, target / name, digests[digest], "voice")
+    fetch(source + "piper-phoneme-config.json", target / "piper-phoneme-config.json")
+    # In its place last, because its being there is what says the voice is whole.
+    meta.replace(target / "meta.json")
+
 
 def fetch_catalogue() -> dict:
     import urllib.request
@@ -1018,11 +1222,14 @@ def resolve_voice(language: str, catalogue: dict) -> str | None:
     family = language.split("-")[0].split("_")[0].lower()
     wanted = language.replace("-", "_").lower()
 
-    preferred = {code.lower(): voice for code, voice in PREFERRED_VOICES.items()}
+    # A processor too old for a medium voice to keep up takes the smallest.
+    old = not has_avx2()
+    preferred = {} if old else {code.lower(): voice for code, voice in PREFERRED_VOICES.items()}
+    order = ("x_low", "low", "medium", "high") if old else QUALITY_ORDER
 
     def quality_rank(entry: dict) -> int:
         quality = entry.get("quality", "")
-        return QUALITY_ORDER.index(quality) if quality in QUALITY_ORDER else len(QUALITY_ORDER)
+        return order.index(quality) if quality in order else len(order)
 
     exact, loose = [], []
     for key, entry in catalogue.items():
@@ -1080,9 +1287,8 @@ def pick_whisper(explicit: str) -> tuple[str, str, str]:
         return "large-v3-turbo", device, compute
     # No GPU: accuracy has to give way to keeping up, because a transcriber
     # that falls behind does not produce a late answer, it produces a growing
-    # backlog and a caller talking to nobody. (The languages Parakeet and
-    # SenseVoice cover do not land here at all — pick_stt keeps them off
-    # Whisper on a CPU.)
+    # backlog and a caller talking to nobody. (The languages the other engines
+    # cover do not land here at all — pick_stt keeps them off Whisper on a CPU.)
     return ("base" if total_ram_gb() >= 2 else "tiny"), device, compute
 
 
@@ -1091,33 +1297,82 @@ def pick_stt(explicit_engine: str, explicit_whisper: str, explicit_model: str) -
 
     Returns (engine, model, device, compute); device and compute are
     Whisper's and echo what a fallback would use when the engine is another.
-    The ladder: an explicit choice always wins; a GPU runs Whisper
-    large-v3-turbo (every language, and the window cost that rules Whisper
-    out on a CPU is noise there); a CPU speaking one of Parakeet's languages
-    runs Parakeet, whose accuracy a CPU could never buy from Whisper; one
-    speaking Chinese, Cantonese, Japanese or Korean runs SenseVoice for the
-    same reason; the rest keep the Whisper size the machine can afford."""
+    An explicit choice always wins, a Whisper size named by hand included:
+    anyone who pinned one before there were engines keeps what they pinned."""
     device, compute = whisper_device()
-
     if explicit_engine == "parakeet":
-        model = explicit_model or PARAKEET_MODEL
-        return "parakeet", model, device, compute
+        return "parakeet", explicit_model or PARAKEET_MODEL, device, compute
+    # These two leave nothing to choose, so a stt_model left over from another
+    # engine is not a name to go looking for.
     if explicit_engine == "sensevoice":
-        # There is one export of it, so a stt_model left over from another
-        # engine is not a name to go looking for.
         return "sensevoice", SENSEVOICE_MODEL, device, compute
+    if explicit_engine == "tinyasr":
+        return "tinyasr", tinyasr_pack() or "", device, compute
     if explicit_engine == "whisper" or explicit_whisper:
         model, device, compute = pick_whisper(explicit_whisper)
         return "whisper", model, device, compute
+    return pick_stt(best_engine(device), "", "")
 
-    if device == "cpu" and LANGUAGE in PARAKEET_LANGUAGES and total_ram_gb() >= PARAKEET_MIN_RAM_GB:
-        return "parakeet", PARAKEET_MODEL, device, compute
-    if (device == "cpu" and LANGUAGE in SENSEVOICE_LANGUAGES
-            and total_ram_gb() >= SENSEVOICE_MIN_RAM_GB and has_sherpa()):
-        return "sensevoice", SENSEVOICE_MODEL, device, compute
 
-    model, device, compute = pick_whisper("")
-    return "whisper", model, device, compute
+def best_engine(device: str) -> str:
+    """The engine that hears this language best on this machine.
+
+    A processor too old for the others runs TinyASR; a GPU runs Whisper
+    large-v3-turbo for the languages it hears well; a CPU runs Parakeet or
+    SenseVoice for the languages each hears best; TinyASR has the rest, and
+    Whisper what TinyASR does not know."""
+    tiny = has_tinyasr() and tinyasr_pack() is not None
+    if tiny and not has_avx2():
+        return "tinyasr"
+    if device == "cuda" and (LANGUAGE in TURBO_LANGUAGES or not tiny):
+        return "whisper"
+    if (LANGUAGE in PARAKEET_LANGUAGES and not (tiny and LANGUAGE in TINYASR_OVER_PARAKEET)
+            and total_ram_gb() >= PARAKEET_MIN_RAM_GB):
+        return "parakeet"
+    if LANGUAGE in SENSEVOICE_LANGUAGES and total_ram_gb() >= SENSEVOICE_MIN_RAM_GB and has_sherpa():
+        return "sensevoice"
+    return "tinyasr" if tiny else "whisper"
+
+
+def cpu_flags() -> set[str]:
+    """What this processor can do, where Linux says; empty elsewhere, and on
+    processors that are not x86."""
+    try:
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("flags"):
+                return set(line.partition(":")[2].split())
+    except OSError:
+        pass
+    return set()
+
+
+def has_avx2() -> bool:
+    """Whether the engines a CPU usually gets keep up here. Without AVX2 their
+    8-bit kernels fall back to code several times slower. Unknown is yes."""
+    flags = cpu_flags()
+    return not flags or "avx2" in flags
+
+
+def require_whisper() -> None:
+    """Refuse a processor Whisper's runtime crashes on. It imports there, and
+    dies of an illegal instruction as the model loads."""
+    flags = cpu_flags()
+    if flags and "sse4_1" not in flags:
+        die(f"this processor is too old to run Whisper, and no other engine here knows {LANGUAGE!r}; "
+            "use a cloud tier for transcription")
+
+
+def has_tinyasr() -> bool:
+    """Whether Factor's build of TinyASR runs here."""
+    return sys.platform == "linux" and platform.machine() == "x86_64" and platform.libc_ver()[0] == "glibc"
+
+
+def has_sanotts() -> bool:
+    """Whether the runtime of the small voices is in this virtualenv, which one
+    built before Factor had them lacks. Piper speaks either way."""
+    import importlib.util
+
+    return importlib.util.find_spec("sanotts") is not None
 
 
 def has_sherpa() -> bool:
@@ -1191,6 +1446,28 @@ def cgroup_memory_limit() -> int:
     return 0
 
 
+def prepare_voice(voice: str) -> str:
+    """Download the voice named, or the one that suits the language and the
+    machine, and say which it was."""
+    if not voice and not has_avx2() and has_sanotts():
+        voice = small_voice(LANGUAGE) or ""
+    if not voice:
+        log("resolving a voice", language=LANGUAGE)
+        voice = resolve_voice(CFG.get("language") or "en", fetch_catalogue()) or ""
+        if not voice:
+            die(f"Piper has no voice for {CFG.get('language')!r}; use the cloud tier for speech")
+    log("downloading the voice", voice=voice)
+    if voice in SMALL_VOICES:
+        fetch_small_voice(voice)
+        return voice
+    from piper.download_voices import download_voice
+
+    target = DATA_DIR / "piper"
+    target.mkdir(parents=True, exist_ok=True)
+    download_voice(voice, target)
+    return voice
+
+
 def prepare() -> None:
     """Install everything a local tier needs, then report what was chosen.
 
@@ -1204,14 +1481,17 @@ def prepare() -> None:
         CFG.get("stt_model") or "",
     )
     result["stt_engine"] = engine
-    if engine in ("parakeet", "sensevoice"):
+    if engine != "whisper":
         result["stt_model"] = model
         # The Whisper keys stay empty on purpose: writing a fallback nobody
         # downloaded would make the config claim weights the disk does not
         # have.
         result["whisper_model"] = ""
-        label, trained = (("Parakeet", PARAKEET_LANGUAGES) if engine == "parakeet"
-                          else ("SenseVoice", SENSEVOICE_TRAINED))
+        label, trained = {
+            "parakeet": ("Parakeet", PARAKEET_LANGUAGES),
+            "sensevoice": ("SenseVoice", SENSEVOICE_TRAINED),
+            "tinyasr": ("TinyASR", {LANGUAGE}),
+        }[engine]
         if LANGUAGE not in trained:
             result["warning"] = (
                 f"{label} was asked for explicitly, but it is not trained on {LANGUAGE!r} — "
@@ -1222,11 +1502,13 @@ def prepare() -> None:
         result["whisper_model"] = model
         result["whisper_device"] = device
         result["whisper_compute"] = compute
+        if CFG.get("need_stt"):
+            require_whisper()
         if CFG.get("need_stt") and device == "cpu":
             # Say it plainly rather than let the user discover it on a call:
             # this machine can run local transcription, but not well. The
-            # languages Parakeet and SenseVoice cover rarely land here — this is
-            # the long tail Whisper serves alone.
+            # languages the other engines cover rarely land here — this is the
+            # long tail Whisper serves alone.
             result["warning"] = (
                 f"no GPU here, so transcription runs {model} on the CPU — it keeps up, but it "
                 "mishears more than the cloud does, especially outside English. Cloud "
@@ -1235,17 +1517,7 @@ def prepare() -> None:
 
     voice = CFG.get("piper_voice") or ""
     if CFG.get("need_tts"):
-        if not voice:
-            log("resolving a voice", language=LANGUAGE)
-            voice = resolve_voice(CFG.get("language") or "en", fetch_catalogue())
-            if not voice:
-                die(f"Piper has no voice for {CFG.get('language')!r}; use the cloud tier for speech")
-        log("downloading the voice", voice=voice)
-        from piper.download_voices import download_voice
-
-        target = DATA_DIR / "piper"
-        target.mkdir(parents=True, exist_ok=True)
-        download_voice(voice, target)
+        voice = prepare_voice(voice)
     result["piper_voice"] = voice
 
     if CFG.get("need_speaker"):
@@ -1268,6 +1540,8 @@ def prepare() -> None:
             load_parakeet(model)
         elif engine == "sensevoice":
             load_sensevoice()
+        elif engine == "tinyasr":
+            load_tinyasr()
         else:
             from faster_whisper import WhisperModel
 
@@ -1277,22 +1551,40 @@ def prepare() -> None:
     print(json.dumps(result), flush=True)
 
 
-def fetch_pinned(url: str, target: Path, digest: str, what: str) -> None:
-    """Download url to target, refusing anything but the pinned bytes."""
-    import hashlib
+def fetch(url: str, target: Path) -> None:
+    """Download url to target, beside it first and then into place, so a fetch
+    cut short never leaves half a file the server would try to load."""
     import urllib.request
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    # Download beside the target and move into place, so a fetch cut short
-    # never leaves a half-model the server would try to load.
     partial = target.with_suffix(target.suffix + ".part")
     urllib.request.urlretrieve(url, partial)
+    partial.replace(target)
+
+
+def fetch_pinned(url: str, target: Path, digest: str, what: str) -> None:
+    """Download url to target, refusing anything but the pinned bytes."""
+    import hashlib
+
+    partial = target.with_suffix(target.suffix + ".unchecked")
+    fetch(url, partial)
     with partial.open("rb") as fetched:
         got = hashlib.file_digest(fetched, "sha256").hexdigest()
     if got != digest:
         partial.unlink()
         die(f"the {what} download does not match its pinned checksum (got {got})")
     partial.replace(target)
+
+
+def fetch_gzipped(url: str, target: Path, digest: str) -> None:
+    """Download a pinned file and unpack it into target."""
+    packed = target.with_suffix(target.suffix + ".gz")
+    fetch_pinned(url, packed, digest, "transcription model")
+    partial = target.with_suffix(target.suffix + ".part")
+    with gzip.open(packed) as source, partial.open("wb") as unpacked:
+        shutil.copyfileobj(source, unpacked)
+    partial.replace(target)
+    packed.unlink()
 
 
 def fetch_segmentation(into: Path) -> None:

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -171,6 +172,34 @@ func TestSystemPythonExplainsWhatItRejected(t *testing.T) {
 	shell.onPath = map[string]bool{}
 	if _, err := systemPython(); err == nil || !strings.Contains(err.Error(), "no Python interpreter found") {
 		t.Errorf("with no Python at all, error = %v", err)
+	}
+}
+
+// The boxes with a Python too old for Patter are the ones a small install is
+// for, and uv is usually on them already: it runs the memory engine.
+func TestInstallTakesPythonFromUvWhereTheMachineHasNone(t *testing.T) {
+	home := t.TempDir()
+	shell := &fakeShell{t: t, onPath: map[string]bool{"python3": true, "uv": true}}
+	shell.install()
+	shell.respond = func(argv []string) (string, error) {
+		switch {
+		case strings.Contains(strings.Join(argv, " "), "version_info"):
+			return "", errors.New("exit status 1")
+		case argv[1] == "venv":
+			venvWith(t, home)
+		}
+		return "", nil
+	}
+	if _, err := Install(context.Background(), home, nil); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if want := "/usr/bin/uv venv --seed --allow-existing --python " + uvPython + " " + VenvDir(home); !strings.Contains(shell.commands(), want) {
+		t.Errorf("ran:\n%s\nwant %q", shell.commands(), want)
+	}
+
+	shell.onPath["uv"] = false
+	if _, err := Install(context.Background(), t.TempDir(), nil); err == nil || !strings.Contains(err.Error(), "none is Python 3.11") {
+		t.Errorf("without uv either, error = %v", err)
 	}
 }
 
@@ -596,5 +625,54 @@ func TestScriptHangsUpAtTelnyx(t *testing.T) {
 	}
 	if seen[0].method != http.MethodPost || seen[0].path != "/v2/calls/v3%3Acall-control-id/actions/hangup" {
 		t.Errorf("hangup = %s %s", seen[0].method, seen[0].path)
+	}
+}
+
+// With two machines on one number, the one that only places calls must leave
+// the number where it is, and still hear back from the carrier about its own.
+func TestAMachineThatOnlyPlacesCallsLeavesTheNumberAlone(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	carrier := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"data":{"application_name":"factor-desk","webhook_event_url":""}}`))
+	}))
+	defer carrier.Close()
+	out := runShellFunc(t, carrier.URL, `
+import asyncio, types
+mod.ANSWER_CALLS = False
+async def ready():
+    return "desk.example"
+asyncio.run(mod.register_telnyx_webhook(types.SimpleNamespace(tunnel_ready=ready())))
+
+class TwilioAdapter:
+    async def configure_number(self, number, webhook_url):
+        print("twilio was told")
+sys.modules["getpatter.providers.twilio_adapter"] = types.SimpleNamespace(TwilioAdapter=TwilioAdapter)
+sys.modules.setdefault("getpatter", types.ModuleType("getpatter"))
+sys.modules.setdefault("getpatter.providers", types.ModuleType("getpatter.providers"))
+mod.leave_twilio_number_alone()
+asyncio.run(TwilioAdapter().configure_number("+15550002222", "https://desk.example"))
+`)
+	const app = "/v2/call_control_applications/285123"
+	if want := []string{"GET " + app, "PATCH " + app}; !slices.Equal(seen, want) {
+		t.Errorf("the carrier saw %v, want only the application's webhook: %v", seen, want)
+	}
+	if strings.Contains(out, "twilio was told") {
+		t.Error("twilio's number was pointed at this machine")
+	}
+	for _, c := range []struct {
+		section string
+		want    bool
+	}{{`{}`, true}, {`{"answer_calls": false}`, false}} {
+		var cfg Config
+		if err := json.Unmarshal([]byte(c.section), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if got := renderShellConfig(cfg, 1, "").AnswerCalls; got != c.want {
+			t.Errorf("%s gives answer_calls %v", c.section, got)
+		}
 	}
 }

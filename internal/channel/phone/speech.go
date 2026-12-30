@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/cyqlelabs/factor/internal/memory"
 )
 
 // The local voice tiers need an OpenAI-compatible speech server, and there is
@@ -23,6 +25,12 @@ import (
 //go:embed speechserver.py
 var speechServerScript []byte
 
+// tinyasrScript calls TinyASR's library. speechserver.py imports it from its
+// own directory.
+//
+//go:embed tinyasr.py
+var tinyasrScript []byte
+
 const (
 	// speechPort is where the managed server listens. It sits clear of the
 	// voice shell's control port, the webhook port next to it, and the bridge.
@@ -31,7 +39,11 @@ const (
 	// Pinned because the embedded server is written against these APIs. Bump
 	// them together with speechserver.py.
 	fasterWhisperSpec = "faster-whisper==1.2.1"
-	piperSpec         = "piper-tts==1.6.1"
+	piperSpec         = "piper-tts==1.9.3"
+
+	// sanotts speaks with voices small enough for a processor Piper is too slow
+	// on. It is numpy and Piper's own espeak-ng, which has to be 1.8 or newer.
+	sanottsSpec = "sanotts==0.7.1"
 
 	// onnx-asr carries the Parakeet transducer the CPU tier prefers. The cpu
 	// extra names onnxruntime (already in the venv under Piper, but depending
@@ -67,6 +79,7 @@ func speechPackages() []string {
 	return []string{
 		fasterWhisperSpec,
 		piperSpec,
+		sanottsSpec,
 		onnxAsrSpec,
 		"fastapi>=0.115.0",
 		"uvicorn[standard]>=0.30.0",
@@ -83,15 +96,17 @@ type SpeechConfig struct {
 
 	// SttEngine picks the transcription engine: "parakeet" (the TDT
 	// transducer, best accuracy a CPU can afford, 25 languages), "sensevoice"
-	// (the same bargain for Chinese, Cantonese, Japanese and Korean) or
-	// "whisper" (every language). Blank lets the installer choose for this
-	// machine and language. Setting whisper_model alone also forces Whisper, so a config
-	// written before engines existed keeps meaning what it meant.
+	// (the same bargain for Chinese, Cantonese, Japanese and Korean), "tinyasr"
+	// (73 languages, and light enough for a processor from 2011; Linux on
+	// x86-64 only) or "whisper" (every language). Blank lets the installer
+	// choose for this machine and language. Setting whisper_model alone also
+	// forces Whisper, so a config written before engines existed keeps meaning
+	// what it meant.
 	SttEngine string `json:"stt_engine,omitempty"`
 
 	// SttModel names the Parakeet model. Blank means the installer's default
-	// (nemo-parakeet-tdt-0.6b-v3). SenseVoice has one export, and the
-	// installer records its name here.
+	// (nemo-parakeet-tdt-0.6b-v3). SenseVoice and TinyASR leave nothing to
+	// choose, and the installer records here what it installed.
 	SttModel string `json:"stt_model,omitempty"`
 
 	// WhisperModel is a faster-whisper size ("tiny", "base", "small", …) or a
@@ -100,8 +115,10 @@ type SpeechConfig struct {
 	WhisperDevice  string `json:"whisper_device,omitempty"`
 	WhisperCompute string `json:"whisper_compute,omitempty"`
 
-	// PiperVoice names the voice, e.g. "es_MX-ald-medium". Blank resolves one
-	// from the language against Piper's catalogue.
+	// PiperVoice names the voice, e.g. "es_MX-ald-medium", or one of the small
+	// ones in speechserver.py, e.g. "es-davefx-nano". Blank resolves one from
+	// the language: against Piper's catalogue, or a small one where the
+	// processor is too old for Piper's to keep up.
 	PiperVoice string `json:"piper_voice,omitempty"`
 
 	// SpeechSpeed paces that voice: 1.0 (the default) is the pace the voice
@@ -133,8 +150,11 @@ type SpeechConfig struct {
 
 func (s SpeechConfig) autoInstall() bool { return s.AutoInstall == nil || *s.AutoInstall }
 
-// engineSenseVoice is stt_engine's name for it, here and in speechserver.py.
-const engineSenseVoice = "sensevoice"
+// stt_engine's names for them, here and in speechserver.py.
+const (
+	engineSenseVoice = "sensevoice"
+	engineWhisper    = "whisper"
+)
 
 // senseVoiceLanguages is what the installer picks SenseVoice for: the
 // languages it speaks and Parakeet does not. speechserver.py holds the same
@@ -217,6 +237,14 @@ func speechDataDir(cfg SpeechConfig, home string) string {
 // see the catalogue there for what the alternatives scored and why the
 // WeSpeaker exports this once shipped are not among them.
 const defaultSpeakerModel = "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced"
+
+// voicePath is a file of the configured voice that is there once all of it is.
+func voicePath(cfg SpeechConfig, home string) string {
+	if strings.HasSuffix(cfg.PiperVoice, "-nano") {
+		return filepath.Join(speechDataDir(cfg, home), "small", cfg.PiperVoice, "meta.json")
+	}
+	return filepath.Join(speechDataDir(cfg, home), "piper", cfg.PiperVoice+".onnx")
+}
 
 // segmentationModelDir holds the model that says how many people are in a
 // recording and when each of them was talking — pyannote's segmentation-3.0,
@@ -302,16 +330,8 @@ func InstallSpeech(ctx context.Context, home, language string, cfg SpeechConfig,
 	ctx, cancel := context.WithTimeout(ctx, SpeechInstallTimeout)
 	defer cancel()
 
-	python, err := systemPython()
-	if err != nil {
+	if err := createVenv(ctx, SpeechVenvDir(home), speechVenvPython(home), progress); err != nil {
 		return SpeechChoices{}, err
-	}
-	if _, statErr := os.Stat(speechVenvPython(home)); statErr != nil {
-		progress.emit("creating the speech virtualenv at %s…", SpeechVenvDir(home))
-		if out, err := runCmd(ctx, []string{python, "-m", "venv", SpeechVenvDir(home)}); err != nil {
-			return SpeechChoices{}, fmt.Errorf("could not create %s: %v\n%s",
-				SpeechVenvDir(home), err, lastLines(out, 8))
-		}
 	}
 
 	progress.emit("installing the speech engines (a few hundred megabytes)…")
@@ -319,7 +339,7 @@ func InstallSpeech(ctx context.Context, home, language string, cfg SpeechConfig,
 	if needSpeaker || (needSTT && cfg.wantsSenseVoice(language)) {
 		packages = append(packages, sherpaOnnxSpec)
 	}
-	args := append([]string{speechVenvPip(home), "install", "--upgrade"}, packages...)
+	args := append([]string{speechVenvPip(home), "install", "--upgrade"}, memory.Pinned(packages...)...)
 	if out, err := runCmd(ctx, args); err != nil {
 		return SpeechChoices{}, fmt.Errorf("could not install the speech engines: %v\n%s",
 			err, lastLines(out, 12))
@@ -392,7 +412,7 @@ func parseSpeechChoices(out string) (SpeechChoices, error) {
 // Summary describes the installed stack in one line, for the wizard and status.
 func (c SpeechChoices) Summary() string {
 	stt := c.WhisperModel
-	if c.SttEngine == "parakeet" || c.SttEngine == engineSenseVoice {
+	if c.SttEngine != "" && c.SttEngine != engineWhisper {
 		stt = c.SttModel
 		if stt == "" {
 			stt = c.SttEngine
@@ -413,6 +433,9 @@ func speechScriptPath(home string) string { return filepath.Join(home, "speechse
 // WriteSpeechScript materializes the embedded speech server, refreshing it
 // whenever Factor is upgraded.
 func WriteSpeechScript(path string) error {
+	if err := writeScript(filepath.Join(filepath.Dir(path), "tinyasr.py"), tinyasrScript); err != nil {
+		return err
+	}
 	return writeScript(path, speechServerScript)
 }
 

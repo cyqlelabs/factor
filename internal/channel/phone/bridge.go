@@ -612,8 +612,12 @@ func (b *bridge) handleTranscription(w http.ResponseWriter, r *http.Request) {
 	// A question is on its way, and outlives this request.
 	b.warming.Warm(context.WithoutCancel(r.Context()))
 	heard := map[string]string{}
-	if info := b.lookupCall(b.resolveCallID(r.Header.Get("X-Factor-Call-Id"))); b.voices != nil && info != nil {
-		heard["voice"] = b.voices.listen(context.WithoutCancel(r.Context()), &info.voices, pcm)
+	info := b.lookupCall(b.resolveCallID(r.Header.Get("X-Factor-Call-Id")))
+	tellVoice := func() { heard["voice"] = b.voices.listen(context.WithoutCancel(r.Context()), &info.voices, pcm) }
+	recognizes := b.voices != nil && info != nil
+	after := recognizes && b.voices.slow.Load()
+	if recognizes && !after {
+		tellVoice()
 	}
 	text, err := hearing.Transcribe(r.Context(), pcm)
 	if err != nil {
@@ -625,6 +629,9 @@ func (b *bridge) handleTranscription(w http.ResponseWriter, r *http.Request) {
 	}
 	if NoiseOnly(text) {
 		text = ""
+	}
+	if after && text != "" {
+		tellVoice()
 	}
 	heard["text"] = text
 	writeJSON(w, http.StatusOK, heard)

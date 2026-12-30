@@ -65,6 +65,8 @@ type shellConfig struct {
 
 	Tunnel     string `json:"tunnel"`
 	WebhookURL string `json:"webhook_url,omitempty"`
+	// AnswerCalls attaches the number to this shell (Config.AnswerCalls).
+	AnswerCalls bool `json:"answer_calls"`
 
 	Tier int `json:"tier"`
 }
@@ -138,6 +140,7 @@ func renderShellConfig(cfg Config, bridgePort int, bridgeToken string) shellConf
 		VoicemailMessage: voicemailMessage(cfg.Language),
 		Tunnel:           cfg.Tunnel,
 		WebhookURL:       cfg.WebhookURL,
+		AnswerCalls:      cfg.answerCalls(),
 		Tier:             cfg.Tier(),
 	}
 }

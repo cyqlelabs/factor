@@ -1,0 +1,210 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -10,7 +10,7 @@
+ readme = "README.md"
+ 
+ [lib]
+-crate-type = ["rlib", "staticlib"]
++crate-type = ["rlib", "cdylib"]
+ 
+ [features]
+ default = ["std"]
+--- a/src/file.rs
++++ b/src/file.rs
+@@ -333,10 +333,10 @@
+             let a = self.open0.saturating_sub(self.ctx).max(self.base_frame);
+             let cg = self.ctx_graph.as_ref();
+             let (tk, map) = match pre {
+-                Some((map, (enc, te))) => (self.m.asr.search(&enc, te, self.lang, self.beam, false, cg), map),
++                Some((map, (enc, te))) => (self.m.asr.search_spoken(&enc, te, self.lang, self.beam, cg), map),
+                 None => {
+                     let (x, map) = compress(self.audio_slice(a, b), self.vf_slice(a, b), a as i64);
+-                    (self.m.asr.full(&x, self.lang, self.beam, false, cg), map)
++                    (self.m.asr.encode_audio(&x, self.lang).map_or(Vec::new(), |(enc, te)| self.m.asr.search_spoken(&enc, te, self.lang, self.beam, cg)), map)
+                 }
+             };
+             let tk: Vec<Token> = if map.is_empty() {
+--- a/src/kernels.rs
++++ b/src/kernels.rs
+@@ -1469,7 +1469,7 @@
+                 Ok("0") => Path::F32,
+                 Ok("scalar") => Path::Scalar,
+                 #[cfg(target_arch = "x86_64")]
+-                _ if x86() >= X86::Avx => Path::X86,
++                _ if x86() >= X86::Avx || std::arch::is_x86_feature_detected!("ssse3") => Path::X86,
+                 Ok("1") => Path::Scalar,
+                 _ => Path::F32,
+             })
+@@ -4444,12 +4444,16 @@
+     fn new(a: &[f32], m: usize, k: usize, g: usize) -> ActX {
+         let ng = k / g;
+         let (mut q, mut s, mut sum) = (vec![0i8; m * k], vec![0f32; m * ng], vec![0i32; m * ng]);
+-        if g % 16 == 0 && x86() >= X86::Avx {
++        if g % 16 == 0 {
+             assert!(a.len() >= m * k);
+             #[allow(unsafe_code)]
+             // SAFETY: a holds m rows of k, q m x k, s and sum m x ng (just made); the level was detected on this CPU.
+             unsafe {
+-                if x86() >= X86::Avx512 { x86::act_avx512(a, m, k, g, &mut q, &mut s, &mut sum) } else { x86::act_avx(a, m, k, g, &mut q, &mut s, &mut sum) }
++                match x86() {
++                    X86::Avx512 => x86::act_avx512(a, m, k, g, &mut q, &mut s, &mut sum),
++                    X86::Avx2 | X86::Avx => x86::act_avx(a, m, k, g, &mut q, &mut s, &mut sum),
++                    X86::Sse2 => x86::act_sse2(a, m, k, g, &mut q, &mut s, &mut sum),
++                }
+             }
+             return ActX { q, s, sum, k, ng };
+         }
+@@ -4491,6 +4495,8 @@
+ #[cfg(target_arch = "x86_64")]
+ #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+ pub enum IntX86 {
++    /// SSSE3 without AVX (Core 2, Bobcat, Silvermont): the `Avx` kernel, without VEX encoding.
++    Ssse3,
+     /// AVX without AVX2 (Sandy Bridge, Ivy Bridge, Bulldozer): `vpmaddubsw` + `vpmaddwd` on xmm.
+     Avx,
+     /// AVX2: `vpmaddubsw` (unsigned weight x signed activation pairs into int16) + `vpmaddwd`.
+@@ -4516,8 +4522,10 @@
+                 IntX86::AvxVnni
+             } else if lvl >= X86::Avx2 {
+                 IntX86::Avx2
+-            } else {
++            } else if lvl >= X86::Avx {
+                 IntX86::Avx
++            } else {
++                IntX86::Ssse3
+             }
+         })
+     }
+@@ -4895,6 +4903,45 @@
+         }
+     }
+ 
++    /// `act_avx` on SSE2, which every x86-64 has.
++    pub unsafe fn act_sse2(a: &[f32], m: usize, k: usize, g: usize, q: &mut [i8], s: &mut [f32], sum: &mut [i32]) {
++        let ng = k / g;
++        assert!(g % 16 == 0 && a.len() >= m * k && q.len() >= m * k && s.len() >= m * ng && sum.len() >= m * ng);
++        // SAFETY: as `act_avx512`.
++        unsafe {
++            let (ap, qp) = (a.as_ptr(), q.as_mut_ptr());
++            let (half, sign) = (_mm_set1_ps(0.5), _mm_set1_ps(-0.0));
++            for i in 0..m * ng {
++                let x = ap.add(i * g);
++                let mut mx = [_mm_setzero_ps(); 4];
++                for j in (0..g).step_by(16) {
++                    for h in 0..4 {
++                        mx[h] = _mm_max_ps(_mm_andnot_ps(sign, _mm_loadu_ps(x.add(j + 4 * h))), mx[h]);
++                    }
++                }
++                let m4 = _mm_max_ps(_mm_max_ps(mx[0], mx[1]), _mm_max_ps(mx[2], mx[3]));
++                let m2 = _mm_max_ps(m4, _mm_movehl_ps(m4, m4));
++                let max = _mm_cvtss_f32(_mm_max_ss(m2, _mm_shuffle_ps::<1>(m2, m2)));
++                let inv = if max > 0.0 { 127.0 / max } else { 0.0 };
++                let vi = _mm_set1_ps(inv);
++                let mut s4 = _mm_setzero_si128();
++                for j in (0..g).step_by(16) {
++                    let mut t = [_mm_setzero_si128(); 4];
++                    for h in 0..4 {
++                        let r = _mm_mul_ps(_mm_loadu_ps(x.add(j + 4 * h)), vi);
++                        t[h] = _mm_cvttps_epi32(_mm_add_ps(r, _mm_or_ps(half, _mm_and_ps(r, sign))));
++                    }
++                    s4 = _mm_add_epi32(s4, _mm_add_epi32(_mm_add_epi32(t[0], t[1]), _mm_add_epi32(t[2], t[3])));
++                    let p8 = _mm_packs_epi16(_mm_packs_epi32(t[0], t[1]), _mm_packs_epi32(t[2], t[3]));
++                    _mm_storeu_si128(qp.add(i * g + j) as *mut _, p8);
++                }
++                *s.get_unchecked_mut(i) = max / 127.0;
++                let s2 = _mm_add_epi32(s4, _mm_unpackhi_epi64(s4, s4));
++                *sum.get_unchecked_mut(i) = _mm_cvtsi128_si32(_mm_add_epi32(s2, _mm_shuffle_epi32::<1>(s2)));
++            }
++        }
++    }
++
+     /// `kernel_q8` (non-aarch64) for R rows x P consecutive panels (q: P x k x NR codes, sc, init: P x NR) on
+     /// AVX-512, the PR sums independent; per output the same operations in the same order: the same bits.
+     #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,fma")]
+@@ -5250,7 +5297,9 @@
+             let mut f = [[_mm_setzero_ps(); 2]; R];
+             for c in 0..ng {
+                 for half in 0..2 {
+-                    let acc: [[__m128i; R]; 2] = core::array::from_fn(|pair| pair128::<R, INT4>(aq, k, w.add(16 * (2 * half + pair)), c * nb, (c + 1) * nb));
++                    // (no closure: one would not inherit the target features, and every intrinsic would be a call)
++                    let (wq, b0, b1) = (w.add(32 * half), c * nb, (c + 1) * nb);
++                    let acc = [pair128::<R, INT4>(aq, k, wq, b0, b1), pair128::<R, INT4>(aq, k, wq.add(16), b0, b1)];
+                     let sw4 = _mm_loadu_ps(sw.add(c * 8 + 4 * half));
+                     for r in 0..R {
+                         // lane pairs added: outputs 4 half .. 4 half + 4 in order
+@@ -5378,6 +5427,7 @@
+             super::IntX86::AvxVnni => drive!(dvnni, "avxvnni,avx2,fma", int256, true, 4),
+             super::IntX86::Avx2 => drive!(d256, "avx2,fma", int256, false, 4),
+             super::IntX86::Avx => drive!(d128, "avx", int128, false, 4),
++            super::IntX86::Ssse3 => drive!(dssse3, "ssse3", int128, false, 4),
+         }
+     }
+ 
+@@ -5534,7 +5584,7 @@
+         if x86() < X86::Avx {
+             return;
+         }
+-        let mut kerns = vec![IntX86::Avx];
++        let mut kerns = vec![IntX86::Avx, IntX86::Ssse3];
+         if x86() >= X86::Avx2 {
+             kerns.push(IntX86::Avx2);
+             if std::arch::is_x86_feature_detected!("avxvnni") {
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -2144,6 +2144,7 @@
+         hyps: &mut Vec<Hyp>,
+         frame0: u32,
+         beam: usize,
++        blank: f32,
+         ctx: Option<&crate::context::ContextGraph>,
+     ) {
+         for h in hyps.iter_mut() {
+@@ -2158,8 +2159,13 @@
+             cand.clear();
+             let nh = hyps.len();
+             let hrows = self.joint_rows(&ep, i, &hyps.iter().map(|h| &h.dec).collect::<Vec<_>>());
+-            let lg = out.apply(&hrows, nh);
++            let mut lg = out.apply(&hrows, nh);
+             let vn = lg.len() / nh;
++            if blank > 0.0 {
++                if let Some(z) = ids.iter().position(|&id| id == 0) {
++                    lg.iter_mut().skip(z).step_by(vn).for_each(|v| *v -= blank);
++                }
++            }
+             for (hi, hy) in hyps.iter().enumerate() {
+                 let logit = &lg[hi * vn..(hi + 1) * vn];
+                 let m = logit.iter().cloned().fold(f32::MIN, f32::max);
+@@ -2432,7 +2438,7 @@
+                     return self.beam_tdt(dur, enc, te, lang, beam, ctx);
+                 }
+                 let mut hyps = self.start_beam(lang);
+-                self.beam_rnnt(enc, te, lang, &mut hyps, 0, beam, ctx);
++                self.beam_rnnt(enc, te, lang, &mut hyps, 0, beam, 0.0, ctx);
+                 if let Some(cg) = ctx {
+                     for h in &mut hyps {
+                         h.logp += cg.finalize(h.ctx);
+@@ -2446,6 +2452,24 @@
+         if serial_dec { crate::par::serial(search) } else { search() }
+     }
+ 
++    /// `search` for audio the VAD heard speech in: where it writes nothing, it is asked again with the blank less
++    /// likely. A word said alone ("hola", "dale") often scores just under the blank; noise needs twice the last step.
++    pub fn search_spoken(&self, enc: &[f32], te: usize, lang: usize, beam: usize, ctx: Option<&crate::context::ContextGraph>) -> Vec<Token> {
++        let wrote = |tk: &[Token]| tk.iter().any(|k| k.id != crate::text::EOU_TOKEN);
++        let mut tk = self.search(enc, te, lang, beam, false, ctx);
++        if beam > 1 && self.dur.is_none() {
++            for blank in [2.0, 3.0] {
++                if wrote(&tk) {
++                    break;
++                }
++                let mut hyps = self.start_beam(lang);
++                self.beam_rnnt(enc, te, lang, &mut hyps, 0, beam, blank, ctx);
++                tk = Model::best(&hyps);
++            }
++        }
++        tk
++    }
++
+     /// Second pass + P(the speaker has finished) from the end-of-turn head (None if the file has no head): the last
+     /// HEAD_K encoder frames and the decoder output after the last text tokens (<eou>, id 12, skipped).
+     pub fn full_head(&self, audio: &[f32], lang: usize) -> (Vec<Token>, Option<f32>) {

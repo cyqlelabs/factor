@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -289,7 +290,7 @@ func TestFindSpeechPythonRequiresTheEngines(t *testing.T) {
 // resampling wheel that 3.13 needs has to be in it.
 func TestSpeechPackagesPinTheEngines(t *testing.T) {
 	joined := strings.Join(speechPackages(), " ")
-	for _, want := range []string{fasterWhisperSpec, piperSpec, onnxAsrSpec, "audioop-lts", "python_version"} {
+	for _, want := range []string{fasterWhisperSpec, piperSpec, sanottsSpec, onnxAsrSpec, "audioop-lts", "python_version"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("speechPackages() is missing %q: %v", want, speechPackages())
 		}
@@ -852,6 +853,7 @@ sys.modules["speechserver"] = mod
 spec.loader.exec_module(mod)
 exec(os.environ["SNIPPET"])
 `)
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"PYTHONPATH="+stubs, "SCRIPT="+script, "SNIPPET="+snippet,
 		"FACTOR_SPEECH_CONFIG="+string(cfg))
@@ -1037,11 +1039,13 @@ func TestEmbeddedSpeechServerFetchesWeightsFromAFixedCommit(t *testing.T) {
 	out := runSpeechSnippet(t, `
 print(mod.SPEAKER_MODEL_URL)
 print(mod.SENSEVOICE_SOURCE)
+print(mod.TINYASR_SOURCE)
+print(mod.SMALL_VOICE_SOURCE)
 `)
 	atCommit := regexp.MustCompile(`^https://huggingface\.co/[^/]+/[^/]+/resolve/[0-9a-f]{40}/`)
 	lines := strings.Fields(out)
-	if len(lines) != 2 {
-		t.Fatalf("printed %q, want two addresses", out)
+	if len(lines) != 4 {
+		t.Fatalf("printed %q, want four addresses", out)
 	}
 	for _, url := range lines {
 		if !atCommit.MatchString(url) {
@@ -1109,10 +1113,13 @@ print(answer, mod._stt.audio, mod._stt.language)
 // choice somebody made by hand outranks all of it.
 func TestEmbeddedSpeechServerPicksAnEngine(t *testing.T) {
 	const ladder = `
-def pick(ram=16.0, device=("cpu", "int8"), sherpa=True, engine="", whisper="", model=""):
+gpu = ("cuda", "float16")
+def pick(ram=16.0, device=("cpu", "int8"), sherpa=True, tiny=True, flags="avx2 sse4_1", engine="", whisper="", model=""):
     mod.total_ram_gb = lambda: ram
     mod.whisper_device = lambda: device
     mod.has_sherpa = lambda: sherpa
+    mod.has_tinyasr = lambda: tiny
+    mod.cpu_flags = lambda: set(flags.split())
     return " ".join(mod.pick_stt(engine, whisper, model)[:2])
 print(eval(os.environ["PICK"]))
 `
@@ -1122,12 +1129,26 @@ print(eval(os.environ["PICK"]))
 		{"cantonese on a cpu", "yue", `pick()`, senseVoice},
 		{"japanese on a cpu", "ja", `pick()`, senseVoice},
 		{"korean on a small cpu", "ko-KR", `pick(ram=2.5)`, senseVoice},
-		{"korean on a tiny one", "ko", `pick(ram=1.0)`, "whisper tiny"},
-		{"no sherpa-onnx in the virtualenv", "ja", `pick(sherpa=False)`, "whisper base"},
-		{"a gpu keeps whisper", "ja", `pick(device=("cuda", "float16"))`, "whisper large-v3-turbo"},
+		{"korean on a tiny one", "ko", `pick(ram=1.0)`, "tinyasr ko"},
+		{"korean on a tiny one TinyASR has no build for", "ko", `pick(ram=1.0, tiny=False)`, "whisper tiny"},
+		{"no sherpa-onnx in the virtualenv", "ja", `pick(sherpa=False)`, "tinyasr ja"},
+		{"a gpu keeps whisper", "ja", `pick(device=gpu)`, "whisper large-v3-turbo"},
+		{"a gpu, and a language whisper hears badly", "lv", `pick(device=gpu)`, "tinyasr lt-lv"},
+		{"a gpu, and cantonese", "yue", `pick(device=gpu)`, senseVoice},
+		{"a gpu, and no TinyASR", "lv", `pick(device=gpu, tiny=False)`, "whisper large-v3-turbo"},
+		{"a language of parakeet's it hears badly", "el", `pick()`, "tinyasr el"},
+		{"the same without TinyASR", "el", `pick(tiny=False)`, parakeet},
+		{"spanish on a small cpu", "es", `pick(ram=2.5)`, "tinyasr en-es-it-pt"},
+		{"spanish on an old cpu", "es-AR", `pick(flags="sse4a ssse3")`, "tinyasr en-es-it-pt"},
+		{"chinese on an old cpu", "zh", `pick(flags="sse4a ssse3")`, "tinyasr zh"},
+		{"an engine named by hand on an old cpu", "es", `pick(flags="ssse3", engine="parakeet")`, parakeet},
+		{"tinyasr by hand, over another engine's model", "en",
+			`pick(engine="tinyasr", model="nemo-parakeet-tdt-0.6b-v3")`, "tinyasr en-es-it-pt"},
+		{"no word on the cpu", "es", `pick(flags="")`, parakeet},
 		{"spanish is parakeet's", "es-AR", `pick()`, parakeet},
 		{"english is parakeet's", "en", `pick()`, parakeet},
-		{"nobody else's language", "th", `pick()`, "whisper base"},
+		{"nobody else's language", "th", `pick()`, "tinyasr th-lo"},
+		{"nobody's at all", "cy", `pick()`, "whisper base"},
 		{"a whisper size named by hand", "ja", `pick(whisper="small")`, "whisper small"},
 		{"whisper named by hand", "zh", `pick(engine="whisper")`, "whisper base"},
 		{"sensevoice by hand, over another engine's model", "ja",
@@ -1304,5 +1325,273 @@ func TestInstallSpeechAddsSherpaForSenseVoice(t *testing.T) {
 		if got := slices.Contains(installed, sherpaOnnxSpec); got != c.want {
 			t.Errorf("%s, local transcription %v: sherpa-onnx installed = %v, want %v", c.language, c.needSTT, got, c.want)
 		}
+	}
+}
+
+// Everything TinyASR runs on is fetched once: the library as it is, the weights
+// for the language and the speech detector out of their gzip.
+func TestEmbeddedSpeechServerLoadsTinyASR(t *testing.T) {
+	out := runSpeechSnippetWith(t, map[string]any{"stt_engine": "tinyasr", "language": "es-AR"}, `
+import types
+loaded, fetched = [], []
+class TinyASR:
+    def __init__(self, *args):
+        loaded.append(args)
+sys.modules["tinyasr"] = types.SimpleNamespace(TinyASR=TinyASR)
+mod.has_tinyasr = lambda: True
+def fetch(url, target, digest, what=""):
+    fetched.append((url.rsplit("/", 1)[1], target.name, len(digest)))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"x")
+mod.fetch_pinned = mod.fetch_gzipped = fetch
+mod.load_stt(), mod.load_stt()
+library, weights, vad, language, threads = loaded[1]
+print(fetched, os.path.basename(library), os.path.basename(weights), os.path.basename(vad), language, threads > 0, mod.stt_name())
+`)
+	want := "[('libtinyasr-linux-x86_64.so', 'libtinyasr-linux-x86_64.so', 64), " +
+		"('silero_vad.onnx.gz', 'silero_vad.onnx', 64), ('en-es-it-pt.tzf.gz', 'en-es-it-pt.tzf', 64)] " +
+		"libtinyasr-linux-x86_64.so en-es-it-pt.tzf silero_vad.onnx es True tinyasr-en-es-it-pt"
+	if got := lastLine(out); got != want {
+		t.Errorf("load_stt:\n got %s\nwant %s", got, want)
+	}
+}
+
+func lastLine(out string) string {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	return lines[len(lines)-1]
+}
+
+func TestEmbeddedSpeechServerUnpacksWhatIsPublishedGzipped(t *testing.T) {
+	out := runSpeechSnippet(t, `
+import gzip, hashlib
+source = mod.DATA_DIR / "source.gz"
+source.parent.mkdir(parents=True)
+source.write_bytes(gzip.compress(b"weights"))
+target = mod.DATA_DIR / "tinyasr" / "es.tzf"
+mod.fetch_gzipped(source.as_uri(), target, hashlib.sha256(source.read_bytes()).hexdigest())
+print(target.read_bytes(), [p.name for p in target.parent.iterdir()])
+`)
+	if got := lastLine(out); got != "b'weights' ['es.tzf']" {
+		t.Errorf("fetch_gzipped = %q, want the weights unpacked and nothing beside them", got)
+	}
+}
+
+// The transcript is the library's words, put together the way it says they
+// join, and every recording is given back to it, the ones that fail too.
+func TestTinyASRReadsARecording(t *testing.T) {
+	out := runSpeechSnippet(t, `
+import ctypes, json, types
+import tinyasr
+class Call:
+    def __init__(self, do):
+        self.do = do
+    def __call__(self, *args):
+        return self.do(*args)
+freed, heard = [], []
+pieces = [json.dumps([{"text": "¿Qué"}, {"text": "hora"}]).encode(), json.dumps([{"text": "es?"}, {"text": "!", "join": True}]).encode()]
+class Library:
+    def __init__(self, path):
+        self.tinyasr_load_file = Call(lambda weights, vad, why, size: 0 if b"broken" in weights else 7)
+        self.tinyasr_free = Call(lambda model: None)
+        self.tinyasr_set_threads = Call(lambda model, n: None)
+        self.tinyasr_file_new = Call(lambda model, language, beam, why, size: 8 if language == b"es" else 0)
+        self.tinyasr_file_push = Call(lambda f, samples, n: heard.append(n))
+        self.tinyasr_file_finish = Call(lambda f: None)
+        self.tinyasr_file_next = Call(lambda f: pieces.pop(0) if pieces else None)
+        self.tinyasr_file_free = Call(freed.append)
+ctypes.CDLL = Library
+class Samples(list):
+    ctypes = types.SimpleNamespace(data_as=lambda kind: None)
+said = tinyasr.TinyASR("lib", "es.tzf", "vad", "es", 2).read(Samples(range(16000)))
+refused = 0
+for weights, language in (("broken", "es"), ("es.tzf", "xx")):
+    try:
+        tinyasr.TinyASR("lib", weights, "vad", language, 2).read(Samples())
+    except RuntimeError:
+        refused += 1
+print(ascii(said), heard, freed, refused)
+`)
+	if got := lastLine(out); got != `'\xbfQu\xe9 hora es?!' [16000] [8] 2` {
+		t.Errorf("read = %s", got)
+	}
+}
+
+// Like SenseVoice it keeps no score, and a made-up one would be acted on.
+func TestEmbeddedSpeechServerTranscribesWithTinyASR(t *testing.T) {
+	out := runSpeechSnippetWith(t, map[string]any{"stt_engine": "tinyasr", "language": "es", "need_stt": true}, `
+import io, types
+mod.wav_to_float32 = lambda raw: ["samples of", raw]
+mod.wav_duration = lambda raw: 3.0
+mod._stt = types.SimpleNamespace(read=lambda waveform: "hola" if waveform == ["samples of", b"wav"] else "?")
+def ask(fmt):
+    return mod.transcriptions(file=types.SimpleNamespace(file=io.BytesIO(b"wav")), language="", response_format=fmt, authorization=None)
+segment = ask("verbose_json")["segments"][0]
+print(ask("json"), "avg_logprob" in segment, mod.models()["data"])
+`)
+	want := `{'text': 'hola'} False [{'id': 'tinyasr-en-es-it-pt', 'object': 'model', 'owned_by': 'tinyasr'}]`
+	if got := lastLine(out); got != want {
+		t.Errorf("transcriptions:\n got %s\nwant %s", got, want)
+	}
+}
+
+// Whisper's runtime dies of an illegal instruction on a processor without
+// SSE4.1, which would be a server that restarts forever.
+func TestEmbeddedSpeechServerRefusesWhisperOnAProcessorItCrashesOn(t *testing.T) {
+	out := runSpeechSnippetWith(t, map[string]any{"language": "cy", "stt_engine": "whisper"}, `
+mod.cpu_flags = lambda: {"ssse3"}
+mod.CFG.update(need_stt=True)
+for start in (mod.load_stt, mod.prepare):
+    try:
+        start()
+    except SystemExit:
+        print("refused")
+`)
+	if strings.Count(out, "refused") != 2 || strings.Count(out, "too old to run Whisper") != 2 {
+		t.Errorf("Whisper on an old processor = %q, want it refused by name", out)
+	}
+}
+
+// A processor too old for Piper's voices gets a small one where the language
+// has it, and Piper's smallest where it does not.
+func TestEmbeddedSpeechServerPicksAVoiceAnOldProcessorKeepsUpWith(t *testing.T) {
+	const pick = `
+import types
+fetched = []
+def fetch(url, target, *rest):
+    fetched.append("/".join(url.split("/")[-2:]))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"x")
+mod.fetch = fetch
+mod.fetch_small_voice = lambda voice: fetched.append(voice)
+def voice(name, quality):
+    return {"key": name, "quality": quality, "language": {"code": "ca_ES", "family": "ca"}}
+mod.fetch_catalogue = lambda: {v["key"]: v for v in (voice("ca_ES-upc_ona-medium", "medium"), voice("ca_ES-upc_ona-x_low", "x_low"))}
+def download(name, target):
+    fetched.append(name)
+sys.modules["piper.download_voices"] = types.SimpleNamespace(download_voice=download)
+mod.has_sanotts = lambda: True
+mod.cpu_flags = lambda: set(os.environ["FLAGS"].split())
+mod.CFG.update(need_tts=True)
+mod.prepare()
+print(fetched[-1])
+`
+	for _, c := range []struct{ name, language, flags, want string }{
+		{"one with a small voice", "es-AR", "ssse3", "es-davefx-nano"},
+		{"one without", "ca", "ssse3", "ca_ES-upc_ona-x_low"},
+		{"a processor that keeps up", "ca", "avx2 sse4_1", "ca_ES-upc_ona-medium"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("FLAGS", c.flags)
+			out := runSpeechSnippetWith(t, map[string]any{"language": c.language, "need_stt": false}, pick)
+			if got := lastLine(out); got != c.want {
+				t.Errorf("voice for %s = %q, want %q", c.language, got, c.want)
+			}
+		})
+	}
+}
+
+func TestEmbeddedSpeechServerSpeaksWithASmallVoice(t *testing.T) {
+	out := runSpeechSnippetWith(t, map[string]any{"piper_voice": "es-davefx-nano", "need_tts": true, "speech_speed": 0.8}, `
+import types
+paces = []
+class Audio(list):
+    def __mul__(self, by):
+        return Audio(int(x * by) for x in self)
+    def astype(self, kind):
+        return types.SimpleNamespace(tobytes=lambda: (kind + str(list(self))).encode())
+class Synthesizer:
+    def __init__(self, voice, voice_dir):
+        self.where = (voice, voice_dir.parent.name, voice_dir.name)
+    def synthesize(self, text, duration_length_scale):
+        paces.append(duration_length_scale)
+        return types.SimpleNamespace(audio=Audio([0.5, -1.0]), sample_rate=24000)
+sys.modules["sanotts"] = types.SimpleNamespace(Synthesizer=Synthesizer)
+mod.load_models()
+print(mod._tts.where, mod.synthesize("hola", 0.8), paces, mod.models()["data"][0]["owned_by"])
+`)
+	want := "('es-davefx-nano', 'small', 'es-davefx-nano') (b'<i2[16383, -32767]', 24000, 2, 1) [1.0, 1.25] sanotts"
+	if got := lastLine(out); got != want {
+		t.Errorf("a small voice:\n got %s\nwant %s", got, want)
+	}
+}
+
+// Telling voices apart takes an old processor as long as the sentence, so it
+// has to stay out of the way of hearing the next one.
+func TestEmbeddedSpeechServerTellsVoicesApartBehindEverythingElse(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux gives a thread a priority of its own")
+	}
+	for flags, want := range map[string]string{"ssse3": "19", "avx2": "0"} {
+		t.Setenv("FLAGS", flags)
+		out := runSpeechSnippet(t, `
+import threading
+mod.cpu_flags = lambda: set(os.environ["FLAGS"].split())
+mine = os.getpriority(os.PRIO_PROCESS, threading.get_native_id())
+theirs = mod._telling_apart.submit(lambda: os.getpriority(os.PRIO_PROCESS, threading.get_native_id())).result()
+print(theirs - mine if theirs != 19 else 19, os.getpriority(os.PRIO_PROCESS, threading.get_native_id()) == mine)
+`)
+		if got := lastLine(out); got != want+" True" {
+			t.Errorf("with %s: %q, want the voices at %s and everything else where it was", flags, got, want)
+		}
+	}
+}
+
+// Both halves know a small voice from Piper's by its name, and where each
+// keeps its files.
+func TestASmallVoiceIsLookedForWhereTheScriptPutsIt(t *testing.T) {
+	home := t.TempDir()
+	s := &speechSupervisor{home: home, needTTS: true, cfg: SpeechConfig{PiperVoice: "es-davefx-nano"}}
+	if !s.needsPrepare() {
+		t.Error("a small voice that is not on disk was taken as ready")
+	}
+	path := filepath.Join(speechDataDir(s.cfg, home), "small", "es-davefx-nano", "meta.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s.needsPrepare() {
+		t.Error("a small voice on disk was going to be fetched again")
+	}
+	out := runSpeechSnippet(t, `print(all(v.endswith("-nano") for v in mod.SMALL_VOICES))`)
+	if !strings.HasPrefix(out, "True") {
+		t.Errorf("speechserver.py names a small voice Go would look for among Piper's: %s", out)
+	}
+}
+
+// The voice's own list says what its weights must be, and that list goes into
+// its place only once everything it lists is there.
+func TestEmbeddedSpeechServerFetchesASmallVoiceWhole(t *testing.T) {
+	out := runSpeechSnippet(t, `
+import hashlib, json
+sha = lambda b: hashlib.sha256(b).hexdigest()
+published = mod.DATA_DIR / "published" / "es-davefx-nano"
+published.mkdir(parents=True)
+digests = {}
+for name, digest in mod.SMALL_VOICE_WEIGHTS.items():
+    (published / name).write_bytes(name.encode())
+    digests[digest] = sha(name.encode())
+(published / "piper-phoneme-config.json").write_text("{}")
+(published / "meta.json").write_text(json.dumps(digests))
+mod.SMALL_VOICE_SOURCE = published.parent.as_uri() + "/"
+mod.SMALL_VOICES["es-davefx-nano"] = sha((published / "meta.json").read_bytes())
+
+target = mod.DATA_DIR / "small" / "es-davefx-nano"
+(published / "nano_q8_meta.h").write_bytes(b"not what the list says")
+try:
+    mod.fetch_small_voice("es-davefx-nano")
+except SystemExit:
+    print("refused", (target / "meta.json").exists())
+(published / "nano_q8_meta.h").write_bytes(b"nano_q8_meta.h")
+mod.fetch_small_voice("es-davefx-nano")
+print(sorted(p.name for p in target.iterdir()))
+`)
+	if !strings.Contains(out, "refused False") {
+		t.Errorf("a file that is not what the voice lists was taken: %s", out)
+	}
+	want := "['dsp_decoder.npz', 'front_q8.bin', 'meta.json', 'nano_q8_meta.h', 'piper-phoneme-config.json']"
+	if got := lastLine(out); got != want {
+		t.Errorf("a small voice on disk = %s, want %s", got, want)
 	}
 }

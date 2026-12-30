@@ -207,17 +207,43 @@ func TestAVoiceThatIsNotReadInTime(t *testing.T) {
 	}
 }
 
+// A machine that takes longer over a voice than a question can wait does so
+// every time, so the wait buys nothing there but silence.
+func TestASlowMachineDoesNotKeepTheCallerWaitingForAName(t *testing.T) {
+	c, say, late := newCallVoices(t)
+	say(scripted{Late: true})
+	close(late)
+	for deadline := time.Now().Add(10 * voiceWait); !c.slow.Load(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a reading that outlasted the wait did not count as slow")
+		}
+	}
+
+	c, say, late = newCallVoices(t)
+	defer close(late)
+	c.slow.Store(true)
+	started := time.Now()
+	say(scripted{Late: true})
+	if waited := time.Since(started); waited > voiceWait/2 {
+		t.Errorf("the question waited %v", waited)
+	}
+}
+
 // The whole way: the shell hands over a sentence, gets its transcript and the
 // number of its voice, and puts the question with it.
 func TestBridgeTellsTheAgentWhoIsCalling(t *testing.T) {
+	const spoken = `{"text":"hola"}`
+	transcript := make(chan string, 1)
+	voicesRead := make(chan struct{}, 8)
 	speech := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer speech-secret" {
 			t.Errorf("%s was asked with %q", r.URL.Path, r.Header.Get("Authorization"))
 		}
 		if r.URL.Path == "/audio/transcriptions" {
-			_, _ = io.WriteString(w, `{"text":"hola"}`)
+			_, _ = io.WriteString(w, <-transcript)
 			return
 		}
+		defer func() { voicesRead <- struct{}{} }()
 		if r.URL.Path != "/audio/voices" || r.FormValue("line") != LinePhone {
 			t.Errorf("asked %s for a %q", r.URL.Path, r.FormValue("line"))
 		}
@@ -266,6 +292,7 @@ func TestBridgeTellsTheAgentWhoIsCalling(t *testing.T) {
 		return resp
 	}
 	var heard struct{ Text, Voice string }
+	transcript <- spoken
 	if err := json.NewDecoder(post("/v1/audio/transcriptions", "s1", "", "pcm!").Body).Decode(&heard); err != nil {
 		t.Fatal(err)
 	}
@@ -277,8 +304,37 @@ func TestBridgeTellsTheAgentWhoIsCalling(t *testing.T) {
 		t.Errorf("the turn was told %+v", got)
 	}
 
+	// Where voices take long, the transcription has the machine to itself, and
+	// a sentence with no words in it is nobody's.
+	<-voicesRead
+	for text, want := range map[string]bool{spoken: true, `{"text":""}`: false} {
+		tb.voices.slow.Store(true)
+		reply := make(chan *http.Response, 1)
+		go func() { reply <- post("/v1/audio/transcriptions", "s1", "", "pcm!") }()
+		select {
+		case <-voicesRead:
+			t.Error("a voice was read beside the transcription")
+		case <-time.After(50 * time.Millisecond):
+		}
+		transcript <- text
+		heard.Voice = ""
+		if err := json.NewDecoder((<-reply).Body).Decode(&heard); err != nil {
+			t.Fatal(err)
+		}
+		if got := heard.Voice != ""; got != want {
+			t.Errorf("after %s a voice was read: %v", text, got)
+		}
+		for want && tb.voices.slow.Load() { // until the reading has timed itself
+			time.Sleep(time.Millisecond)
+		}
+		if want {
+			<-voicesRead
+		}
+	}
+
 	// A call nobody announced has its words read and its voice left alone.
 	heard.Voice = ""
+	transcript <- spoken
 	if err := json.NewDecoder(post("/v1/audio/transcriptions", "stranger", "", "pcm!").Body).Decode(&heard); err != nil {
 		t.Fatal(err)
 	}

@@ -180,7 +180,8 @@ reports back to. A save that doesn't parse is warned about and retried, never ap
       "tts": { "provider": "elevenlabs" },     // elevenlabs | local-openai
       "speaker_id": null,                      // recognize callers by voice; null = on with a local speech tier
       "proactive": "sms",                      // sms | call | off
-      "max_call_minutes": 15
+      "max_call_minutes": 15,
+      "answer_calls": null                     // false on a second machine with the same number: it only places calls
     },
     "voice": {                                 // PC voice: this machine's mic and speakers
       "activation": "wake-word",               // always | wake-word | push-to-talk
@@ -382,16 +383,16 @@ never leaves `127.0.0.1`.
 | Tier | Speech-to-text | Text-to-speech | Extra RAM | When |
 |---|---|---|---|---|
 | **1 · cloud** (default) | Deepgram nova-3 | ElevenLabs flash v2.5 (µ-law 8 kHz, no transcode) | ~150–300 MB | any machine; lowest latency, least to go wrong |
-| **2 · local STT** | Parakeet / SenseVoice / Whisper | ElevenLabs | +0.5–2 GB | transcription stays home |
+| **2 · local STT** | Whisper / Parakeet / SenseVoice / TinyASR | ElevenLabs | +0.1–2 GB | transcription stays home |
 | **3 · local TTS** | Deepgram | Piper | +0.3 GB | Piper's ~100 ms render beats the cloud, on any CPU |
-| **4 · fully local** | Parakeet / SenseVoice / Whisper | Piper | +1–2 GB | no audio leaves the machine, no per-minute audio cost |
+| **4 · fully local** | Whisper / Parakeet / SenseVoice / TinyASR | Piper | +0.3–2 GB | no audio leaves the machine, no per-minute audio cost |
 
 <!-- A PNG, not a mermaid fence: the GitHub mobile app shows mermaid as raw code.
      Source: docs/assets/speech-tiers.mmd — rebuild with: make diagrams -->
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/cyqlelabs/factor/main/docs/assets/speech-tiers.png" width="596"
-       alt="The voice shell hears with a speech-to-text engine and speaks with a text-to-speech one. Tiers 2 and 4 hear with Parakeet, SenseVoice or Whisper and tiers 3 and 4 speak with Piper, both on Factor's own speech server; tiers 1 and 3 hear with Deepgram and tiers 1 and 2 speak with ElevenLabs, off the machine.">
+       alt="The voice shell hears with a speech-to-text engine and speaks with a text-to-speech one. Tiers 2 and 4 hear with Whisper, Parakeet, SenseVoice or TinyASR and tiers 3 and 4 speak with Piper, both on Factor's own speech server; tiers 1 and 3 hear with Deepgram and tiers 1 and 2 speak with ElevenLabs, off the machine.">
 </p>
 
 Pick a local tier and Factor installs it, models included. To use your own server
@@ -418,29 +419,31 @@ quick tunnel, and what to check when the line doesn't come up.
 <details>
 <summary><b>Languages, voices and transcribers</b></summary>
 
-Transcription covers Whisper's ~99 languages, with
-[Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) serving its 25 more
-accurately where the machine allows, and
-[SenseVoice](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) doing the same for
-Chinese, Cantonese, Japanese and Korean. Voices come from Piper's 49, matched to your
-`language` setting with the exact locale winning (`es-MX` gets a Mexican voice, not a
-Castilian one), or picked by name in the wizard. `speech_server.speech_speed` paces
-the voice — 0.9 a tenth slower, 1.1 a tenth faster — without changing its pitch.
+Setup picks the transcriber that hears your language best on your machine:
 
-The installer picks the transcriber:
+| Machine | Language | Transcriber |
+|---|---|---|
+| GPU | the 20 [Whisper](https://github.com/SYSTRAN/faster-whisper) hears best, English and Spanish among them | Whisper `large-v3-turbo` |
+| CPU, ≥4 GB RAM | English, Spanish, French, German, Italian, Portuguese, Russian and 5 more | [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (~1 GB of memory) |
+| CPU, ≥2 GB RAM | Chinese, Cantonese, Japanese, Korean | [SenseVoice](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) (~0.5 GB) |
+| Linux on a processor without AVX2 (most from before 2013), or short of memory | any of TinyASR's 73 | [TinyASR](https://github.com/dkaraush/tinyasr) (~0.1 GB) |
+| any Linux PC | the rest of TinyASR's 73, such as Hindi, Persian, Greek and Latvian | TinyASR |
+| anything else | Whisper's ~99 | Whisper `large-v3-turbo`, `base` or `tiny` |
 
-| Machine | Transcriber |
-|---|---|
-| GPU | Whisper `large-v3-turbo` — every language, large-class accuracy |
-| CPU, ≥4 GB RAM, one of Parakeet's 25 languages | Parakeet TDT int8 (~1 GB resident) |
-| CPU, ≥2 GB RAM, Chinese, Cantonese, Japanese or Korean | SenseVoice int8 (~0.5 GB resident) |
-| CPU otherwise | Whisper `base` or `tiny` |
+TinyASR needs Linux on x86-64; elsewhere its languages go to the next engine that has
+them. Whisper `base` mishears more, so where a CPU is left with it, tier 3 — local
+Piper, cloud transcription — is the better trade, and the wizard says so.
 
-`speech_server.stt_engine` (`parakeet` / `sensevoice` / `whisper`) or
-`speech_server.whisper_model` override the choice, and setup writes down the one it
-made: an install already on Whisper `base` moves to SenseVoice by setting `stt_engine`
-to `sensevoice`. Whisper `base` mishears more, so on those machines tier 3 —
-local Piper, cloud transcription — is the better trade, and the wizard says so.
+Setup writes its choice down, so an older install keeps the engine it has. To change
+it, set `speech_server.stt_engine` to `parakeet`, `sensevoice`, `tinyasr` or `whisper`,
+or name a Whisper size in `speech_server.whisper_model`.
+
+Voices come from Piper's 49 languages, matched to your `language` setting with the
+exact locale winning (`es-MX` gets a Mexican voice, not a Castilian one), or picked by
+name in the wizard. A processor without AVX2 is too slow for them, so 25 languages get
+a [small voice](https://huggingface.co/ampixa/sanoTTS) there that starts speaking in
+about 0.3 s. `speech_server.speech_speed` paces the voice — 0.9 a tenth slower, 1.1 a
+tenth faster — without changing its pitch.
 
 </details>
 
