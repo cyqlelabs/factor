@@ -292,7 +292,10 @@ func (s *Session) otherTabs(ctx context.Context) []string {
 	return out
 }
 
-type tabsTool struct{ s *Session }
+type tabsTool struct {
+	tools.Outside
+	s *Session
+}
 
 func (t *tabsTool) Name() string { return "browser_tabs" }
 func (t *tabsTool) Description() string {
@@ -378,7 +381,7 @@ func (t *tabsTool) open(ctx context.Context, url string) *tools.Result {
 	if strings.TrimSpace(url) == "" {
 		return tools.Text("Opened a new tab.")
 	}
-	return (&navigateTool{t.s}).Execute(ctx, map[string]any{"url": url})
+	return (&navigateTool{s: t.s}).Execute(ctx, map[string]any{"url": url})
 }
 
 func (t *tabsTool) close(ctx context.Context, query string) *tools.Result {

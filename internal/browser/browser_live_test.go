@@ -349,7 +349,7 @@ func TestSessionLaunchesAManagedBrowserWhenNoDevToolsPortIsOpen(t *testing.T) {
 	s := NewSession(cfg, t.TempDir(), nil)
 	defer s.Close()
 
-	res := (&navigateTool{s}).Execute(context.Background(), map[string]any{"url": srv.URL})
+	res := (&navigateTool{s: s}).Execute(context.Background(), map[string]any{"url": srv.URL})
 	if res.IsError {
 		t.Fatalf("navigate in a launched browser: %s", res.ForLLM)
 	}
@@ -475,7 +475,7 @@ func TestSessionStartsAFreshBrowserAfterClose(t *testing.T) {
 	s := NewSession(liveConfig(), ws, nil)
 	defer s.Close()
 
-	nav := &navigateTool{s}
+	nav := &navigateTool{s: s}
 	ctx := context.Background()
 	if res := nav.Execute(ctx, map[string]any{"url": srv.URL}); res.IsError {
 		t.Fatalf("first navigate: %s", res.ForLLM)

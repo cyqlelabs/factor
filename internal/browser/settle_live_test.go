@@ -38,7 +38,7 @@ func settleSuite(t *testing.T) (*Session, string) {
 	srv := serveHTML(t, settlePage)
 	s := NewSession(liveConfig(), t.TempDir(), nil)
 	t.Cleanup(s.Close)
-	res := (&navigateTool{s}).Execute(context.Background(), map[string]any{"url": srv.URL})
+	res := (&navigateTool{s: s}).Execute(context.Background(), map[string]any{"url": srv.URL})
 	if res.IsError {
 		if strings.Contains(res.ForLLM, "browser start") {
 			t.Skipf("chrome cannot start here: %s", res.ForLLM)
@@ -64,14 +64,14 @@ func TestClickWaitsForTheChangeAndReportsNone(t *testing.T) {
 	if took := time.Since(started); took > settleAfterClick {
 		t.Errorf("a same-document change was waited out to the bound: %v", took)
 	}
-	res := (&clickTool{s}).Execute(ctx, map[string]any{"target": "#noop"})
+	res := (&clickTool{s: s}).Execute(ctx, map[string]any{"target": "#noop"})
 	if res.IsError || !strings.Contains(res.ForLLM, "changed nothing visible") {
 		t.Errorf("noop click: %+v", res)
 	}
 	// The same toggle again leaves the page as it is, and is reported so:
 	// what the note tracks is whether the page moved, not whether the
 	// control is one that ever did.
-	res = (&clickTool{s}).Execute(ctx, map[string]any{"target": "#toggle"})
+	res = (&clickTool{s: s}).Execute(ctx, map[string]any{"target": "#toggle"})
 	if res.IsError || !strings.Contains(res.ForLLM, "changed nothing visible") {
 		t.Errorf("a repeated toggle that moved nothing was not reported: %+v", res)
 	}

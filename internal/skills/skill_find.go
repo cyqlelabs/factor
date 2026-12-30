@@ -19,6 +19,7 @@ const (
 // agent rebuilds from scratch what thousands of repositories already carry.
 type FindTool struct {
 	tools.ReadOnly
+	tools.Outside
 	Registry  *Registry
 	Installed *Loader // optional: marks hits that are already on disk
 }

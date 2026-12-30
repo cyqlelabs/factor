@@ -206,7 +206,7 @@ func TestBrowserToolsExplainWhenNoBrowserCanStart(t *testing.T) {
 	s := NewSession(config.BrowserConfig{Command: "factor-nonexistent-browser"}, t.TempDir(), nil)
 	defer s.Close() // safe here: nothing was allocated before the failure
 
-	res := (&readTool{s}).Execute(context.Background(), nil)
+	res := (&readTool{s: s}).Execute(context.Background(), nil)
 	if !res.IsError {
 		t.Fatalf("read succeeded without a browser: %q", res.ForLLM)
 	}

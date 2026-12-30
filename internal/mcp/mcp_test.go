@@ -153,7 +153,7 @@ func TestManagerMountsAndUnmountsTools(t *testing.T) {
 		t.Fatalf("tool not mounted; registry has %v", registry.Names())
 	}
 	res := registry.Execute(context.Background(), "fake__echo", map[string]any{"text": "mounted"})
-	if res.IsError || res.ForLLM != "echo: mounted" {
+	if res.IsError || res.ForLLM != label+"echo: mounted" {
 		t.Fatalf("execute = %+v", res)
 	}
 

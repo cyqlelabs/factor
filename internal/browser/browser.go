@@ -1165,14 +1165,17 @@ func NewTools(cfg config.BrowserConfig, workspace string, guard *tools.PathGuard
 func NewSuite(cfg config.BrowserConfig, workspace string, guard *tools.PathGuard) (*Session, []tools.Tool, func()) {
 	s := NewSession(cfg, workspace, guard)
 	suite := []tools.Tool{
-		&navigateTool{s}, &readTool{s}, &scrollTool{s}, &clickTool{s}, &fillTool{s},
-		&screenshotTool{s}, &evalTool{s}, &backTool{s},
-		&tabsTool{s}, &uploadTool{s}, &keysTool{s},
+		&navigateTool{s: s}, &readTool{s: s}, &scrollTool{s: s}, &clickTool{s: s}, &fillTool{s: s},
+		&screenshotTool{s}, &evalTool{s: s}, &backTool{s: s},
+		&tabsTool{s: s}, &uploadTool{s}, &keysTool{s: s},
 	}
 	return s, suite, s.Close
 }
 
-type navigateTool struct{ s *Session }
+type navigateTool struct {
+	tools.Outside
+	s *Session
+}
 
 func (t *navigateTool) Name() string { return "browser_navigate" }
 func (t *navigateTool) Description() string {
@@ -1279,7 +1282,10 @@ func (t *navigateTool) Execute(ctx context.Context, args map[string]any) *tools.
 	return tools.Text(out)
 }
 
-type readTool struct{ s *Session }
+type readTool struct {
+	tools.Outside
+	s *Session
+}
 
 func (t *readTool) Name() string { return "browser_read" }
 func (t *readTool) Description() string {
@@ -1306,7 +1312,10 @@ func (t *readTool) Execute(ctx context.Context, args map[string]any) *tools.Resu
 	return tools.Text(formatRead(r))
 }
 
-type clickTool struct{ s *Session }
+type clickTool struct {
+	tools.Outside
+	s *Session
+}
 
 func (t *clickTool) Name() string { return "browser_click" }
 func (t *clickTool) Description() string {
@@ -1436,7 +1445,10 @@ func (s *Session) click(ctx context.Context, target string) (*pageRead, bool, er
 	return r, changed, nil
 }
 
-type fillTool struct{ s *Session }
+type fillTool struct {
+	tools.Outside
+	s *Session
+}
 
 func (t *fillTool) Name() string { return "browser_fill" }
 func (t *fillTool) Description() string {
@@ -1625,7 +1637,10 @@ func (t *screenshotTool) Execute(ctx context.Context, _ map[string]any) *tools.R
 	return &tools.Result{ForLLM: "Saved screenshot to " + path, ForUser: path}
 }
 
-type evalTool struct{ s *Session }
+type evalTool struct {
+	tools.Outside
+	s *Session
+}
 
 func (t *evalTool) Name() string { return "browser_eval" }
 func (t *evalTool) Description() string {
@@ -1652,7 +1667,10 @@ func (t *evalTool) Execute(ctx context.Context, args map[string]any) *tools.Resu
 // scrollTool exists because a listing page loads as you travel down it: the
 // results past the first screen are not in the DOM until something scrolls,
 // so a page read at the top is a page with most of its content missing.
-type scrollTool struct{ s *Session }
+type scrollTool struct {
+	tools.Outside
+	s *Session
+}
 
 func (t *scrollTool) Name() string { return "browser_scroll" }
 func (t *scrollTool) Description() string {
@@ -1711,7 +1729,10 @@ func (s *Session) scroll(ctx context.Context, to, filter string) (string, *pageR
 	return grew, r, nil
 }
 
-type backTool struct{ s *Session }
+type backTool struct {
+	tools.Outside
+	s *Session
+}
 
 func (t *backTool) Name() string        { return "browser_back" }
 func (t *backTool) Description() string { return "Go back one page in browser history." }

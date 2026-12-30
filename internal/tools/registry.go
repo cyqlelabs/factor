@@ -119,6 +119,7 @@ func (r *Registry) ParallelSafe(name string, args map[string]any) bool {
 }
 
 func (r *Registry) Execute(ctx context.Context, name string, args map[string]any) (result *Result) {
+	var tool Tool // set once it has run
 	defer func() {
 		if rec := recover(); rec != nil {
 			slog.Error("tool panicked", "tool", name, "panic", rec)
@@ -126,6 +127,7 @@ func (r *Registry) Execute(ctx context.Context, name string, args map[string]any
 		}
 		if result != nil {
 			result.ForLLM = capResult(name, r.filter(result.ForLLM))
+			result.ForLLM = labelled(tool, result)
 			result.ForUser = r.filter(result.ForUser)
 			result.Reply = r.filter(result.Reply)
 		}
@@ -146,8 +148,9 @@ func (r *Registry) Execute(ctx context.Context, name string, args map[string]any
 	}
 	res := t.Execute(ctx, args)
 	if res == nil {
-		res = Text("(no output)")
+		return Text("(no output)")
 	}
+	tool = t
 	return res
 }
 

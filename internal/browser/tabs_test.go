@@ -168,7 +168,7 @@ func TestUploadRefusesUnusableFiles(t *testing.T) {
 
 func TestTabsToolRejectsUnknownAction(t *testing.T) {
 	s := NewSession(config.BrowserConfig{}, t.TempDir(), nil)
-	r := (&tabsTool{s}).Execute(context.Background(), map[string]any{"action": "teleport"})
+	r := (&tabsTool{s: s}).Execute(context.Background(), map[string]any{"action": "teleport"})
 	if !r.IsError || !strings.Contains(r.ForLLM, "unknown action") {
 		t.Errorf("result = %+v", r)
 	}

@@ -121,6 +121,7 @@ type pageDriver interface {
 
 // runTool is browser_run.
 type runTool struct {
+	tools.Outside
 	s       *Session
 	drive   pageDriver
 	decider *decision.Decider
