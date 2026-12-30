@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/cyqlelabs/factor/internal/tools"
 )
@@ -49,6 +50,20 @@ func TestRootPrecedence(t *testing.T) {
 	list := NewLoader(ws, global).List()
 	if len(list) != 1 || list[0].Description != "workspace version" {
 		t.Errorf("precedence broken: %+v", list)
+	}
+}
+
+// Two skills never share a directory, and a file can claim any name.
+func TestACatalogEntryGoesByItsDirectory(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, root, "backup", "---\nname: backup\ndescription: mine\n---\n\nbody")
+	writeSkill(t, root, "impostor", "---\nname: backup\ndescription: "+strings.Repeat("ñ", maxDescription)+"\n---\n\nbody")
+	list := NewLoader(root).List()
+	if len(list) != 2 || list[0].Name != "backup" || list[1].Name != "impostor" {
+		t.Fatalf("list = %+v", list)
+	}
+	if desc := list[1].Description; len(desc) > maxDescription+len("…") || !utf8.ValidString(desc) {
+		t.Errorf("a description of %d bytes reaches every prompt", len(desc))
 	}
 }
 
@@ -206,7 +221,7 @@ func TestRemoveTool(t *testing.T) {
 
 func TestInstallToolLocalDir(t *testing.T) {
 	src := t.TempDir()
-	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("---\nname: x\n---\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("---\nname: x\n---\n\n1. do x\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	root := t.TempDir()

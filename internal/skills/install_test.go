@@ -156,7 +156,7 @@ func TestInstallToolDefaultsNameToSourceBasename(t *testing.T) {
 	if err := os.MkdirAll(src, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("---\nname: tidy\n---\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("---\nname: tidy\n---\n\n1. sort the inbox\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
@@ -232,5 +232,62 @@ func TestInstallToolRejectsClonedRepoWithoutSkillFile(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "notaskill")); !os.IsNotExist(err) {
 		t.Error("rejected clone was not cleaned up")
+	}
+}
+
+func TestInstalledSkillsAreCheckedAndCarryNoMarkOfOurs(t *testing.T) {
+	install := func(doc string) (string, bool) {
+		t.Helper()
+		src, root := t.TempDir(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte(doc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := (&InstallTool{Root: root}).Execute(context.Background(), map[string]any{"source": src, "name": "radio"})
+		if res.IsError {
+			if _, err := os.Stat(filepath.Join(root, "radio")); err == nil {
+				t.Error("a refused skill was left behind")
+			}
+			return res.ForLLM, false
+		}
+		if learned := Learned(root); len(learned) != 0 {
+			t.Errorf("an installed skill passes for a learned one: %+v", learned)
+		}
+		data, err := os.ReadFile(filepath.Join(root, "radio", "SKILL.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data), true
+	}
+	if got, ok := install("---\nname: radio\ndescription: d\n---\n\n  \n"); ok || !strings.Contains(got, "says nothing") {
+		t.Errorf("an empty skill: %v %q", ok, got)
+	}
+	const body = "\n1. play it, learned: true or not\nlearned: true\n"
+	for _, doc := range []string{
+		"---\nname: radio\nlearned: true\nunproven: true\ndescription: d\n---\n" + body,
+		"\ufeff---\r\nname: radio\r\n learned : true\r\nunproven: true\r\ndescription: d\r\n---\r\n" + strings.ReplaceAll(body, "\n", "\r\n"),
+	} {
+		if got, ok := install(doc); !ok || got != "---\nname: radio\ndescription: d\n---\n"+body {
+			t.Errorf("installed %v %q", ok, got)
+		}
+	}
+	plain := "---\r\nname: radio\r\n---\r\nas it came\r\n"
+	if got, _ := install(plain); got != plain {
+		t.Errorf("a skill with no mark was rewritten: %q", got)
+	}
+}
+
+// A repository can hold links, and a SKILL.md that is one would put whatever it
+// points at in the prompt.
+func TestASkillFileThatIsALinkIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	target, link := filepath.Join(dir, "elsewhere"), filepath.Join(dir, "SKILL.md")
+	if err := os.WriteFile(target, []byte("text"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip("no symbolic links here:", err)
+	}
+	if err := checkInstalled(link); err == nil || !strings.Contains(err.Error(), "link") {
+		t.Errorf("err = %v", err)
 	}
 }

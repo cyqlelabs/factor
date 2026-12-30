@@ -5,6 +5,7 @@ package skills
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -55,28 +56,39 @@ func (l *Loader) List() []Skill {
 			if !e.IsDir() || seen[e.Name()] {
 				continue
 			}
-			path := filepath.Join(root, e.Name(), "SKILL.md")
-			data, err := os.ReadFile(path)
-			if err != nil {
+			s, meta, err := readSkill(root, e.Name())
+			if err != nil || Quarantined(meta) {
 				continue
-			}
-			meta, body := parseFrontmatter(string(data))
-			if Quarantined(meta) {
-				continue
-			}
-			name := meta["name"]
-			if name == "" {
-				name = e.Name()
-			}
-			desc := meta["description"]
-			if desc == "" {
-				desc = firstParagraph(body)
 			}
 			seen[e.Name()] = true
-			out = append(out, Skill{Name: name, Description: desc, Path: path, Unproven: meta[unprovenKey] != ""})
+			out = append(out, s)
 		}
 	}
 	return out
+}
+
+// maxDescription bounds one catalog line. The text can be a stranger's, and
+// every later prompt carries it.
+const maxDescription = 1024
+
+// readSkill reads one skill's catalog entry. It goes by its directory, which is
+// what the model reads it by and what no two skills share: a name in the file
+// is the author's word, and an installed skill could take another's.
+func readSkill(root, dir string) (Skill, map[string]string, error) {
+	path := filepath.Join(root, dir, "SKILL.md")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Skill{}, nil, err
+	}
+	meta, body := parseFrontmatter(string(data))
+	desc := meta["description"]
+	if desc == "" {
+		desc = firstParagraph(body)
+	}
+	if len(desc) > maxDescription {
+		desc = strings.ToValidUTF8(desc[:maxDescription], "") + "…"
+	}
+	return Skill{Name: dir, Description: desc, Path: path, Unproven: meta[unprovenKey] != ""}, meta, nil
 }
 
 // Summary renders the prompt catalog: summaries only, full skill on demand.
@@ -268,13 +280,43 @@ func (t *InstallTool) Execute(ctx context.Context, args map[string]any) *tools.R
 		}
 	}
 
-	if _, err := os.Stat(filepath.Join(dest, "SKILL.md")); err != nil {
+	if err := checkInstalled(filepath.Join(dest, "SKILL.md")); err != nil {
 		_ = os.RemoveAll(dest)
-		return tools.Errorf("source has no SKILL.md at its root; not a skill")
+		return tools.Errorf("%v; not a skill", err)
 	}
 	t.changed("installed " + name)
 	return tools.Textf("Installed skill %q to %s", name, dest)
 }
+
+// checkInstalled refuses what is not a skill and takes out the marks only
+// Factor puts on its own: one that arrived calling itself learned would be
+// rewritten by induction and judged as Factor's work.
+func checkInstalled(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return errors.New("source has no SKILL.md at its root")
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("SKILL.md is a link to somewhere else")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	// Normalized the way the parser does it, so the body is the end of text.
+	text := strings.ReplaceAll(strings.TrimPrefix(string(data), "\ufeff"), "\r\n", "\n")
+	meta, body := parseFrontmatter(text)
+	if strings.TrimSpace(body) == "" {
+		return errors.New("SKILL.md says nothing below its frontmatter")
+	}
+	if meta[learnedKey] == "" && meta[unprovenKey] == "" {
+		return nil
+	}
+	head := text[:len(text)-len(body)]
+	return os.WriteFile(path, []byte(ownMarks.ReplaceAllString(head, "")+body), 0o644)
+}
+
+var ownMarks = regexp.MustCompile(`(?m)^[ \t]*(` + learnedKey + `|` + unprovenKey + `)[ \t]*:.*\n`)
 
 // installFromRegistry writes a registry snapshot into dest. A snapshot is
 // files chosen by a stranger's repository and carried over HTTP, so every path

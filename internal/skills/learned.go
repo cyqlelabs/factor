@@ -124,24 +124,11 @@ func Learned(root string) []Skill {
 		if !e.IsDir() {
 			continue
 		}
-		path := filepath.Join(root, e.Name(), "SKILL.md")
-		data, err := os.ReadFile(path)
-		if err != nil {
+		s, meta, err := readSkill(root, e.Name())
+		if err != nil || meta[learnedKey] != "true" || Quarantined(meta) {
 			continue
 		}
-		meta, body := parseFrontmatter(string(data))
-		if meta[learnedKey] != "true" || Quarantined(meta) {
-			continue
-		}
-		name := meta["name"]
-		if name == "" {
-			name = e.Name()
-		}
-		desc := meta["description"]
-		if desc == "" {
-			desc = firstParagraph(body)
-		}
-		out = append(out, Skill{Name: name, Description: desc, Path: path, Unproven: meta[unprovenKey] != ""})
+		out = append(out, s)
 	}
 	return out
 }
