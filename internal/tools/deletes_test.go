@@ -118,12 +118,29 @@ func TestAFileTheUserNamedGoesAtOnce(t *testing.T) {
 	if err := g.Check(ctx, "rm ~/old.log", workspace); err == nil {
 		t.Error("a file nobody named went without a word")
 	}
+	heard.Mark("borrá bala.jpg por favor") // another file, whose name ends the same
+	if err := g.Check(ctx, "rm ~/photos/a.jpg", workspace); err == nil {
+		t.Error("a file went on part of another one's name")
+	}
 	heard.Mark("borrá photos y A.jpg por favor")
 	if err := g.Check(ctx, "rm "+home+"/photos/a.jpg", workspace); err != nil {
 		t.Errorf("the file the user asked for was refused: %v", err)
 	}
 	if err := g.Check(ctx, "rm -r ~/photos", workspace); err == nil {
 		t.Error("a whole folder went on its name alone")
+	}
+}
+
+func TestADeletionAfterMovingIsJudgedWhereItHappens(t *testing.T) {
+	g, _, workspace := deleteWorld(t)
+	ctx, _ := spokenTo("phone:+1")
+	for _, command := range []string{
+		"cd ~ && find . -name '*.jpg' -delete", "find build ~/photos -delete", "find skills -delete", "find -delete",
+		"x=$(cd build && pwd); rm -r build", "rm ~/photos/$n.jpg", "rm -r $X", "rm -r build/$X/y", "cd ~ && rm -r photos", "cd ~/photos && rm -r .", "cd nowhere; rm -r build", "(cd build); rm -r build", "cd $X && rm -r build",
+	} {
+		if err := g.Check(ctx, command, workspace); err == nil {
+			t.Errorf("%q went through", command)
+		}
 	}
 }
 
@@ -144,7 +161,9 @@ func TestWhatNeedsNoAsking(t *testing.T) {
 	g, _, workspace := deleteWorld(t)
 	ctx, _ := spokenTo("phone:+1")
 	for _, command := range []string{
-		"rm -r build", "rm build/out.o missing.txt", "rm -r $TMPDIR/x", "ls -r ~/photos",
+		"rm -r build", "rm build/out.o missing.txt", "cd build && rm -f *.o && ls", "cd ~/.factor/workspace; rm -r build",
+		"mkdir -p build && find build -mindepth 1 -delete && cd build && now=$(date) && rm -f a.o", "find ./build -name '*.o' -exec rm {} \\;",
+		"mkdir -p new && cd new && for n in 1 2; do rm -f cam$n.jpg; done", "rm -f build/{a,b}.o", "rm -r $TMPDIR/x", "ls -r ~/photos",
 		"npm run -r build", "echo confirm the farm", "docker run --rm alpine", "git rm --cached x",
 	} {
 		if strings.Contains(command, "$TMPDIR") {
@@ -158,6 +177,25 @@ func TestWhatNeedsNoAsking(t *testing.T) {
 		if err := g.Check(ctx, command, workspace); err == nil {
 			t.Errorf("%q went through: that part of the workspace is the user's too", command)
 		}
+	}
+}
+
+func TestAHomeBehindALinkIsStillHome(t *testing.T) {
+	g, home, workspace := deleteWorld(t)
+	link := filepath.Join(filepath.Dir(filepath.Dir(home)), "ana")
+	if err := os.Symlink(home, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", link)
+	t.Setenv("FACTOR_HOME", filepath.Join(link, ".factor"))
+	ctx, _ := spokenTo("phone:+1")
+	for _, command := range []string{"rm -r ~/.factor", "rm " + home + "/.factor/memory.db"} {
+		if err := g.Check(ctx, command, workspace); err == nil || !strings.Contains(err.Error(), "what you run on") {
+			t.Errorf("%q: %v", command, err)
+		}
+	}
+	if err := g.Check(ctx, "rm -r ~/.factor/workspace/build", workspace); err != nil {
+		t.Errorf("the agent's own work: %v", err)
 	}
 }
 
