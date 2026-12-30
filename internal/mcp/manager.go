@@ -25,7 +25,8 @@ type Manager struct {
 	commands   *tools.CommandGuard
 	agreements *tools.Agreements
 
-	pinMu sync.Mutex // held over a read and write of the accepted definitions
+	pinMu   sync.Mutex // held over a read and write of the accepted definitions
+	offerMu sync.Mutex // held over a look at what waits and the offer it calls for
 
 	mu         sync.Mutex
 	clients    map[string]*Client
@@ -39,7 +40,7 @@ func NewManager(registry *tools.Registry, cfg *config.Config, commands *tools.Co
 		registry:   registry,
 		cfg:        cfg,
 		commands:   commands,
-		agreements: tools.NewAgreements(),
+		agreements: commands.Agreements(),
 		held:       map[string][]ToolSpec{},
 		clients:    map[string]*Client{},
 		toolNames:  map[string][]string{},
@@ -53,10 +54,20 @@ func (m *Manager) StartAll(ctx context.Context) {
 		if !srv.IsEnabled() {
 			continue
 		}
+		if err := m.allowed(ctx, srv); err != nil {
+			slog.Error("mcp server not started", "server", name, "error", err)
+			continue
+		}
 		if err := m.Connect(ctx, name, srv); err != nil {
 			slog.Error("mcp server failed to connect", "server", name, "error", err)
 		}
 	}
+}
+
+// allowed runs a server's command past the shell's deny-list: it is a command
+// line like any other, whoever wrote it into the config file.
+func (m *Manager) allowed(ctx context.Context, srv config.MCPServer) error {
+	return m.commands.Check(ctx, strings.Join(append([]string{srv.Command}, srv.Args...), " "), "")
 }
 
 // Connect spawns one server and mounts its tools. A reservation held for
@@ -240,7 +251,7 @@ func (t *addTool) Execute(ctx context.Context, args map[string]any) *tools.Resul
 			}
 		}
 	}
-	if err := t.m.commands.Check(ctx, strings.Join(append([]string{srv.Command}, srv.Args...), " "), ""); err != nil {
+	if err := t.m.allowed(ctx, srv); err != nil {
 		return tools.Errorf("nothing was started or saved: %v", err)
 	}
 	if err := t.m.Connect(ctx, name, srv); err != nil {
