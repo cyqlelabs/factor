@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,12 +35,19 @@ const quarantineKey = "quarantined"
 // catalog.
 func Quarantined(meta map[string]string) bool { return meta[quarantineKey] != "" }
 
+// unprovenKey marks a learned version no turn has used well yet. It comes from
+// one trajectory, so the catalog says so until a use has borne it out.
+const unprovenKey = "unproven"
+
+// lastGoodFile keeps, beside SKILL.md, the version an unproven one replaced.
+const lastGoodFile = "SKILL.last-good.md"
+
 // renderSkillDoc is the one place the SKILL.md wire format lives, so the two
 // write paths cannot drift apart.
 func renderSkillDoc(name, description, content string, learned bool) string {
 	marker := ""
 	if learned {
-		marker = learnedKey + ": true\n"
+		marker = learnedKey + ": true\n" + unprovenKey + ": true\n"
 	}
 	return fmt.Sprintf("---\nname: %s\ndescription: %s\n%s---\n\n%s\n", name, description, marker, content)
 }
@@ -49,8 +57,14 @@ func renderSkillDoc(name, description, content string, learned bool) string {
 // replace a skill that exists without the marker: overwriting something a
 // person wrote or installed with a machine distillation is the one mistake
 // an unattended writer must not make. It reports whether the skill existed
-// before the write.
+// before the write. What it writes is unproven, and a version that had proved
+// itself is kept so Revert can bring it back.
 func WriteLearned(root, name, description, content string) (string, bool, error) {
+	return WriteLearnedWith(root, name, description, content, nil)
+}
+
+// WriteLearnedWith is WriteLearned with files to put beside SKILL.md, by name.
+func WriteLearnedWith(root, name, description, content string, files map[string]string) (string, bool, error) {
 	if !validSkillName(name) {
 		return "", false, fmt.Errorf("invalid skill name %q: letters, digits, - and _, starting with a letter or digit", name)
 	}
@@ -70,14 +84,27 @@ func WriteLearned(root, name, description, content string) (string, bool, error)
 	writeMu.Lock()
 	defer writeMu.Unlock()
 	existed := false
+	written := maps.Clone(files)
+	if written == nil {
+		written = map[string]string{}
+	}
 	if data, err := os.ReadFile(path); err == nil {
 		existed = true
-		if meta, _ := parseFrontmatter(string(data)); meta[learnedKey] != "true" {
+		meta, _ := parseFrontmatter(string(data))
+		if meta[learnedKey] != "true" {
 			return "", true, fmt.Errorf("skill %q was written or installed deliberately, not learned; leaving it alone", name)
+		}
+		if meta[unprovenKey] == "" && !Quarantined(meta) {
+			written[lastGoodFile] = string(data)
 		}
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", existed, fmt.Errorf("create skill dir: %w", err)
+	}
+	for file, text := range written {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o644); err != nil {
+			return "", existed, fmt.Errorf("write %s: %w", file, err)
+		}
 	}
 	if err := os.WriteFile(path, []byte(renderSkillDoc(name, description, content, true)), 0o644); err != nil {
 		return "", existed, fmt.Errorf("write SKILL.md: %w", err)
@@ -114,7 +141,7 @@ func Learned(root string) []Skill {
 		if desc == "" {
 			desc = firstParagraph(body)
 		}
-		out = append(out, Skill{Name: name, Description: desc, Path: path})
+		out = append(out, Skill{Name: name, Description: desc, Path: path, Unproven: meta[unprovenKey] != ""})
 	}
 	return out
 }
@@ -162,6 +189,43 @@ var ErrSkillChanged = errors.New("the skill changed since it was judged")
 // punished for its predecessor. A skill without the learned marker is
 // refused: one somebody wrote or installed is theirs to judge.
 func Quarantine(root, dir, hash, reason string) error {
+	return rewriteJudged(root, dir, hash, func(content string, _ map[string]string) (string, error) {
+		reason = strings.Join(strings.Fields(reason), " ")
+		return "---\n" + quarantineKey + ": " + reason + "\n" + strings.TrimPrefix(content, "---\n"), nil
+	})
+}
+
+// Prove records that a use went well, which is what an unproven version waits
+// for.
+func Prove(root, dir, hash string) error {
+	return rewriteJudged(root, dir, hash, func(content string, meta map[string]string) (string, error) {
+		if meta[unprovenKey] == "" {
+			return content, nil
+		}
+		return strings.Replace(content, unprovenKey+": true\n", "", 1), nil
+	})
+}
+
+// ErrNothingToRevertTo is a version with none better behind it.
+var ErrNothingToRevertTo = errors.New("no earlier version proved itself")
+
+// Revert brings back the version an unproven one replaced.
+func Revert(root, dir, hash string) error {
+	return rewriteJudged(root, dir, hash, func(_ string, meta map[string]string) (string, error) {
+		if meta[unprovenKey] == "" {
+			return "", ErrNothingToRevertTo
+		}
+		good, err := os.ReadFile(filepath.Join(root, dir, lastGoodFile))
+		if os.IsNotExist(err) {
+			err = ErrNothingToRevertTo
+		}
+		return string(good), err
+	})
+}
+
+// rewriteJudged replaces a learned skill's file with what change makes of it,
+// if it is still the version hash names.
+func rewriteJudged(root, dir, hash string, change func(content string, meta map[string]string) (string, error)) error {
 	path := filepath.Join(root, dir, "SKILL.md")
 	writeMu.Lock()
 	defer writeMu.Unlock()
@@ -169,14 +233,16 @@ func Quarantine(root, dir, hash, reason string) error {
 	if err != nil {
 		return err
 	}
-	content := string(data)
-	if meta, _ := parseFrontmatter(content); meta[learnedKey] != "true" {
+	meta, _ := parseFrontmatter(string(data))
+	if meta[learnedKey] != "true" {
 		return fmt.Errorf("skill %q was not learned; leaving it alone", dir)
 	}
 	if contentHash(data) != hash {
 		return ErrSkillChanged
 	}
-	reason = strings.Join(strings.Fields(reason), " ")
-	content = "---\n" + quarantineKey + ": " + reason + "\n" + strings.TrimPrefix(content, "---\n")
+	content, err := change(string(data), meta)
+	if err != nil || content == string(data) {
+		return err
+	}
 	return os.WriteFile(path, []byte(content), 0o644)
 }

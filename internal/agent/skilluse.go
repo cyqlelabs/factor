@@ -80,8 +80,10 @@ func (l *Loop) noteSkillReads(tr *trace.Turn, reads map[string]skillRead, calls 
 
 // judgeSkillUses settles what a finished turn says about the learned skills
 // it read. A correction after the read counts against the skill; a turn that
-// ended well clears it; an interrupted, failed or budget-stopped turn says
-// nothing about the recipe and changes nothing. A changed file is a new
+// ended well clears it, and proves a version that was new; an interrupted,
+// failed or budget-stopped turn says nothing about the recipe and changes
+// nothing. A new version corrected in its first use goes back to the one it
+// replaced, since that one had worked. A changed file is a new
 // skill and starts clean.
 func (l *Loop) judgeSkillUses(reads map[string]skillRead, steered int, outcome string) {
 	if len(reads) == 0 {
@@ -97,9 +99,16 @@ func (l *Loop) judgeSkillUses(reads map[string]skillRead, steered int, outcome s
 		}
 		switch {
 		case steered > r.steeredAt:
+			if l.revertSkill(dir, r.hash) {
+				delete(uses, dir)
+				continue
+			}
 			u.Bad++
 		case outcome == "ok":
 			u.Bad = 0
+			if err := skills.Prove(l.skillsRoot(), dir, r.hash); err != nil && !errors.Is(err, skills.ErrSkillChanged) {
+				slog.Warn("could not mark a learned skill as proven", "skill", dir, "error", err)
+			}
 		default:
 			continue
 		}
@@ -123,6 +132,19 @@ func (l *Loop) judgeSkillUses(reads map[string]skillRead, steered int, outcome s
 		delete(uses, dir)
 	}
 	saveSkillUses(uses)
+}
+
+// revertSkill brings back the version a new one replaced, if there is one.
+func (l *Loop) revertSkill(dir, hash string) bool {
+	switch err := skills.Revert(l.skillsRoot(), dir, hash); {
+	case err == nil:
+		slog.Warn("learned skill put back to its last good version: the new one was corrected in its first use", "skill", dir)
+		l.noteWorkspaceChange("reverted learned skill " + dir)
+		return true
+	case !errors.Is(err, skills.ErrNothingToRevertTo) && !errors.Is(err, skills.ErrSkillChanged):
+		slog.Warn("could not put a learned skill back to its last good version", "skill", dir, "error", err)
+	}
+	return false
 }
 
 func loadSkillUses() map[string]skillUse {

@@ -21,6 +21,7 @@ type Skill struct {
 	Name        string
 	Description string
 	Path        string // full path to SKILL.md
+	Unproven    bool   // learned, and not yet used well
 }
 
 // Loader scans one or more roots; earlier roots win on name collisions
@@ -72,7 +73,7 @@ func (l *Loader) List() []Skill {
 				desc = firstParagraph(body)
 			}
 			seen[e.Name()] = true
-			out = append(out, Skill{Name: name, Description: desc, Path: path})
+			out = append(out, Skill{Name: name, Description: desc, Path: path, Unproven: meta[unprovenKey] != ""})
 		}
 	}
 	return out
@@ -88,8 +89,16 @@ func (l *Loader) Summary() string {
 		b.WriteString("No skills yet.\n")
 	} else {
 		b.WriteString("Available skills (read the SKILL.md with read_file before using one):\n")
+		unproven := false
 		for _, s := range list {
-			fmt.Fprintf(&b, "- %s: %s (%s)\n", s.Name, s.Description, s.Path)
+			mark := ""
+			if s.Unproven {
+				mark, unproven = "[unproven] ", true
+			}
+			fmt.Fprintf(&b, "- %s: %s%s (%s)\n", s.Name, mark, s.Description, s.Path)
+		}
+		if unproven {
+			b.WriteString("An unproven skill was written down from one task and has not been used since: check each step's result before going on to the next.\n")
 		}
 	}
 	b.WriteString("\nA skill is a directory here holding a SKILL.md, and skill_write is how you create one and update it in place — assembling the directory by hand is how one skill ends up as two. Nothing here for the job at hand? skill_find searches the public registry before you build one from nothing.\n")
