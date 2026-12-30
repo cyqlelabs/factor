@@ -60,11 +60,13 @@ func renderSkillDoc(name, description, content string, learned bool) string {
 // before the write. What it writes is unproven, and a version that had proved
 // itself is kept so Revert can bring it back.
 func WriteLearned(root, name, description, content string) (string, bool, error) {
-	return WriteLearnedWith(root, name, description, content, nil)
+	return WriteLearnedWith(root, name, description, content, nil, "")
 }
 
-// WriteLearnedWith is WriteLearned with files to put beside SKILL.md, by name.
-func WriteLearnedWith(root, name, description, content string, files map[string]string) (string, bool, error) {
+// WriteLearnedWith is WriteLearned with files to put beside SKILL.md, by name,
+// and only over the version over hashes, where it is given: what replaces a
+// version was written knowing that one.
+func WriteLearnedWith(root, name, description, content string, files map[string]string, over string) (string, bool, error) {
 	if !validSkillName(name) {
 		return "", false, fmt.Errorf("invalid skill name %q: letters, digits, - and _, starting with a letter or digit", name)
 	}
@@ -90,6 +92,9 @@ func WriteLearnedWith(root, name, description, content string, files map[string]
 	}
 	if data, err := os.ReadFile(path); err == nil {
 		existed = true
+		if over != "" && contentHash(data) != over {
+			return "", true, ErrSkillChanged
+		}
 		meta, _ := parseFrontmatter(string(data))
 		if meta[learnedKey] != "true" {
 			return "", true, fmt.Errorf("skill %q was written or installed deliberately, not learned; leaving it alone", name)
@@ -166,9 +171,9 @@ func contentHash(data []byte) string {
 	return hex.EncodeToString(sum[:6])
 }
 
-// ErrSkillChanged is a quarantine refused because the skill is no longer the
-// version that was judged: whatever replaced it has not been used yet.
-var ErrSkillChanged = errors.New("the skill changed since it was judged")
+// ErrSkillChanged is a verdict or an update refused because the skill is no
+// longer the version it was about.
+var ErrSkillChanged = errors.New("the skill has changed since")
 
 // Quarantine takes the learned skill in root/dir out of the catalog and
 // writes why into its frontmatter — but only while the file is still the

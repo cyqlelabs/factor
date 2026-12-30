@@ -31,12 +31,13 @@ import (
 // the recipe.
 const skillQuarantineAfter = 2
 
-// skillRead is a learned skill a turn read: the version it read, and how
-// many corrections the turn had taken by then. Only a correction after the
-// read is about the skill.
+// skillRead is a learned skill a turn read: the version it read, how many
+// corrections the turn had taken by then, and how the calls made after it went.
+// Only what comes after the read is about the skill.
 type skillRead struct {
-	hash      string
-	steeredAt int
+	hash           string
+	steeredAt      int
+	worked, failed int
 }
 
 // skillUse is one learned skill's record in use: the version last judged and
@@ -61,8 +62,21 @@ func (l *Loop) noteSkillReads(tr *trace.Turn, reads map[string]skillRead, calls 
 	if err != nil {
 		return
 	}
+	failed := func(i int) bool {
+		return strings.HasPrefix(outcomes[i].content, "ERROR: ") || outcomes[i].content == interruptedTool
+	}
+	for dir, read := range reads {
+		for i := range calls {
+			if failed(i) {
+				read.failed++
+			} else {
+				read.worked++
+			}
+		}
+		reads[dir] = read
+	}
 	for i, call := range calls {
-		if call.Name != "read_file" || strings.HasPrefix(outcomes[i].content, "ERROR: ") || outcomes[i].content == interruptedTool {
+		if call.Name != "read_file" || failed(i) {
 			continue
 		}
 		path, err := guard.Resolve(tools.StringArg(call.Args, "path"))
@@ -80,8 +94,9 @@ func (l *Loop) noteSkillReads(tr *trace.Turn, reads map[string]skillRead, calls 
 
 // judgeSkillUses settles what a finished turn says about the learned skills
 // it read. A correction after the read counts against the skill; a turn that
-// ended well clears it, and proves a version that was new; an interrupted,
-// failed or budget-stopped turn says nothing about the recipe and changes
+// ended well clears it, and proves a version that was new if most of what it
+// did then worked, since a turn can end well by saying it could not be done; an
+// interrupted, failed or budget-stopped turn says nothing about the recipe and changes
 // nothing. A new version corrected in its first use goes back to the one it
 // replaced, since that one had worked. A changed file is a new
 // skill and starts clean.
@@ -106,6 +121,9 @@ func (l *Loop) judgeSkillUses(reads map[string]skillRead, steered int, outcome s
 			u.Bad++
 		case outcome == "ok":
 			u.Bad = 0
+			if r.worked <= r.failed {
+				break
+			}
 			if err := skills.Prove(l.skillsRoot(), dir, r.hash); err != nil && !errors.Is(err, skills.ErrSkillChanged) {
 				slog.Warn("could not mark a learned skill as proven", "skill", dir, "error", err)
 			}

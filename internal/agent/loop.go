@@ -134,6 +134,7 @@ type Loop struct {
 	// skillUseMu serializes the read-modify-write of the record of how
 	// learned skills fared in use, which turns in different sessions share.
 	skillUseMu sync.Mutex
+	learnMu    sync.Mutex // held while a skill is distilled and written
 
 	windowFor func() int // context length of the models in play; 0 = unknown
 
@@ -854,8 +855,8 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 		// down, because what the transcript would keep is a blank turn that
 		// "what did you just say" reads back.
 		if len(resp.ToolCalls) == 0 && strings.TrimSpace(resp.Content) == "" {
-			if injected := l.drainSteering(in, t, record); len(injected) > 0 {
-				steered++
+			if injected, corrects := l.drainSteering(in, t, record); len(injected) > 0 {
+				steered += corrects
 				tr.Event(trace.EventSteering, "")
 				messages = append(messages, injected...)
 				continue
@@ -877,7 +878,7 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 
 		if len(resp.ToolCalls) == 0 {
 			// Final answer — unless steering arrived mid-turn; then keep going.
-			injected := l.drainSteering(in, t, record)
+			injected, corrects := l.drainSteering(in, t, record)
 			if len(injected) == 0 {
 				// The turn has its answer; anything the filler adds now
 				// arrives after the user has stopped waiting.
@@ -902,7 +903,7 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 				}
 				return resp.Content, nil
 			}
-			steered++
+			steered += corrects
 			tr.Event(trace.EventSteering, "")
 			messages = append(messages, injected...)
 			continue
@@ -1004,8 +1005,8 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 			}
 			messages = append(messages, note)
 		}
-		if injected := l.drainSteering(in, t, record); len(injected) > 0 {
-			steered++
+		if injected, corrects := l.drainSteering(in, t, record); len(injected) > 0 {
+			steered += corrects
 			tr.Event(trace.EventSteering, "")
 			messages = append(messages, injected...)
 		}
@@ -1439,8 +1440,9 @@ func (l *Loop) persist(in turnInput, msg provider.Message) error {
 	return l.sessions.Append(in.sessionKey, msg)
 }
 
-func (l *Loop) drainSteering(in turnInput, t *turn, record func(provider.Message) error) []provider.Message {
-	var out []provider.Message
+// drainSteering takes what was said while the turn ran, and counts what of it may
+// be a correction: "y?", "thanks" and a job reporting in are not.
+func (l *Loop) drainSteering(in turnInput, t *turn, record func(provider.Message) error) (out []provider.Message, corrects int) {
 	for {
 		select {
 		case msg := <-t.steering:
@@ -1454,12 +1456,15 @@ func (l *Loop) drainSteering(in turnInput, t *turn, record func(provider.Message
 			out = append(out, userMsg)
 			if !msg.System {
 				t.heard.Mark(msg.Content)
+				if tools.Corrects(msg.Content) {
+					corrects++
+				}
 			}
 		default:
 			if len(out) > 0 {
 				l.emit(in.sessionKey, PhaseSteering, "")
 			}
-			return out
+			return out, corrects
 		}
 	}
 }

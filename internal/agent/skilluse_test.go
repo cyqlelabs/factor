@@ -149,6 +149,11 @@ func TestNoteSkillReadsSkipsWhatIsNotALearnedSkillRead(t *testing.T) {
 	if len(reads) != 1 || reads["play-radio"].steeredAt != 3 {
 		t.Errorf("reads = %+v", reads)
 	}
+	// What comes after it says how it went.
+	h.loop.noteSkillReads(nil, reads, calls[2:4], []toolOutcome{{content: "body"}, {content: "ERROR: exit 1"}}, 3)
+	if r := reads["play-radio"]; r.worked != 1 || r.failed != 1 {
+		t.Errorf("the calls after the read: %+v", r)
+	}
 	// A relative path resolves against the workspace, as read_file does.
 	rel := map[string]skillRead{}
 	h.loop.noteSkillReads(nil, rel, []provider.ToolCall{{Name: "read_file", Args: map[string]any{"path": "skills/play-radio/SKILL.md"}}},
@@ -219,14 +224,15 @@ func TestAFailedQuarantineKeepsTheRecord(t *testing.T) {
 func TestANewVersionIsProvenOrPutBack(t *testing.T) {
 	h, path := learnedSkillHarness(t)
 	root := skillsRoot(h)
-	judge := func(steered int) {
+	calls := func(worked, failed, steered int) {
 		t.Helper()
 		_, hash, ok := skills.LearnedFile(root, path)
 		if !ok {
 			t.Fatal("not a learned skill")
 		}
-		h.loop.judgeSkillUses(map[string]skillRead{"play-radio": {hash: hash}}, steered, "ok")
+		h.loop.judgeSkillUses(map[string]skillRead{"play-radio": {hash: hash, worked: worked, failed: failed}}, steered, "ok")
 	}
+	judge := func(steered int) { t.Helper(); calls(2, 1, steered) }
 	unproven := func() bool { return skills.NewLoader(root).List()[0].Unproven }
 	update := func(body string) {
 		t.Helper()
@@ -250,6 +256,11 @@ func TestANewVersionIsProvenOrPutBack(t *testing.T) {
 	}
 
 	update("1. a better way")
+	calls(0, 0, 0) // only read it
+	calls(1, 3, 0) // and said it could not be done
+	if !unproven() {
+		t.Error("a use in which its steps failed proved it")
+	}
 	judge(0)
 	if body, _ := skills.Body(path); unproven() || body != "1. a better way" {
 		t.Errorf("a good use left unproven=%v, body %q", unproven(), body)

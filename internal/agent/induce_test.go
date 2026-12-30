@@ -585,7 +585,12 @@ func TestOnlyACommandFitToRunAgainIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.registry.Register(shell)
-	if runs := numbered(); !slices.Equal(runs, []shellRun{{Command: good, Dir: "/srv"}}) {
+	for _, m := range turn {
+		for _, tc := range m.ToolCalls {
+			tc.Args["timeout_secs"] = 900.0
+		}
+	}
+	if runs := numbered(); !slices.Equal(runs, []shellRun{{Command: good, Dir: "/srv", Timeout: 900}}) {
 		t.Errorf("kept %+v", runs)
 	}
 
@@ -602,7 +607,7 @@ func TestOnlyACommandFitToRunAgainIsKept(t *testing.T) {
 		t.Errorf("the script holds %q", data)
 	}
 	body, _ := skills.Body(filepath.Join(skillsRoot(h), "report", "SKILL.md"))
-	if !strings.Contains(body, "exec `sh \""+scripts[0]+"\"` with working_dir /srv") || strings.Contains(body, "script: run") {
+	if !strings.Contains(body, "exec `sh \""+scripts[0]+"\"` with working_dir /srv with timeout_secs 900") || strings.Contains(body, "script: run") {
 		t.Errorf("the skill says\n%s", body)
 	}
 
