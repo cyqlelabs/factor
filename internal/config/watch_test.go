@@ -21,8 +21,9 @@ func watched(t *testing.T, path string) chan []string {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	fired := make(chan []string, 4)
-	go Watch(ctx, baseline, 5*time.Millisecond, func(_ *Config, sections []string) {
+	go Watch(ctx, baseline, 5*time.Millisecond, func(_ *Config, sections []string) bool {
 		fired <- sections
+		return true
 	})
 	return fired
 }

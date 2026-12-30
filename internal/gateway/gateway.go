@@ -141,18 +141,29 @@ func serve(configPath string) (bool, error) {
 	// engines the new process finds on their ports and adopts. An edit the
 	// reload would not survive is refused up front, and the refusal reaches
 	// the user rather than only the log: a live reload must not turn a typo
-	// into an outage.
-	go config.Watch(ctx, cfg, configPoll, func(next *config.Config, sections []string) {
+	// into an outage. Neither must it take down a guardrail the user has not
+	// agreed to losing: any turn can write to that file.
+	go config.Watch(ctx, cfg, configPoll, func(next *config.Config, sections []string) bool {
+		notApplied := func(why string) bool {
+			if ch, chat, ok := a.Loop.LastChannel(); ok {
+				a.Bus.PublishOutbound(bus.OutboundMessage{Channel: ch, ChatID: chat, Content: "The config change was not applied — " +
+					why + ". The previous configuration is still running."})
+			}
+			return false
+		}
 		if err := preflight(cfg, next); err != nil {
 			slog.Warn("config changed on disk but cannot be applied; keeping the running one", "error", err)
-			if ch, chat, ok := a.Loop.LastChannel(); ok {
-				a.Bus.PublishOutbound(bus.OutboundMessage{Channel: ch, ChatID: chat, Content: fmt.Sprintf(
-					"The config change was not applied — %v. The previous configuration is still running.", err)})
-			}
-			return
+			return notApplied(err.Error())
+		}
+		if held := config.Unapproved(config.Loosened(cfg, next)); len(held) > 0 {
+			slog.Warn("config changed on disk in a way that takes down a guardrail; keeping the running one until the user agrees. "+
+				"Restarting the gateway applies the file as it is", "allows", config.Describe(held))
+			return notApplied("it takes down a guardrail: " + config.Describe(held) +
+				". If you want that, tell me to set it and say yes when I ask, or restart the gateway yourself. If it was not you, put the file back")
 		}
 		slog.Info("config changed on disk; reloading to apply it", "sections", sections)
 		request(configReloadPrefix+strings.Join(sections, ", "), upgrade.Target{})
+		return true
 	})
 
 	channels := channel.Build(cfg.Channels, a.Bus)
