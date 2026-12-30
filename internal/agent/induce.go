@@ -89,6 +89,12 @@ func (l *Loop) noteInduceCandidate(in turnInput, messages []provider.Message, th
 	if !l.cfg.Agent.LearnSkills || in.ephemeral || strings.TrimSpace(reply) == "" {
 		return
 	}
+	// Another agent's task teaches nothing here. A skill is read in every later
+	// turn on this machine, the user's own included, so one distilled from a
+	// request somebody else composed is their text in the user's prompt.
+	if in.trigger == remoteChannel {
+		return
+	}
 	if thisTurn <= 0 || thisTurn > len(messages) {
 		return
 	}

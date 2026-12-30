@@ -252,12 +252,18 @@ func (l *Loop) Run(ctx context.Context) {
 			l.wg.Wait()
 			return
 		case <-sweep.C:
-			l.compactIdleSessions(ctx)
-			l.induceIdleSessions(ctx)
+			l.Sweep(ctx)
 		case msg := <-l.bus.Inbound():
 			l.dispatch(ctx, msg)
 		}
 	}
+}
+
+// Sweep does what waits for a session to go quiet: compacting it and learning
+// from it. It starts the work and returns; WaitBackground waits for it.
+func (l *Loop) Sweep(ctx context.Context) {
+	l.compactIdleSessions(ctx)
+	l.induceIdleSessions(ctx)
 }
 
 const (
