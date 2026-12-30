@@ -11,6 +11,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -63,10 +65,7 @@ type Client struct {
 // a ready client.
 func Connect(ctx context.Context, name, command string, args []string, env map[string]string) (*Client, error) {
 	cmd := exec.Command(command, args...)
-	cmd.Env = os.Environ()
-	for k, v := range env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
+	cmd.Env = serverEnv(os.Environ(), env)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -111,6 +110,19 @@ func Connect(ctx context.Context, name, command string, args []string, env map[s
 		return nil, err
 	}
 	return c, nil
+}
+
+// serverEnv is what a server starts with: this machine's environment without
+// Factor's own settings, which can hold its API keys and are no business of
+// somebody else's program, and then what the user gave the server.
+func serverEnv(environ []string, own map[string]string) []string {
+	env := slices.DeleteFunc(slices.Clone(environ), func(kv string) bool {
+		return strings.HasPrefix(strings.ToUpper(kv), "FACTOR_")
+	})
+	for k, v := range own {
+		env = append(env, k+"="+v)
+	}
+	return env
 }
 
 func (c *Client) readLoop(stdout io.Reader) {
