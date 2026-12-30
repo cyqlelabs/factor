@@ -156,6 +156,7 @@ func (t *AskTool) Execute(ctx context.Context, args map[string]any) *Result {
 	if text == "" {
 		return Text("the user answered with nothing at all. Treat it as no answer.")
 	}
+	heardNow(ctx, text)
 	return Text("the user answered: " + text)
 }
 

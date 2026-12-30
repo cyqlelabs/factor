@@ -68,6 +68,8 @@ type turn struct {
 	// chat: the next inbound message the user writes there is its answer,
 	// not steering. Guarded by Loop.mu, like the map this turn lives in.
 	ask chan bus.InboundMessage
+	// heard is what the user last said to this turn, and when.
+	heard tools.Heard
 }
 
 type Loop struct {
@@ -686,6 +688,12 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 	// out. The queue is read, not drained: the steering itself is folded in
 	// where it always was, after the batch returns.
 	ctx = tools.WithInterrupt(ctx, func() bool { return len(t.steering) > 0 })
+	// And one that does what cannot be undone asks whether the user has had a
+	// say since they were told of it.
+	if in.toolCtx.ByPerson() {
+		t.heard.Mark(in.content)
+	}
+	ctx = tools.WithHeard(ctx, &t.heard)
 	l.emit(in.sessionKey, PhaseContext, "")
 	defer l.emit(in.sessionKey, PhaseDone, "")
 
@@ -1393,6 +1401,9 @@ func (l *Loop) drainSteering(in turnInput, t *turn, record func(provider.Message
 				slog.Error("persist steering message", "error", err)
 			}
 			out = append(out, userMsg)
+			if !msg.System {
+				t.heard.Mark(msg.Content)
+			}
 		default:
 			if len(out) > 0 {
 				l.emit(in.sessionKey, PhaseSteering, "")

@@ -372,7 +372,7 @@ func TestJobStartRecordsTheRoomItWasAskedIn(t *testing.T) {
 // The refusal reaches the model as the tool's own answer, naming the pattern,
 // rather than as a job that quietly never ran.
 func TestJobStartSurfacesADeniedCommand(t *testing.T) {
-	guard, err := tools.NewCommandGuard(true, []string{`\bsecret-thing\b`})
+	guard, err := tools.NewCommandGuard(t.TempDir(), true, []string{`\bsecret-thing\b`})
 	if err != nil {
 		t.Fatal(err)
 	}

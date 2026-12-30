@@ -490,9 +490,8 @@ func TestNewExecToolCustomPatternsExtendTheDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, command := range []string{"never-run-me please", "shutdown now"} {
-		res := et.Execute(context.Background(), map[string]any{"command": command})
-		if !res.IsError || !strings.Contains(res.ForLLM, "blocked") {
-			t.Errorf("command %q = %+v, want a block", command, res)
+		if err := et.Commands().Check(context.Background(), command, ""); err == nil || !strings.Contains(err.Error(), "blocked") {
+			t.Errorf("command %q = %v, want a block", command, err)
 		}
 	}
 }

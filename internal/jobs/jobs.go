@@ -190,7 +190,9 @@ func (e *Engine) admits(kind Kind, payload string) error {
 	case kind == KindTask && e.runTask == nil:
 		return fmt.Errorf("task jobs are not available in this mode")
 	case kind == KindExec:
-		return e.commands.Check(payload)
+		// A job runs with nobody in front of it, so it deletes nothing the
+		// user would have to agree to: that is asked in the conversation.
+		return e.commands.Check(e.ctx, payload, e.workdir)
 	}
 	return nil
 }

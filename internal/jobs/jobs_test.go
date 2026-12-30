@@ -196,7 +196,7 @@ func TestJobIDsAreUniqueAcrossEngines(t *testing.T) {
 // ordinary workflow the operating rules encourage, so a rail one of the two
 // first-party shells enforces is not a rail.
 func TestBackgroundExecObeysTheDenyPatterns(t *testing.T) {
-	guard, err := tools.NewCommandGuard(true, []string{`\bsecret-thing\b`})
+	guard, err := tools.NewCommandGuard(t.TempDir(), true, []string{`\bsecret-thing\b`})
 	if err != nil {
 		t.Fatal(err)
 	}

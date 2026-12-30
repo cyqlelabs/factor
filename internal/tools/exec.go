@@ -15,6 +15,7 @@ import (
 // Catastrophic-action patterns. This is a guardrail against obvious
 // disasters, not a security boundary; package installs and normal system
 // administration stay allowed on purpose (Factor is a desktop companion).
+// Deleting files is also judged by what goes, in deletes.go.
 var defaultDenyPatterns = []string{
 	`\brm\s+(-[a-zA-Z]*\s+)*(/|/\*|~|\$HOME)\s*$`,
 	// recursive+force in any spelling/order: -rf, -Rf, -fr, -r ... -f, -f ... -r
@@ -45,16 +46,19 @@ var defaultDenyPatterns = []string{
 // defaults switched off and no custom patterns means.
 type CommandGuard struct {
 	patterns []*regexp.Regexp
+	deletes  *deleteGuard // nil where the defaults are switched off
 }
 
-// NewCommandGuard compiles the deny-list: the built-in catastrophes when
-// enableDeny is set, plus the user's own patterns either way.
-func NewCommandGuard(enableDeny bool, customDeny []string) (*CommandGuard, error) {
+// NewCommandGuard compiles the deny-list: the built-in catastrophes and the
+// care over deletions when enableDeny is set, plus the user's own patterns
+// either way.
+func NewCommandGuard(workspace string, enableDeny bool, customDeny []string) (*CommandGuard, error) {
 	g := &CommandGuard{}
 	patterns := customDeny
 	if enableDeny {
 		patterns = append(append([]string{}, defaultDenyPatterns...), platformDenyPatterns...)
 		patterns = append(patterns, customDeny...)
+		g.deletes = newDeleteGuard(workspace)
 	}
 	for _, p := range patterns {
 		re, err := regexp.Compile(p)
@@ -66,15 +70,23 @@ func NewCommandGuard(enableDeny bool, customDeny []string) (*CommandGuard, error
 	return g, nil
 }
 
-// Check reports why a command is refused, or nil to let it run.
-func (g *CommandGuard) Check(command string) error {
+// Check reports why a command is refused, or nil to let it run. dir is where
+// it would run, and ctx the turn asking, which is how a deletion knows whether
+// the user has had a say in it.
+func (g *CommandGuard) Check(ctx context.Context, command, dir string) error {
 	if g == nil {
 		return nil
 	}
+	if g.deletes != nil {
+		if err := g.deletes.check(ctx, command, dir); err != nil {
+			return err
+		}
+	}
 	for _, re := range g.patterns {
 		if re.MatchString(command) {
-			return fmt.Errorf("command blocked by safety pattern %q — if this is intentional, "+
-				"the user can adjust tools.custom_deny_patterns or run it themselves", re.String())
+			return fmt.Errorf("command blocked by safety pattern %q. Do not reach the same result another way: "+
+				"tell the user what you wanted to run and why. They can run it themselves or change "+
+				"tools.custom_deny_patterns", re.String())
 		}
 	}
 	return nil
@@ -88,7 +100,7 @@ type ExecTool struct {
 }
 
 func NewExecTool(guard *PathGuard, timeout time.Duration, enableDeny bool, customDeny []string) (*ExecTool, error) {
-	commands, err := NewCommandGuard(enableDeny, customDeny)
+	commands, err := NewCommandGuard(guard.Workspace(), enableDeny, customDeny)
 	if err != nil {
 		return nil, err
 	}
@@ -124,10 +136,6 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]any) *Result {
 	if command == "" {
 		return Errorf("command must not be empty")
 	}
-	if err := t.commands.Check(command); err != nil {
-		return Errorf("%v", err)
-	}
-
 	dir := t.guard.Workspace()
 	if wd := StringArg(args, "working_dir"); wd != "" {
 		resolved, err := t.guard.CheckRead(wd)
@@ -135,6 +143,9 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]any) *Result {
 			return Errorf("%v", err)
 		}
 		dir = resolved
+	}
+	if err := t.commands.Check(ctx, command, dir); err != nil {
+		return Errorf("%v", err)
 	}
 
 	timeout := t.timeout

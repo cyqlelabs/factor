@@ -7,6 +7,8 @@ package tools
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
+	"time"
 
 	"github.com/cyqlelabs/factor/internal/provider"
 )
@@ -192,6 +194,48 @@ func WithWithheld(ctx context.Context, allowed func(name string) bool) context.C
 func Withheld(ctx context.Context, name string) bool {
 	allowed, _ := ctx.Value(withheldKey{}).(func(string) bool)
 	return allowed != nil && !allowed(name)
+}
+
+type heardKey struct{}
+
+// Heard is the last thing the user said to a turn and when: the message that
+// started it, one sent while it ran, or the answer to a question it asked.
+type Heard struct{ last atomic.Pointer[heard] }
+
+type heard struct {
+	words string
+	at    time.Time
+}
+
+// Mark records what the user has just said.
+func (h *Heard) Mark(words string) { h.last.Store(&heard{words: words, at: time.Now()}) }
+
+// WithHeard installs h on the turn that runs under ctx.
+func WithHeard(ctx context.Context, h *Heard) context.Context {
+	return context.WithValue(ctx, heardKey{}, h)
+}
+
+// HeardAt is when the user last spoke to the turn on ctx, or zero for a turn
+// nobody has spoken to, such as a scheduled one.
+func HeardAt(ctx context.Context) time.Time { return lastHeard(ctx).at }
+
+// heardWords is what the user last said to the turn on ctx.
+func heardWords(ctx context.Context) string { return lastHeard(ctx).words }
+
+func lastHeard(ctx context.Context) heard {
+	if h, _ := ctx.Value(heardKey{}).(*Heard); h != nil {
+		if last := h.last.Load(); last != nil {
+			return *last
+		}
+	}
+	return heard{}
+}
+
+// heardNow records what the user has just said to the turn on ctx.
+func heardNow(ctx context.Context, words string) {
+	if h, _ := ctx.Value(heardKey{}).(*Heard); h != nil {
+		h.Mark(words)
+	}
 }
 
 type askerKey struct{}
