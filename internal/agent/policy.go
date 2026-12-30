@@ -322,7 +322,7 @@ func (l *Loop) screenInduction(ctx context.Context, cand induceCandidate, learne
 		OtherSkills:   names(catalog),
 		LibraryFull:   atCap,
 	}
-	state.Trajectory = decision.Clip(cand.transcript, stateRoom(limits, state, verifyTrajectoryChars))
+	state.Trajectory = decision.Clip(cand.outline, stateRoom(limits, state, verifyTrajectoryChars))
 	v, err := l.decider.Choose(ctx, decision.KindInduction, state,
 		decision.Question{Criteria: inductionCriteria, Instructions: map[string]any{"rules": inductionRules}})
 	if err != nil || !v.Actionable() {

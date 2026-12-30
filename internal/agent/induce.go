@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,10 +51,11 @@ const (
 	induceMaxTokens = 2048
 	// The transcript caps: a workflow's shape lives in the calls and their
 	// arguments, not in the pages the tools returned, so results are clipped
-	// hard and the whole rendering is bounded — an induction call that costs
+	// hard, arguments hardly, and the whole rendering is bounded — an induction call that costs
 	// more than the turns it saves has the sign of its own argument wrong.
 	induceMaxResultChars = 400
 	induceMaxTextChars   = 600
+	induceMaxArgChars    = 2000 // one argument: a whole command, not a file's text
 	induceMaxTranscript  = 16000
 )
 
@@ -69,7 +72,8 @@ var maxLearnedSkills = 40
 type induceCandidate struct {
 	toolCtx    tools.ToolContext
 	task       string
-	transcript string
+	transcript string // with whole arguments, for the call that writes the skill
+	outline    string // with short ones, for the screening
 	// corrected marks a turn the user steered while it ran. The trajectory
 	// then holds both the approach that was wrong and the one that worked,
 	// which is most of what makes a workflow worth writing down.
@@ -124,7 +128,8 @@ func (l *Loop) noteInduceCandidate(in turnInput, messages []provider.Message, th
 	l.pendingInduce[in.sessionKey] = induceCandidate{
 		toolCtx:     in.toolCtx,
 		task:        task,
-		transcript:  renderTurn(turn),
+		transcript:  renderRecipe(turn),
+		outline:     renderTurn(turn),
 		corrected:   corrected,
 		failedTools: strings.Join(failedTools(turn), " "),
 	}
@@ -383,29 +388,88 @@ func (l *Loop) induce(ctx context.Context, sessionKey string, cand induceCandida
 	return nil
 }
 
-// renderTurn flattens a turn for the induction prompt. Results are clipped
-// hard on purpose: the recipe is which tools were called with what, and a
+// renderTurn flattens a turn for a judgement about it. Results are clipped
+// hard on purpose: what matters is which tools were called with what, and a
 // clipped result still shows whether the step worked.
 func renderTurn(turn []provider.Message) string {
-	var b strings.Builder
+	return renderCalls(turn, func(tc provider.ToolCall) string { return summarizeArgs(tc.Args) })
+}
+
+// renderRecipe is renderTurn for the call that writes a skill, which copies
+// commands out of it: an argument clipped at a hundred characters came back as
+// a step nobody could run.
+func renderRecipe(turn []provider.Message) string {
+	return renderCalls(turn, func(tc provider.ToolCall) string { return wholeArgs(tc.Args) })
+}
+
+func renderCalls(turn []provider.Message, args func(provider.ToolCall) string) string {
+	var lines []string
+	add := func(prefix, text string, limit int) {
+		var b strings.Builder
+		appendClipped(&b, prefix, text, limit)
+		lines = append(lines, b.String())
+	}
 	for _, m := range turn {
 		switch m.Role {
 		case "user":
-			appendClipped(&b, "user: ", m.Content, induceMaxTextChars)
+			add("user: ", m.Content, induceMaxTextChars)
 		case "assistant":
-			appendClipped(&b, "assistant: ", m.Content, induceMaxTextChars)
+			add("assistant: ", m.Content, induceMaxTextChars)
 			for _, tc := range m.ToolCalls {
-				fmt.Fprintf(&b, "tool call: %s%s\n", tc.Name, summarizeArgs(tc.Args))
+				lines = append(lines, "tool call: "+tc.Name+args(tc)+"\n")
 			}
 		case "tool":
-			appendClipped(&b, "result: ", m.Content, induceMaxResultChars)
-		}
-		if b.Len() > induceMaxTranscript {
-			b.WriteString("(rest of the turn omitted)\n")
-			break
+			add("result: ", m.Content, induceMaxResultChars)
 		}
 	}
-	return b.String()
+	return headAndTail(lines, induceMaxTranscript)
+}
+
+// wholeArgs renders a call's arguments as they were given, line breaks and all,
+// eliding only the middle of a value too long to be a command.
+func wholeArgs(args map[string]any) string {
+	var parts []string
+	for _, key := range slices.Sorted(maps.Keys(args)) {
+		if text := strings.TrimSpace(fmt.Sprint(args[key])); text != "" {
+			parts = append(parts, key+"="+elideMiddle(text, induceMaxArgChars))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "(" + strings.Join(parts, ", ") + ")"
+}
+
+func elideMiddle(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	return strings.ToValidUTF8(text[:limit/2], "") + "…" + strings.ToValidUTF8(text[len(text)-limit/2:], "")
+}
+
+// headAndTail fits lines to a budget by dropping from the middle: the opening
+// quarter says what was asked, and the rest goes to the end of the turn, which
+// is where the approach that worked is. Cut from the end instead, a long turn
+// taught the attempts that failed.
+func headAndTail(lines []string, budget int) string {
+	total := 0
+	for _, line := range lines {
+		total += len(line)
+	}
+	if total <= budget {
+		return strings.Join(lines, "")
+	}
+	head, used := 0, 0
+	for used+len(lines[head]) <= budget/4 {
+		used += len(lines[head])
+		head++
+	}
+	tail := len(lines)
+	for used+len(lines[tail-1]) <= budget {
+		tail--
+		used += len(lines[tail])
+	}
+	return strings.Join(lines[:head], "") + "(middle of the turn omitted)\n" + strings.Join(lines[tail:], "")
 }
 
 func appendClipped(b *strings.Builder, prefix, text string, limit int) {
