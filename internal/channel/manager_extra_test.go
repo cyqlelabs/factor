@@ -97,6 +97,27 @@ func TestManagerNamesListsEveryChannel(t *testing.T) {
 	}
 }
 
+// answersOnly is a connector told never to speak first.
+type answersOnly struct{ *scriptedChannel }
+
+func (answersOnly) AcceptsUnprompted() bool { return false }
+
+func TestTakesUnpromptedAsksTheConnectorAndWhetherItRuns(t *testing.T) {
+	m := NewManager(bus.New(), []Channel{
+		&scriptedChannel{name: "alpha"},
+		answersOnly{&scriptedChannel{name: "quiet"}},
+	})
+	if m.TakesUnprompted("alpha") {
+		t.Error("a channel that is not running took a message")
+	}
+	m.Start(t.Context())
+	for name, want := range map[string]bool{"alpha": true, "quiet": false, "nobody": false} {
+		if got := m.TakesUnprompted(name); got != want {
+			t.Errorf("TakesUnprompted(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
 func TestManagerStopStopsEveryChannelDespiteAnError(t *testing.T) {
 	failing := &scriptedChannel{name: "failing", stopErr: errors.New("stop refused")}
 	healthy := &scriptedChannel{name: "healthy"}

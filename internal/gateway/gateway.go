@@ -184,10 +184,12 @@ func serve(configPath string) (bool, error) {
 	manager := channel.NewManager(a.Bus, channels)
 	// Everything Factor says on its own initiative follows the user to the
 	// chat they last used — which is only an address while that connector is
-	// running. Without this, a gateway started with Telegram switched off
-	// keeps writing to it: the message is dropped by the pump, and the agent,
-	// told the tool succeeded, says it sent something it did not.
+	// running and takes messages nobody asked for. Without this, a gateway
+	// started with Telegram switched off keeps writing to it: the message is
+	// dropped by the pump, and the agent, told the tool succeeded, says it
+	// sent something it did not.
 	a.Loop.SetReachable(manager.Serves)
+	a.Loop.SetUnprompted(manager.TakesUnprompted)
 	// ask_user follows the same rule one step further: a question raised by a
 	// turn from a bus-riding chat is asked in that chat, and only a turn with
 	// no such chat behind it falls back to the desktop dialog.

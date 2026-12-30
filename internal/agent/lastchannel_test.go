@@ -79,7 +79,7 @@ func TestLastChannelWithholdsAChannelNothingServes(t *testing.T) {
 	h.loop.recordLastChannel(bus.InboundMessage{Channel: "telegram", ChatID: "42"})
 
 	running := map[string]bool{"voice": true}
-	h.loop.SetReachable(func(name string) bool { return running[name] })
+	h.loop.SetUnprompted(func(name string) bool { return running[name] })
 	if ch, chat, ok := h.loop.LastChannel(); ok {
 		t.Errorf("LastChannel = %q %q while no connector serves it", ch, chat)
 	}
@@ -87,6 +87,18 @@ func TestLastChannelWithholdsAChannelNothingServes(t *testing.T) {
 	running["telegram"] = true
 	if ch, chat, ok := h.loop.LastChannel(); !ok || ch != "telegram" || chat != "42" {
 		t.Errorf("LastChannel = %q %q %v once its connector is up", ch, chat, ok)
+	}
+}
+
+// A phone told never to speak first drops what nobody asked for, so after a
+// call a heartbeat's warning goes where the user last wrote.
+func TestLastChannelPassesOverAChannelThatOnlyAnswers(t *testing.T) {
+	h := newHarness(t)
+	h.loop.recordLastChannel(bus.InboundMessage{Channel: "telegram", ChatID: "42"})
+	h.loop.recordLastChannel(bus.InboundMessage{Channel: "phone", ChatID: "+15550001111"})
+	h.loop.SetUnprompted(func(name string) bool { return name != "phone" })
+	if ch, chat, ok := h.loop.LastChannel(); !ok || ch != "telegram" || chat != "42" {
+		t.Errorf("LastChannel = %q %q %v, want telegram 42", ch, chat, ok)
 	}
 }
 

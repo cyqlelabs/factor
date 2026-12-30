@@ -124,6 +124,13 @@ type Hearing interface {
 	BindSound(Sound)
 }
 
+// Unprompted is the optional capability of a connector the user can tell to
+// answer and never to speak first. While AcceptsUnprompted is false, what
+// Factor has to say on its own goes to the last chat that takes it.
+type Unprompted interface {
+	AcceptsUnprompted() bool
+}
+
 // Warming is the optional capability of a connector that knows a turn is
 // coming before it can ask for one: the microphone hears a sentence begin
 // seconds before the sentence can be transcribed. warm opens the model's

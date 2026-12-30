@@ -60,6 +60,16 @@ func (m *Manager) Serves(name string) bool {
 	return m.started[name]
 }
 
+// TakesUnprompted reports whether a message nobody asked for can be delivered
+// on this channel: a connector is running for it, and the user has not told it
+// only to answer.
+func (m *Manager) TakesUnprompted(name string) bool {
+	if quiet, ok := m.channels[name].(Unprompted); ok && !quiet.AcceptsUnprompted() {
+		return false
+	}
+	return m.Serves(name)
+}
+
 // Failed names the connectors that were configured but did not come up, with
 // what they said. It is what a status line and the health endpoint report:
 // "channels: telegram" beside a silent voice channel is a lie a user has no

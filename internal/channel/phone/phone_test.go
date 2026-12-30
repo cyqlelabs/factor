@@ -409,6 +409,9 @@ func TestSendOffDropsQuietlyWithoutFailingTheManager(t *testing.T) {
 	if len(twilio.sent()) != 0 || len(shell.placed()) != 0 {
 		t.Error("\"off\" still reached out")
 	}
+	if p.AcceptsUnprompted() {
+		t.Error("\"off\" still offers itself for what nobody asked for")
+	}
 }
 
 func TestSendIgnoresInProgressNotes(t *testing.T) {

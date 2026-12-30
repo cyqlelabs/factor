@@ -32,18 +32,18 @@ type lastChannelRecord struct {
 	Before []chatAddr `json:"before,omitempty"`
 }
 
-func loadLastChannel() (bus.InboundMessage, []chatAddr) {
+func loadLastChannel() []chatAddr {
 	data, err := os.ReadFile(lastChannelPath())
 	if err != nil {
-		return bus.InboundMessage{}, nil
+		return nil
 	}
 	var rec lastChannelRecord
 	if err := json.Unmarshal(data, &rec); err != nil {
 		slog.Warn("ignoring an unreadable last-channel record", "path", lastChannelPath(), "error", err)
-		return bus.InboundMessage{}, nil
+		return nil
 	}
 	if !bus.External(rec.Channel) {
-		return bus.InboundMessage{}, nil
+		return nil
 	}
 	chats := []chatAddr{rec.chatAddr}
 	for _, c := range rec.Before {
@@ -51,7 +51,7 @@ func loadLastChannel() (bus.InboundMessage, []chatAddr) {
 			chats = withLast(chats, c)
 		}
 	}
-	return bus.InboundMessage{Channel: rec.Channel, ChatID: rec.ChatID}, chats
+	return chats
 }
 
 // withFirst puts c at the head of chats, in place of the chat it replaces on

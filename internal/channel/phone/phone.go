@@ -279,6 +279,10 @@ func (p *Phone) Send(ctx context.Context, msg bus.OutboundMessage) error {
 	}
 }
 
+// AcceptsUnprompted implements channel.Unprompted: with proactive off, a
+// heartbeat's warning would be dropped here instead of reaching the user.
+func (p *Phone) AcceptsUnprompted() bool { return p.cfg.Proactive != proactiveOff }
+
 // destination resolves who a message is for: the session's own number when it
 // is one (a call's session key is the caller's number), else the owner.
 func (p *Phone) destination(chatID string) string {

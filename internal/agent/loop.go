@@ -109,9 +109,9 @@ type Loop struct {
 	watcher func(Activity)
 
 	lastMu         sync.Mutex
-	lastChannel    bus.InboundMessage
 	lastChats      []chatAddr // the last chat on each channel, most recent first
 	reachable      func(channel string) bool
+	unprompted     func(channel string) bool
 	conversational func(channel string) bool
 	languageOf     func(channel string) string
 	audienceOf     func(channel, chatID string) string
@@ -152,7 +152,7 @@ type Loop struct {
 
 func NewLoop(cfg *config.Config, b *bus.MessageBus, chat ChatProvider, registry *tools.Registry,
 	sessions *session.Store, builder *ContextBuilder, ambient *memory.Ambient) *Loop {
-	last, chats := loadLastChannel()
+	chats := loadLastChannel()
 	return &Loop{
 		cfg:              cfg,
 		bus:              b,
@@ -165,7 +165,6 @@ func NewLoop(cfg *config.Config, b *bus.MessageBus, chat ChatProvider, registry 
 		seen:             map[string]tools.ToolContext{},
 		pendingInduce:    map[string]induceCandidate{},
 		sem:              make(chan struct{}, cfg.Agent.MaxConcurrentTurns),
-		lastChannel:      last,
 		lastChats:        chats,
 		fillGrace:        fillerGrace,
 		fillEvery:        fillerInterval,
@@ -1408,10 +1407,10 @@ func (l *Loop) recordLastChannel(msg bus.InboundMessage) {
 		return
 	}
 	l.lastMu.Lock()
-	moved := l.lastChannel.Channel != msg.Channel || l.lastChannel.ChatID != msg.ChatID
-	l.lastChannel = msg
+	chat := chatAddr{Channel: msg.Channel, ChatID: msg.ChatID}
+	moved := len(l.lastChats) == 0 || l.lastChats[0] != chat
 	if moved {
-		l.lastChats = withFirst(l.lastChats, chatAddr{Channel: msg.Channel, ChatID: msg.ChatID})
+		l.lastChats = withFirst(l.lastChats, chat)
 	}
 	chats := l.lastChats
 	l.lastMu.Unlock()
@@ -1429,9 +1428,17 @@ func (l *Loop) SetContextWindow(fn func() int) {
 	l.windowFor = fn
 }
 
+// SetUnprompted teaches the loop which channels take a message nobody asked
+// for, so LastChannel never hands out an address that would drop it. Unset —
+// the CLI, tests — every channel does.
+func (l *Loop) SetUnprompted(fn func(channel string) bool) {
+	l.lastMu.Lock()
+	defer l.lastMu.Unlock()
+	l.unprompted = fn
+}
+
 // SetReachable teaches the loop which channels have a connector behind them
-// right now, so LastChannel never hands out an address nothing can deliver
-// to. Unset — the CLI, tests — every channel counts as reachable.
+// right now. Unset — the CLI, tests — every channel counts as reachable.
 func (l *Loop) SetReachable(fn func(channel string) bool) {
 	l.lastMu.Lock()
 	defer l.lastMu.Unlock()
@@ -1497,29 +1504,26 @@ func (l *Loop) SetConversational(fn func(channel string) bool) {
 	l.conversational = fn
 }
 
-// LastChannel returns the most recent external channel/chat, for heartbeat
-// and cron delivery. It survives a restart — the address is on disk — so
-// ok is false until the user's first ever message, and again whenever that
-// chat's connector is not running: an address whose channel was switched off
-// is not somewhere Factor can reach anyone, and a caller that treats it as
-// one reports a delivery that never happened.
 // Reachable reports whether a connector is running for this channel right
-// now. Unset — the CLI, tests — every channel counts as reachable, which is
-// what LastChannel assumes too.
+// now. Unset — the CLI, tests — every channel counts as reachable.
 func (l *Loop) Reachable(channel string) bool {
 	l.lastMu.Lock()
 	defer l.lastMu.Unlock()
 	return l.reachable == nil || l.reachable(channel)
 }
 
+// LastChannel returns the last chat the user used that takes a message nobody
+// asked for, for heartbeat and cron delivery. It survives a restart — the
+// address is on disk — so ok is false until the user's first ever message, and
+// again whenever no chat they used can deliver one: a caller handed a channel
+// that was switched off would report a delivery that never happened.
 func (l *Loop) LastChannel() (channel, chatID string, ok bool) {
 	l.lastMu.Lock()
 	defer l.lastMu.Unlock()
-	if l.lastChannel.Channel == "" {
-		return "", "", false
+	for _, chat := range l.lastChats {
+		if l.unprompted == nil || l.unprompted(chat.Channel) {
+			return chat.Channel, chat.ChatID, true
+		}
 	}
-	if l.reachable != nil && !l.reachable(l.lastChannel.Channel) {
-		return "", "", false
-	}
-	return l.lastChannel.Channel, l.lastChannel.ChatID, true
+	return "", "", false
 }
