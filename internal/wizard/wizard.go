@@ -272,7 +272,7 @@ func (w *wiz) runQuiet(ctx context.Context) error {
 	if err := config.EnsureWorkspace(w.cfg.Agent.Workspace); err != nil {
 		return err
 	}
-	if err := w.cfg.Save(); err != nil {
+	if err := w.cfg.SaveByUser(); err != nil {
 		return err
 	}
 	w.ui.printf("config:    %s\n", w.cfg.Path())
@@ -420,7 +420,7 @@ func (w *wiz) quietBrowser(ctx context.Context) error {
 	}
 	w.cfg.Browser.Command = path
 	w.ui.printf("browser:   %s\n", path)
-	return w.cfg.Save()
+	return w.cfg.SaveByUser()
 }
 
 // ---- step 1: provider ------------------------------------------------------
@@ -2434,7 +2434,7 @@ func (w *wiz) stepFinish(context.Context) error {
 		return err
 	}
 	w.ui.Success("workspace ready at %s", w.cfg.Agent.Workspace)
-	if err := w.cfg.Save(); err != nil {
+	if err := w.cfg.SaveByUser(); err != nil {
 		return err
 	}
 	w.ui.Success("config written to %s", w.cfg.Path())

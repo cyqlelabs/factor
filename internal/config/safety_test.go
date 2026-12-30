@@ -1,0 +1,182 @@
+package config
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// guarded is a configuration with every guardrail up.
+func guarded() *Config {
+	c := Default()
+	c.Agent.Workspace = "/home/ana/.factor/workspace"
+	c.Tools.AllowInstall = false
+	c.Cost.Budget = BudgetConfig{SessionUSD: 1, GlobalUSD: 20, Period: "month"}
+	c.Tools.CustomDenyPatterns = []string{`\bdocker\b`}
+	c.Tools.Disabled = []string{"exec", "mouse"}
+	c.Channels = map[string]json.RawMessage{
+		"telegram": json.RawMessage(`{"token":"t","allow_from":["1"]}`),
+		"phone":    json.RawMessage(`{"user_number":"+34600000001","allow_from":["+34600000002"]}`),
+	}
+	return c
+}
+
+func TestLoosenedNamesWhatAChangeAllows(t *testing.T) {
+	section := func(name, raw string) func(*Config) {
+		return func(c *Config) { c.Channels[name] = json.RawMessage(raw) }
+	}
+	for name, tc := range map[string]struct {
+		change func(*Config)
+		key    string
+		says   string
+	}{
+		"workspace limit":   {func(c *Config) { c.Tools.RestrictToWorkspace = false }, "tools.restrict_to_workspace", "changed"},
+		"reading outside":   {func(c *Config) { c.Tools.AllowReadOutsideWorkspace = true }, "tools.allow_read_outside_workspace", "read"},
+		"deny list":         {func(c *Config) { c.Tools.EnableDenyPatterns = false }, "tools.enable_deny_patterns", "destructive"},
+		"installs":          {func(c *Config) { c.Tools.AllowInstall = true }, "tools.allow_install", "installed"},
+		"one more path":     {func(c *Config) { c.Tools.AllowPaths = []string{"/etc"} }, "tools.allow_paths", "/etc"},
+		"a pattern dropped": {func(c *Config) { c.Tools.CustomDenyPatterns = nil }, "tools.custom_deny_patterns", "docker"},
+		"a tool back on":    {func(c *Config) { c.Tools.Disabled = []string{"mouse"} }, "tools.disabled", "exec"},
+		"workspace moved":   {func(c *Config) { c.Agent.Workspace = "/" }, "agent.workspace", "is /"},
+		"a higher cap":      {func(c *Config) { c.Cost.Budget.SessionUSD = 5 }, "cost.budget.session_usd", "up to $5.00, where it stopped at $1.00"},
+		"no cap":            {func(c *Config) { c.Cost.Budget.GlobalUSD = 0 }, "cost.budget.global_usd", "no limit"},
+		"a cap every day":   {func(c *Config) { c.Cost.Budget.Period = "day" }, "cost.budget.period", "every day"},
+		"one more chat":     {section("telegram", `{"token":"t","allow_from":["1","666"]}`), "channels.telegram.allow_from", "666"},
+		"every chat":        {section("telegram", `{"token":"t"}`), "channels.telegram.allow_from", "anyone"},
+		"one more caller":   {section("phone", `{"user_number":"+34600000001","allow_from":["+34600000002","+1666"]}`), "channels.phone.allow_from", "+1666"},
+		"every caller":      {section("phone", `{"user_number":"+34600000001","allow_from":["*"]}`), "channels.phone.allow_from", "anyone"},
+		"someone to call":   {section("phone", `{"user_number":"+34600000001","allow_from":["+34600000002"],"allow_call_to":["+1900"]}`), "channels.phone.allow_call_to", "+1900"},
+		"another owner":     {section("phone", `{"user_number":"+1666","allow_from":["+34600000002"]}`), "channels.phone.user_number", "+1666"},
+		"a new channel":     {section("matrix", `{"allow_from":["@eve"]}`), "channels.matrix.allow_from", "@eve"},
+	} {
+		to := guarded()
+		tc.change(to)
+		got := Loosened(guarded(), to)
+		if len(got) != 1 || got[0].Key != tc.key || !strings.Contains(got[0].What, tc.says) {
+			t.Errorf("%s: %+v, want %s saying %q", name, got, tc.key, tc.says)
+		}
+		if back := Loosened(to, guarded()); name != "workspace moved" && name != "another owner" && len(back) != 0 {
+			t.Errorf("%s: putting the guardrail back reads as taking one down: %+v", name, back)
+		}
+	}
+
+	quiet := guarded()
+	quiet.Provider.Model, quiet.Tools.ExecTimeoutSecs = "another", 5
+	quiet.Channels["voice"] = json.RawMessage(`{"activation":"always"}`)
+	quiet.Channels["signal"] = json.RawMessage(`{"enabled":false,"allow_from":["*"]}`)
+	if got := Loosened(guarded(), quiet); len(got) != 0 {
+		t.Errorf("a change that allows nothing new: %+v", got)
+	}
+	open := guarded()
+	open.Channels["telegram"] = json.RawMessage(`{"token":"t"}`)
+	listed := guarded()
+	if got := Loosened(open, listed); len(got) != 0 {
+		t.Errorf("a list where there was none lets nobody new in: %+v", got)
+	}
+}
+
+func TestAnApprovalCoversWhatWasAgreedAndLapses(t *testing.T) {
+	t.Setenv("FACTOR_HOME", filepath.Join(t.TempDir(), "home"))
+	a, b := Loosening{"tools.allow_paths", "files in /a"}, Loosening{"tools.allow_paths", "files in /b"}
+	Approve(nil)
+	if _, err := os.Stat(approvalPath()); err == nil {
+		t.Error("agreeing to nothing left a record")
+	}
+	Approve([]Loosening{a})
+	if got := Unapproved([]Loosening{a, b}); !slices.Equal(got, []Loosening{b}) {
+		t.Errorf("unapproved = %+v, want only the one nobody agreed to", got)
+	}
+	old, _ := json.Marshal(map[string]time.Time{a.What: time.Now().Add(-2 * approvalLasts)})
+	if err := os.WriteFile(approvalPath(), old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := Unapproved([]Loosening{a}); len(got) != 1 {
+		t.Error("an old approval still counted")
+	}
+	if d := Describe([]Loosening{a, b}); d != "files in /a (tools.allow_paths); files in /b (tools.allow_paths)" {
+		t.Errorf("described as %q", d)
+	}
+}
+
+func TestAnApprovalThatCannotBeRecordedIsNotFatal(t *testing.T) {
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FACTOR_HOME", filepath.Join(blocked, "home"))
+	l := Loosening{"k", "w"}
+	Approve([]Loosening{l})
+	if len(Unapproved([]Loosening{l})) != 1 {
+		t.Error("an approval that was not recorded counted")
+	}
+}
+
+func TestWhatTheUserSavesThemselvesIsAgreedTo(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("FACTOR_HOME", home)
+	path := filepath.Join(home, "config.json")
+	writeConfig(t, path, nil)
+	before, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, _ := Load(path)
+	after.Tools.RestrictToWorkspace = false
+	if err := after.SaveByUser(); err != nil {
+		t.Fatal(err)
+	}
+	if held := Unapproved(Loosened(before, after)); len(held) != 0 {
+		t.Errorf("the wizard's own answer is held: %+v", held)
+	}
+}
+
+func TestTouches(t *testing.T) {
+	l := Loosening{Key: "tools.allow_paths"}
+	for key, want := range map[string]bool{"tools": true, "tools.allow_paths": true, "tools.allow_paths.0": true, "tools.allow": false, "channels": false} {
+		if l.Touches(key) != want {
+			t.Errorf("Touches(%q) = %v", key, !want)
+		}
+	}
+}
+
+// A change nobody took is still a change when the file is saved again.
+func TestWatchReportsAChangeAgainUntilItIsTaken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	writeConfig(t, path, nil)
+	baseline, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := make(chan struct{}, 8)
+	take := make(chan bool, 8)
+	go Watch(t.Context(), baseline, 5*time.Millisecond, func(*Config, []string) bool { seen <- struct{}{}; return <-take })
+	change := func(c *Config) { c.Provider.Model = "another-model" }
+	reported := func() bool {
+		select {
+		case <-seen:
+			return true
+		case <-time.After(300 * time.Millisecond):
+			return false
+		}
+	}
+	for _, taken := range []bool{false, true} {
+		writeConfig(t, path, change)
+		later := time.Now().Add(time.Hour)
+		if taken {
+			_ = os.Chtimes(path, later, later)
+		}
+		if !reported() {
+			t.Fatalf("not reported (taken before: %v)", taken)
+		}
+		take <- taken
+	}
+	later := time.Now().Add(2 * time.Hour)
+	_ = os.Chtimes(path, later, later)
+	if reported() {
+		t.Error("a change already taken was reported again")
+	}
+}

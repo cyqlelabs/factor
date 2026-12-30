@@ -22,8 +22,10 @@ import (
 // whenever its content changes into something loadable. A file that cannot
 // be loaded (a half-saved edit, a syntax error) is warned about once and
 // retried on the next tick, so a bad save never takes the running config
-// down. Blocks until ctx ends; run it on its own goroutine.
-func Watch(ctx context.Context, baseline *Config, every time.Duration, onChange func(*Config, []string)) {
+// down. onChange reports whether it took the change: one it did not is reported
+// again when the file is next saved, against the configuration still running.
+// Blocks until ctx ends; run it on its own goroutine.
+func Watch(ctx context.Context, baseline *Config, every time.Duration, onChange func(*Config, []string) bool) {
 	path := baseline.Path()
 	// last starts unset, so the first tick loads and compares content no
 	// matter when the file last changed: an edit racing the watcher's start
@@ -54,8 +56,9 @@ func Watch(ctx context.Context, baseline *Config, every time.Duration, onChange 
 		if len(sections) == 0 {
 			continue
 		}
-		baseline = next
-		onChange(next, sections)
+		if onChange(next, sections) {
+			baseline = next
+		}
 	}
 }
 

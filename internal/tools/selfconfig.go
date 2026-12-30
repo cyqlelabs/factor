@@ -3,6 +3,8 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/cyqlelabs/factor/internal/config"
@@ -19,7 +21,7 @@ func NewConfigTools(cfg *config.Config) []Tool {
 	path := cfg.Path()
 	return []Tool{
 		&configGetTool{path: path},
-		&configSetTool{path: path},
+		&configSetTool{path: path, running: cfg, agreements: NewAgreements()},
 	}
 }
 
@@ -56,11 +58,15 @@ func (t *configGetTool) Execute(_ context.Context, args map[string]any) *Result 
 
 type configSetTool struct {
 	path string
+	// running is what this process loaded, which a change is measured against
+	// along with the file: another turn may have written to the file since.
+	running    *config.Config
+	agreements *Agreements
 }
 
 func (t *configSetTool) Name() string { return "config_set" }
 func (t *configSetTool) Description() string {
-	return "Set one configuration value by dotted key (e.g. key='heartbeat.interval_minutes', value=15) and persist it to the config file. Under the gateway it applies within seconds — the daemon reloads itself between turns; a plain chat session applies it on the next start. Confirm with the user before changing provider credentials. A proxy address is probed before it is saved, and is never changed from a heartbeat; neither is tools.disabled, which is the user's decision."
+	return "Set one configuration value by dotted key (e.g. key='heartbeat.interval_minutes', value=15) and persist it to the config file. Under the gateway it applies within seconds — the daemon reloads itself between turns; a plain chat session applies it on the next start. Confirm with the user before changing provider credentials. A proxy address is probed before it is saved, and is never changed from a heartbeat; neither is tools.disabled, which is the user's decision. A change that takes down a guardrail waits for the user's yes. MCP servers are added with mcp_add."
 }
 func (t *configSetTool) Parameters() map[string]any {
 	return map[string]any{
@@ -88,17 +94,69 @@ func (t *configSetTool) Execute(ctx context.Context, args map[string]any) *Resul
 		return Errorf("tools are not disabled from a heartbeat; tell the user which one and why, and let them decide")
 	}
 	err := config.Update(t.path, func(cfg *config.Config) error {
+		before := *cfg
 		if err := cfg.Set(key, args["value"]); err != nil {
 			return err
 		}
-		if touchesProxy && cfg.Proxy.Address != "" {
-			return proxy.Check(cfg.Proxy.Address, cfg.Proxy.CA)
+		if err := newServer(before.MCP.Servers, cfg.MCP.Servers); err != nil {
+			return err
 		}
-		return nil
+		if touchesProxy && cfg.Proxy.Address != "" {
+			if err := proxy.Check(cfg.Proxy.Address, cfg.Proxy.CA); err != nil {
+				return err
+			}
+		}
+		return t.agreed(ctx, key, &before, cfg)
 	})
 	if err != nil {
 		return Errorf("%v", err)
 	}
 	return Textf("Set %s and saved the config file. A running gateway applies it within seconds by reloading itself; "+
 		"a plain chat session applies it on its next start.", key)
+}
+
+// agreed holds a change that takes down a guardrail until the user has said yes
+// to exactly what it allows, and then tells a running gateway they have.
+func (t *configSetTool) agreed(ctx context.Context, key string, before, after *config.Config) error {
+	loosened := config.Loosened(before, after)
+	if t.running != nil {
+		// The file may hold it already, written there by something else and
+		// held back by the gateway. Setting the key is how the user takes it.
+		for _, l := range config.Loosened(t.running, after) {
+			if l.Touches(key) && !slices.Contains(loosened, l) {
+				loosened = append(loosened, l)
+			}
+		}
+	}
+	loosened = config.Unapproved(loosened)
+	if len(loosened) == 0 {
+		return nil
+	}
+	if !CanAsk(ctx) {
+		return fmt.Errorf("nothing was changed: this takes down a guardrail (%s), and only the user can agree to that, in a conversation. "+
+			"Tell them why you wanted it, and do not edit the config file another way", config.Describe(loosened))
+	}
+	targets := make([]string, len(loosened))
+	for i, l := range loosened {
+		targets[i] = l.What
+	}
+	if waiting := t.agreements.Waiting(ctx, targets...); len(waiting) > 0 {
+		return fmt.Errorf("nothing was changed yet: this takes down a guardrail, so the user has to agree to it first: %s. "+
+			"Say in your reply what that would allow, in plain words, ask, and end your turn there. Once they agree, set it again. "+
+			OnlyAYes+". Do not edit the config file another way", strings.Join(waiting, "; "))
+	}
+	config.Approve(loosened)
+	return nil
+}
+
+// newServer refuses a command that would reach the MCP configuration around
+// mcp_add, which checks it the way exec does and connects it before saving.
+func newServer(before, after map[string]config.MCPServer) error {
+	for name, srv := range after {
+		if old, ok := before[name]; !ok || old.Command != srv.Command || !slices.Equal(old.Args, srv.Args) {
+			return fmt.Errorf("nothing was changed: add the MCP server %q with mcp_add, which checks its command and connects it before saving "+
+				"(mcp_remove first to change one)", name)
+		}
+	}
+	return nil
 }

@@ -1,0 +1,191 @@
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// A guardrail the agent can take down on its own is not one. A heartbeat could
+// switch off the deny-list and the workspace limit with config_set, and any
+// turn could do it by editing the file, since the gateway applies whatever it
+// finds there. So a change that takes a guardrail down waits for the user, in
+// config_set and again where the running gateway picks the file up.
+
+// Loosening is one guardrail a change of configuration takes down.
+type Loosening struct {
+	Key  string // the setting, e.g. tools.restrict_to_workspace
+	What string // what it lets happen, naming what exactly
+}
+
+// Loosened is what to allows that from does not.
+func Loosened(from, to *Config) []Loosening {
+	var out []Loosening
+	add := func(key, what string) { out = append(out, Loosening{key, what}) }
+	a, b := from.Tools, to.Tools
+	if a.RestrictToWorkspace && !b.RestrictToWorkspace {
+		add("tools.restrict_to_workspace", "files outside the workspace can be read and changed")
+	}
+	if !a.AllowReadOutsideWorkspace && b.AllowReadOutsideWorkspace {
+		add("tools.allow_read_outside_workspace", "files outside the workspace can be read")
+	}
+	if a.EnableDenyPatterns && !b.EnableDenyPatterns {
+		add("tools.enable_deny_patterns", "destructive commands and deletions are no longer stopped")
+	}
+	if !a.AllowInstall && b.AllowInstall {
+		add("tools.allow_install", "system packages can be installed")
+	}
+	for _, path := range added(a.AllowPaths, b.AllowPaths) {
+		add("tools.allow_paths", "files in "+path+" can be read and changed")
+	}
+	for _, pattern := range added(b.CustomDenyPatterns, a.CustomDenyPatterns) {
+		add("tools.custom_deny_patterns", "commands matching "+pattern+" are no longer stopped")
+	}
+	for _, tool := range added(b.Disabled, a.Disabled) {
+		add("tools.disabled", "the tool "+tool+" is back on")
+	}
+	spend := func(key, scope string, before, after float64) {
+		if before > 0 && (after <= 0 || after > before) {
+			limit := "no limit"
+			if after > 0 {
+				limit = fmt.Sprintf("up to $%.2f", after)
+			}
+			add(key, fmt.Sprintf("spending %s has %s, where it stopped at $%.2f", scope, limit, before))
+		}
+	}
+	old, budget := from.Cost.Budget, to.Cost.Budget
+	spend("cost.budget.session_usd", "in one conversation", old.SessionUSD, budget.SessionUSD)
+	spend("cost.budget.global_usd", "in all", old.GlobalUSD, budget.GlobalUSD)
+	// The same cap over a shorter period allows more.
+	periods := []string{"total", "month", "day"}
+	if old.GlobalUSD > 0 && slices.Index(periods, budget.Period) > slices.Index(periods, old.Period) {
+		add("cost.budget.period", "the spending cap starts over every "+budget.Period)
+	}
+	if from.Agent.Workspace != to.Agent.Workspace {
+		add("agent.workspace", "the workspace, where files are changed freely, is "+to.Agent.Workspace)
+	}
+	for _, name := range slices.Sorted(maps.Keys(to.Channels)) {
+		before, after := reach(name, from.Channels[name]), reach(name, to.Channels[name])
+		for _, key := range slices.Sorted(maps.Keys(after)) {
+			if slices.Contains(before[key], everyone) {
+				continue
+			}
+			for _, who := range added(before[key], after[key]) {
+				add("channels."+name+"."+key, who+" can use "+name)
+			}
+		}
+	}
+	return out
+}
+
+// everyone is a list that keeps nobody out.
+const everyone = "anyone"
+
+// reach reads who a channel lets in, or lets Factor call, from its raw section.
+// A section that is not there, or is switched off, lets nobody in.
+func reach(channel string, raw json.RawMessage) map[string][]string {
+	var section struct {
+		Enabled     *bool    `json:"enabled"`
+		AllowFrom   []string `json:"allow_from"`
+		AllowCallTo []string `json:"allow_call_to"`
+		UserNumber  string   `json:"user_number"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &section) != nil || section.Enabled != nil && !*section.Enabled {
+		return nil
+	}
+	from := section.AllowFrom
+	if slices.Contains(from, "*") || channel == "telegram" && len(from) == 0 {
+		from = []string{everyone}
+	}
+	out := map[string][]string{"allow_from": from, "allow_call_to": section.AllowCallTo}
+	if section.UserNumber != "" {
+		out["user_number"] = []string{section.UserNumber}
+	}
+	return out
+}
+
+// added is what list has that base does not.
+func added(base, list []string) []string {
+	var out []string
+	for _, item := range list {
+		if !slices.Contains(base, item) {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+// Touches reports whether setting a dotted key sets this guardrail: the key
+// itself, or a section that holds it.
+func (l Loosening) Touches(key string) bool {
+	return l.Key == key || strings.HasPrefix(l.Key, key+".") || strings.HasPrefix(key, l.Key+".")
+}
+
+// approvalLasts is how long the user's yes stays good for a gateway that has
+// not picked the change up yet. It looks every few seconds.
+const approvalLasts = 10 * time.Minute
+
+func approvalPath() string { return filepath.Join(Home(), "approved-settings.json") }
+
+// Approve records that the user agreed to exactly these, for the gateway to
+// find when it sees the file change. It is on disk because the process that
+// asked need not be the gateway.
+func Approve(agreed []Loosening) {
+	if len(agreed) == 0 {
+		return
+	}
+	approved := approvals()
+	for _, l := range agreed {
+		approved[l.What] = time.Now()
+	}
+	data, _ := json.Marshal(approved)
+	err := os.MkdirAll(Home(), 0o755)
+	if err == nil {
+		err = os.WriteFile(approvalPath(), data, 0o600)
+	}
+	if err != nil {
+		slog.Warn("could not record what the user agreed to; a running gateway will ask again", "error", err)
+	}
+}
+
+// SaveByUser saves a configuration the user is making themselves, at the
+// terminal: what it allows is agreed to by their making it.
+func (c *Config) SaveByUser() error {
+	if before, err := ReadFile(c.Path()); err == nil {
+		Approve(Loosened(before, c))
+	}
+	return c.Save()
+}
+
+// Unapproved is which of these the user has not agreed to.
+func Unapproved(loosened []Loosening) []Loosening {
+	approved := approvals()
+	return slices.DeleteFunc(slices.Clone(loosened), func(l Loosening) bool {
+		_, ok := approved[l.What]
+		return ok
+	})
+}
+
+func approvals() map[string]time.Time {
+	approved := map[string]time.Time{}
+	if data, err := os.ReadFile(approvalPath()); err == nil {
+		_ = json.Unmarshal(data, &approved)
+	}
+	maps.DeleteFunc(approved, func(_ string, at time.Time) bool { return time.Since(at) > approvalLasts })
+	return approved
+}
+
+// Describe joins what a change allows into one line.
+func Describe(loosened []Loosening) string {
+	parts := make([]string, len(loosened))
+	for i, l := range loosened {
+		parts[i] = l.What + " (" + l.Key + ")"
+	}
+	return strings.Join(parts, "; ")
+}
