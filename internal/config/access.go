@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -74,12 +75,12 @@ func (c *Config) Set(dottedKey string, value any) error {
 		// which names what the caller actually sent.
 		parsed, ok := asJSON(value)
 		if !ok {
-			return err
+			return fmt.Errorf("%q: %w", dottedKey, err)
 		}
 		cur[leaf] = parsed
 		retried, retryErr := fromMap(m, c.path)
 		if retryErr != nil {
-			return err
+			return fmt.Errorf("%q: %w", dottedKey, err)
 		}
 		fresh = retried
 	}
@@ -95,7 +96,10 @@ func fromMap(m map[string]any, path string) (*Config, error) {
 		return nil, err
 	}
 	var fresh Config
-	if err := json.Unmarshal(patched, &fresh); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(patched))
+	// A misspelled key would otherwise be dropped here and reported as set.
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&fresh); err != nil {
 		return nil, fmt.Errorf("value does not fit config schema: %w", err)
 	}
 	fresh.path = path

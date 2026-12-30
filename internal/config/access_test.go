@@ -83,6 +83,14 @@ func TestSet(t *testing.T) {
 		t.Error("descending into a scalar accepted")
 	}
 
+	// A key that does not exist is refused: the write used to report success
+	// and save nothing.
+	for _, key := range []string{"phone.allow_call_to", "provider.modle", "nosuchkey"} {
+		if err := cfg.Set(key, []any{"+15550001111"}); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("Set(%q) = %v, want a refusal naming the key", key, err)
+		}
+	}
+
 	// a new nested section is created on demand
 	if err := cfg.Set("mcp.servers", map[string]any{
 		"gh": map[string]any{"command": "gh-mcp"},

@@ -67,7 +67,7 @@ type configSetTool struct {
 
 func (t *configSetTool) Name() string { return "config_set" }
 func (t *configSetTool) Description() string {
-	return "Set one configuration value by dotted key (e.g. key='heartbeat.interval_minutes', value=15) and persist it to the config file. Under the gateway it applies within seconds — the daemon reloads itself between turns; a plain chat session applies it on the next start. Confirm with the user before changing provider credentials. A proxy address is probed before it is saved, and is never changed from a heartbeat; neither is tools.disabled, which is the user's decision. A change that takes down a guardrail waits for the user's yes. MCP servers are added with mcp_add."
+	return "Set one configuration value by dotted key (e.g. key='heartbeat.interval_minutes', value=15) and persist it to the config file. Under the gateway it applies once this turn is over — the daemon reloads itself between turns — so what depends on the new value waits for the next turn; a plain chat session applies it on the next start. Confirm with the user before changing provider credentials. A proxy address is probed before it is saved, and is never changed from a heartbeat; neither is tools.disabled, which is the user's decision. A change that takes down a guardrail waits for the user's yes. MCP servers are added with mcp_add."
 }
 func (t *configSetTool) Parameters() map[string]any {
 	return map[string]any{
@@ -112,8 +112,9 @@ func (t *configSetTool) Execute(ctx context.Context, args map[string]any) *Resul
 	if err != nil {
 		return Errorf("%v", err)
 	}
-	return Textf("Set %s and saved the config file. A running gateway applies it within seconds by reloading itself; "+
-		"a plain chat session applies it on its next start.", key)
+	return Textf("Set %s and saved the config file. It is not in effect yet: a running gateway reloads itself to apply "+
+		"it once this turn is over, and a plain chat session applies it on its next start. If the user is waiting on "+
+		"something that needs it, do not try that now: end your turn by telling them to ask again in a minute.", key)
 }
 
 // agreed holds a change that takes down a guardrail until the user has said yes
