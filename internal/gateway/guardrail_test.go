@@ -64,26 +64,58 @@ func TestRunHoldsAnEditThatTakesDownAGuardrail(t *testing.T) {
 		t.Fatal(err)
 	}
 	errCh := make(chan error, 1)
-	go func() { errCh <- Run(path) }()
-	if waitForHealth(t, fmt.Sprintf("http://%s/health", net.JoinHostPort(cfg.Gateway.Host, strconv.Itoa(cfg.Gateway.Port))), 20*time.Second) == nil {
-		t.Fatal("gateway never served /health")
+	address := "http://" + net.JoinHostPort(cfg.Gateway.Host, strconv.Itoa(cfg.Gateway.Port))
+	start := func() {
+		t.Helper()
+		go func() { errCh <- Run(path) }()
+		if waitForHealth(t, address+"/health", 20*time.Second) == nil {
+			t.Fatal("gateway never served /health")
+		}
 	}
+	start()
 
+	held := func(when string) {
+		t.Helper()
+		for deadline := time.After(10 * time.Second); ; {
+			select {
+			case message := <-told:
+				if !strings.Contains(message, "not applied") {
+					continue // back after the reload
+				}
+				if !strings.Contains(message, "tools.enable_deny_patterns") {
+					t.Errorf("%s the user was told %q", when, message)
+				}
+			case <-deadline:
+				t.Fatalf("%s the user was not told of the edit", when)
+			}
+			break
+		}
+		select {
+		case err := <-errCh:
+			t.Fatalf("%s the edit was applied (%v)", when, err)
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
 	cfg.Tools.EnableDenyPatterns = false
 	write()
-	select {
-	case message := <-told:
-		if !strings.Contains(message, "tools.enable_deny_patterns") || !strings.Contains(message, "not applied") {
-			t.Errorf("the user was told %q", message)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the user was not told of the edit")
+	held("at first")
+
+	// A reload for any other reason does not bring the edit in with it.
+	resp, err := http.Post(address+"/reload", "", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
+	_ = resp.Body.Close()
 	select {
 	case err := <-errCh:
-		t.Fatalf("the edit was applied (%v)", err)
-	case <-time.After(300 * time.Millisecond):
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the gateway did not reload")
 	}
+	start()
+	held("after a reload")
 
 	next, err := config.Load(path)
 	if err != nil {

@@ -49,8 +49,9 @@ func TestLoosenedNamesWhatAChangeAllows(t *testing.T) {
 		"every chat":        {section("telegram", `{"token":"t"}`), "channels.telegram.allow_from", "anyone"},
 		"one more caller":   {section("phone", `{"user_number":"+34600000001","allow_from":["+34600000002","+1666"]}`), "channels.phone.allow_from", "+1666"},
 		"every caller":      {section("phone", `{"user_number":"+34600000001","allow_from":["*"]}`), "channels.phone.allow_from", "anyone"},
-		"someone to call":   {section("phone", `{"user_number":"+34600000001","allow_from":["+34600000002"],"allow_call_to":["+1900"]}`), "channels.phone.allow_call_to", "+1900"},
+		"someone to call":   {section("phone", `{"user_number":"+34600000001","allow_from":["+34600000002"],"allow_call_to":["+1900"]}`), "channels.phone.allow_call_to", "Factor can call +1900"},
 		"another owner":     {section("phone", `{"user_number":"+1666","allow_from":["+34600000002"]}`), "channels.phone.user_number", "+1666"},
+		"a list for nobody": {section("telegram", `{"token":"t","allow_from":["1","*"]}`), "channels.telegram.allow_from", "* can"},
 		"a new channel":     {section("matrix", `{"allow_from":["@eve"]}`), "channels.matrix.allow_from", "@eve"},
 	} {
 		to := guarded()
@@ -99,6 +100,94 @@ func TestAnApprovalCoversWhatWasAgreedAndLapses(t *testing.T) {
 	}
 	if d := Describe([]Loosening{a, b}); d != "files in /a (tools.allow_paths); files in /b (tools.allow_paths)" {
 		t.Errorf("described as %q", d)
+	}
+}
+
+// A yes to calling somebody is no yes to answering them.
+func TestAgreeingToCallANumberDoesNotLetItCallIn(t *testing.T) {
+	t.Setenv("FACTOR_HOME", t.TempDir())
+	with := func(list string) *Config {
+		c := guarded()
+		c.Channels["phone"] = json.RawMessage(`{"user_number":"+34600000001","allow_from":["+34600000002"` + list + `}`)
+		return c
+	}
+	Approve(Loosened(guarded(), with(`],"allow_call_to":["+1900"]`)))
+	if held := Unapproved(Loosened(guarded(), with(`,"+1900"]`))); len(held) != 1 {
+		t.Errorf("held = %+v, want the number let in", held)
+	}
+}
+
+// A reload keeps holding what the process before it held.
+func TestAReloadStaysOnTheAppliedConfigurationWhileAChangeWaits(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("FACTOR_HOME", home)
+	path := filepath.Join(home, "config.json")
+	writeConfig(t, path, nil)
+	running, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded := func() *Config {
+		t.Helper()
+		cfg, err := LoadHandedOver(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Path() != path {
+			t.Errorf("the path is %q", cfg.Path())
+		}
+		return cfg
+	}
+	writeConfig(t, path, func(c *Config) { c.Tools.EnableDenyPatterns, c.LogLevel = false, "debug" })
+	if loaded().Tools.EnableDenyPatterns {
+		t.Error("a start that is no reload did not take the file")
+	}
+	if err := running.HandOver(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := loaded(); !cfg.Tools.EnableDenyPatterns || cfg.LogLevel == "debug" {
+		t.Error("the reload took a change the user had not agreed to")
+	}
+	if err := loaded().HandOver(); err != nil { // and the reload after it
+		t.Fatal(err)
+	}
+	if !loaded().Tools.EnableDenyPatterns {
+		t.Error("the second reload took it")
+	}
+	if err := os.WriteFile(path, []byte("{half a save"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !loaded().Tools.EnableDenyPatterns {
+		t.Error("a file that cannot be read replaced the running configuration")
+	}
+
+	writeConfig(t, path, func(c *Config) { c.Tools.EnableDenyPatterns = false })
+	next, _ := Load(path)
+	Approve(Loosened(running, next))
+	if loaded().Tools.EnableDenyPatterns {
+		t.Error("the reload kept back what the user agreed to")
+	}
+	DropHandOver()
+	DropHandOver()
+	if _, err := os.Stat(handOverPath()); err == nil {
+		t.Error("the kept configuration outlived the reload")
+	}
+}
+
+func TestAConfigurationWithNoFileIsHandedOver(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("FACTOR_HOME", home)
+	path := filepath.Join(home, "config.json")
+	running, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := running.HandOver(); err != nil {
+		t.Fatal(err)
+	}
+	writeConfig(t, path, func(c *Config) { c.Tools.EnableDenyPatterns = false })
+	if cfg, err := LoadHandedOver(path); err != nil || !cfg.Tools.EnableDenyPatterns {
+		t.Errorf("the defaults were not kept: %v", err)
 	}
 }
 

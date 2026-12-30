@@ -96,13 +96,14 @@ func Run(configPath string) error {
 }
 
 func serve(configPath string) (bool, error) {
-	cfg, err := config.Load(configPath)
+	cfg, err := config.LoadHandedOver(configPath)
 	if err != nil {
 		return false, err
 	}
 	if err := writePidFile(); err != nil {
 		return false, err
 	}
+	config.DropHandOver()
 	defer func() { _ = os.Remove(pidPath()) }()
 
 	// The binary an earlier upgrade replaced is only removable once nothing is
@@ -157,9 +158,9 @@ func serve(configPath string) (bool, error) {
 		}
 		if held := config.Unapproved(config.Loosened(cfg, next)); len(held) > 0 {
 			slog.Warn("config changed on disk in a way that takes down a guardrail; keeping the running one until the user agrees. "+
-				"Restarting the gateway applies the file as it is", "allows", config.Describe(held))
+				"Stopping and starting the gateway applies the file as it is", "allows", config.Describe(held))
 			return notApplied("it takes down a guardrail: " + config.Describe(held) +
-				". If you want that, tell me to set it and say yes when I ask, or restart the gateway yourself. If it was not you, put the file back")
+				". If you want that, tell me to set it and say yes when I ask, or stop and start the gateway yourself. If it was not you, put the file back")
 		}
 		slog.Info("config changed on disk; reloading to apply it", "sections", sections)
 		request(configReloadPrefix+strings.Join(sections, ", "), upgrade.Target{})
@@ -343,6 +344,9 @@ func serve(configPath string) (bool, error) {
 		reloading = ctx.Err() == nil
 		if reloading {
 			noteRestart(req, a.Loop.LastChannel, manager.Serves)
+			if err := cfg.HandOver(); err != nil {
+				slog.Warn("could not keep the running configuration for the reload; it applies the file as it is", "error", err)
+			}
 		}
 		cancel()
 	}

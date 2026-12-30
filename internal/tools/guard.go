@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/cyqlelabs/factor/internal/config"
 )
 
 // PathGuard enforces the workspace restriction for file access. It is a
@@ -134,6 +136,9 @@ func (g *PathGuard) CheckWrite(path string) (string, error) {
 	resolved, err := g.Resolve(path)
 	if err != nil {
 		return "", err
+	}
+	if filepath.Base(resolved) == config.ApprovalsFile && filepath.Dir(resolved) == canonical(config.Home()) {
+		return "", fmt.Errorf("write denied: %s", onlyTheUserAgrees)
 	}
 	if g.restrict && !g.inside(resolved) {
 		return "", fmt.Errorf("write outside workspace denied: %s (workspace: %s)", resolved, g.workspace)
