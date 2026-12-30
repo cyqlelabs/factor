@@ -5,10 +5,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cyqlelabs/factor/internal/channel"
 	"github.com/cyqlelabs/factor/internal/decision"
+	"github.com/cyqlelabs/factor/internal/memory"
 	"github.com/cyqlelabs/factor/internal/provider"
+	"github.com/cyqlelabs/factor/internal/skills"
 )
 
 // recordedSpeech is a connector's Speech that writes down what it was told.
@@ -209,5 +212,34 @@ func TestContinuation(t *testing.T) {
 		if rest != c.rest || ok != c.ok {
 			t.Errorf("continuation(%q, %q) = %q, %v; want %q, %v", c.said, c.text, rest, ok, c.rest, c.ok)
 		}
+	}
+}
+
+// heldEngine never answers a recall before its turn gives up on it.
+type heldEngine struct{ *fakeEngine }
+
+func (heldEngine) Recall(ctx context.Context, _ string, _ int, _ float64, _ memory.Scope) ([]memory.Memory, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// Whoever asked out loud hears a slow memory as silence, so the turn starts
+// without it. A written turn waits.
+func TestASpokenTurnStartsWithoutASlowMemory(t *testing.T) {
+	h := newHarness(t)
+	ambient := memory.NewAmbient(heldEngine{h.engine}, 5, 0.3, 5, 500, 500, nil, memory.SpacePolicy{})
+	ambient.RecallTimeout = 3 * time.Second
+	builder := NewContextBuilder(h.loop.cfg, skills.NewLoader(t.TempDir()), ambient)
+
+	spoken := channel.WithSpeech(context.Background(), &recordedSpeech{})
+	started := time.Now()
+	if got := builder.TurnContext(spoken, nil, "hola", 0); !strings.Contains(got, "still being looked up") {
+		t.Errorf("a spoken turn was told %q", got)
+	}
+	if waited := time.Since(started); waited >= ambient.RecallTimeout {
+		t.Errorf("a spoken turn waited %v", waited)
+	}
+	if got := builder.TurnContext(context.Background(), nil, "hola", 0); !strings.Contains(got, "could not be consulted") {
+		t.Errorf("a written turn was told %q", got)
 	}
 }

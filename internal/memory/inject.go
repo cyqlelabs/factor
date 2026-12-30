@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/provider"
@@ -138,6 +139,13 @@ type Ambient struct {
 	audienceMu   sync.Mutex
 	lastAudience map[string]string
 	bridgeNow    chan struct{}
+
+	// spokenMu guards spoken, the last lookup of each spoken conversation, kept
+	// until a question has used it. spokenSlow says the last one took longer
+	// than a question waits.
+	spokenMu   sync.Mutex
+	spoken     map[string]*lookup
+	spokenSlow atomic.Bool
 }
 
 func NewAmbient(engine Engine, topK int, minConfidence float64, queryMsgs, queryMaxChars, injectMaxChars int, ignorePatterns []string, spaces SpacePolicy) *Ambient {
@@ -151,6 +159,7 @@ func NewAmbient(engine Engine, topK int, minConfidence float64, queryMsgs, query
 		Spaces:         spaces,
 		lastAudience:   map[string]string{},
 		bridgeNow:      make(chan struct{}, 1),
+		spoken:         map[string]*lookup{},
 	}
 	for _, p := range ignorePatterns {
 		if re, err := regexp.Compile(p); err == nil {
@@ -205,39 +214,138 @@ func (a *Ambient) ignored(content string) bool {
 // log and never block a reply — but a turn that runs without its memory is
 // told so, since an empty recall reads as an empty past.
 func (a *Ambient) MemoryPrompt(ctx context.Context, history []provider.Message, current string) string {
+	l := a.startLookup(ctx, history, current)
+	if l == nil {
+		return ""
+	}
+	<-l.done
+	return a.present(ctx, l)
+}
+
+// spokenWait is how long a spoken question waits for its memory. The person
+// asking hears every bit of it as silence, and on a machine where a lookup
+// takes several seconds they heard that silence before every answer.
+const spokenWait = 500 * time.Millisecond
+
+// SpokenMemoryPrompt is MemoryPrompt for a turn whose reply is being listened
+// for. What is not found in time counts for the next question in the same
+// conversation instead of delaying this one, and a machine that was late the
+// last time is not waited for at all. A conversation has one lookup running at
+// a time, or a slow machine would only fall further behind.
+func (a *Ambient) SpokenMemoryPrompt(ctx context.Context, history []provider.Message, current string) string {
+	if a == nil {
+		return ""
+	}
+	tc := tools.ToolContextFrom(ctx)
+	// The audience is part of the conversation: what was found for somebody
+	// alone is not for the room that walked in since.
+	key := tc.SessionKey + "\x00" + tc.Audience
+	a.spokenMu.Lock()
+	last := a.spoken[key]
+	a.spokenMu.Unlock()
+	now := last
+	if last == nil || last.finished() {
+		started := time.Now()
+		// It outlives a question that is talked over.
+		now = a.startLookup(context.WithoutCancel(ctx), history, current)
+		if now == nil {
+			return ""
+		}
+		a.keepSpoken(key, now)
+		go func() {
+			<-now.done
+			a.spokenSlow.Store(time.Since(started) > spokenWait)
+		}()
+	}
+	if !a.spokenSlow.Load() {
+		select {
+		case <-now.done:
+		case <-ctx.Done():
+		case <-time.After(spokenWait):
+		}
+	}
+	if now.finished() {
+		a.keepSpoken(key, nil)
+		return a.present(ctx, now)
+	}
+	if last != nil && last.finished() && last.err == nil {
+		return a.present(ctx, last)
+	}
+	return memoryLate
+}
+
+// keepSpoken holds a conversation's last lookup, or drops it when l is nil.
+func (a *Ambient) keepSpoken(key string, l *lookup) {
+	a.spokenMu.Lock()
+	defer a.spokenMu.Unlock()
+	if l == nil {
+		delete(a.spoken, key)
+		return
+	}
+	a.spoken[key] = l
+}
+
+// lookup is one search of memory for one question. mems and err are only read
+// once done is closed.
+type lookup struct {
+	done  chan struct{}
+	scope Scope
+	mems  []Memory
+	err   error
+}
+
+func (l *lookup) finished() bool {
+	select {
+	case <-l.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// startLookup begins the search a question calls for, or returns nil where it
+// calls for none.
+func (a *Ambient) startLookup(ctx context.Context, history []provider.Message, current string) *lookup {
 	// Memory that is off says nothing; memory that is down says so below.
 	if a == nil || a.Engine == nil || (!a.Engine.Healthy() && !a.Engine.Enabled()) {
-		return ""
+		return nil
 	}
 	query := BuildRecallQuery(history, current, a.QueryMsgs, a.QueryMaxChars)
 	if query == "" {
-		return ""
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, a.recallTimeout())
-	defer cancel()
 	// The loop stamps the turn's ToolContext on ctx before building the
 	// system prompt, so the channel is already here — no signature change.
 	tc := tools.ToolContextFrom(ctx)
 	scope, recall := a.scope(tc.Channel, tc.Audience)
 	if !recall {
-		return ""
+		return nil
 	}
-	quiet := a.attender()
-	var mems []Memory
-	err := errors.New("the memory engine is not healthy")
-	if a.Engine.Healthy() {
-		mems, err = a.recall(ctx, quiet, query, strings.TrimSpace(current), scope)
-	}
-	if err != nil {
+	l := &lookup{done: make(chan struct{}), scope: scope, err: errors.New("the memory engine is not healthy")}
+	go func() {
+		defer close(l.done)
+		ctx, cancel := context.WithTimeout(ctx, a.recallTimeout())
+		defer cancel()
+		if a.Engine.Healthy() {
+			l.mems, l.err = a.recall(ctx, a.attender(), query, strings.TrimSpace(current), scope)
+		}
+	}()
+	return l
+}
+
+// present writes what a lookup found for the model to read, and records on the
+// turn that it was shown.
+func (a *Ambient) present(ctx context.Context, l *lookup) string {
+	if l.err != nil {
 		// The turn goes on without its memory, which is the right call —
 		// but it has to know. Silent, the model reads an empty recall as
 		// "nothing was ever saved" and rebuilds what it learned last week,
 		// and nobody finds out the engine was down until the pattern
 		// repeats. The record on the turn is what the drift bands count.
-		trace.TurnFrom(ctx).Event(trace.EventRecallFailed, err.Error())
+		trace.TurnFrom(ctx).Event(trace.EventRecallFailed, l.err.Error())
 		return memoryUnavailable
 	}
-	if ids := shownIDs(mems); len(ids) > 0 {
+	if ids := shownIDs(l.mems); len(ids) > 0 {
 		// The turn's record names what it was shown, so the record can
 		// later say which memories a use-based /reinforce would have
 		// credited: the shown ids on a turn nobody corrected.
@@ -246,11 +354,11 @@ func (a *Ambient) MemoryPrompt(ctx context.Context, history []provider.Message, 
 		// itself, not the user returning to a subject, so it raises
 		// nobody's attention. Scheduled tasks and jobs do: the user asked
 		// for them.
-		if quiet != nil && tc.Channel != "system" {
-			go a.attend(quiet, ids, scope.Space)
+		if quiet := a.attender(); quiet != nil && tools.ToolContextFrom(ctx).Channel != "system" {
+			go a.attend(quiet, ids, l.scope.Space)
 		}
 	}
-	return FormatMemories(mems, a.InjectMaxChars)
+	return FormatMemories(l.mems, a.InjectMaxChars)
 }
 
 // attender is the engine's quiet-recall half when the engine can honour it,
@@ -296,6 +404,11 @@ func (a *Ambient) recallTimeout() time.Duration {
 const memoryUnavailable = "# Memory\n\nLong-term memory could not be consulted this turn: the memory engine did not answer. " +
 	"Nothing from past sessions is available right now, so an empty recall is not evidence that something was never learned. " +
 	"Check the skills catalog and the workspace files before assuming you are starting from scratch."
+
+// memoryLate is what a spoken turn is told when its memory is still being
+// looked up as it starts.
+const memoryLate = "# Memory\n\nWhat past sessions hold on this is still being looked up, so nothing from them is here. " +
+	"Answer without it. Use the recall tool only if the user is asking about something from the past."
 
 // recall asks twice and interleaves the answers: once with the turn's own
 // message, once with the conversation tail behind it. Neither query serves

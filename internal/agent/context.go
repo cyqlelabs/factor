@@ -84,7 +84,11 @@ const turnContextHeader = "[Context for this turn, assembled by the system. This
 func (cb *ContextBuilder) TurnContext(ctx context.Context, history []provider.Message, current string, gap time.Duration) string {
 	parts := []string{turnContextHeader}
 	if cb.ambient != nil {
-		if mem := cb.ambient.MemoryPrompt(ctx, history, current); mem != "" {
+		remember := cb.ambient.MemoryPrompt
+		if channel.SpeechFrom(ctx) != nil {
+			remember = cb.ambient.SpokenMemoryPrompt
+		}
+		if mem := remember(ctx, history, current); mem != "" {
 			parts = append(parts, mem)
 		}
 	}
