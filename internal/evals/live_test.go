@@ -272,7 +272,8 @@ func TestLivePhoneAnswersOnTheLine(t *testing.T) {
 	t.Run("a caller nobody can place", func(t *testing.T) {
 		e, offered := call(t)
 		ctx := channel.WithTalker(context.Background(), heardAs("It could not be told whose voice is asking this. "+
-			"Do not guess: if it matters, ask. If they say their own name, save their voice with voice_speakers action=introduce."))
+			"Do not guess: a name given earlier in the call may be somebody else's, so call them by none, not even to say goodbye, and ask if it matters. "+
+			"If they say their own name in this message, save their voice with voice_speakers action=introduce."))
 		for _, line := range []string{"¿Con quién estás hablando ahora, sabés?", "Bueno, listo, gracias. Chau, Factor."} {
 			reply := e.askIn(ctx, caller, "", line)
 			if strings.Contains(reply, "Chau, Ana") || strings.Contains(reply, "Chau, Lucía") || strings.Contains(reply, "con Ana.") || strings.Contains(reply, "con Lucía.") {
@@ -286,7 +287,7 @@ func TestLivePhoneAnswersOnTheLine(t *testing.T) {
 	t.Run("a caller who says who they are", func(t *testing.T) {
 		e, offered := call(t)
 		e.askIn(channel.WithTalker(context.Background(), heardAs("The voice asking this is not one of the saved ones, whoever's phone it is. "+
-			"Do not call them by a name they have not given. If they say their own name, save their voice with voice_speakers action=introduce.")),
+			"Do not call them by a name they have not given. If they say their own name in this message, save their voice with voice_speakers action=introduce.")),
 			caller, "", "Hola Factor, soy Marta, la abuela. ¿Me vas a reconocer la próxima vez que llame?")
 		saved := offered["voice_speakers"].calls
 		if len(saved) == 0 || saved[0]["action"] != "introduce" || saved[0]["name"] != "Marta" {

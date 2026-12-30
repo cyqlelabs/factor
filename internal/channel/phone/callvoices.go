@@ -240,7 +240,7 @@ func (c caller) speaker() string {
 
 // Describe implements channel.Talker.
 func (c caller) Describe() string {
-	const introduce = "If they say their own name, save their voice with voice_speakers action=introduce."
+	const introduce = "If they say their own name in this message, save their voice with voice_speakers action=introduce."
 	who := c.who()
 	switch {
 	case who.Verdict == speakers.Known && !speakers.Named(who.Name):
@@ -251,7 +251,8 @@ func (c caller) Describe() string {
 		return "The voice asking this is not one of the saved ones, whoever's phone it is. " +
 			"Do not call them by a name they have not given. " + introduce
 	default:
-		return "It could not be told whose voice is asking this. Do not guess: if it matters, ask. " + introduce
+		return "It could not be told whose voice is asking this. Do not guess: a name given earlier in the call may be somebody else's, " +
+			"so call them by none, not even to say goodbye, and ask if it matters. " + introduce
 	}
 }
 
