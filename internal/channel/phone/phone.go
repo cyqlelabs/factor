@@ -82,6 +82,8 @@ func New(cfg Config, b *bus.MessageBus) (*Phone, error) {
 		lineFree:   3 * time.Second,
 	}
 	p.bridge = newBridge(p.token, cfg.Language, cfg.inboundAllowed, publish)
+	p.bridge.owner = cfg.UserNumber
+	p.bridge.longest = time.Duration(cfg.MaxCallMinutes+1) * time.Minute
 	p.shell = newSupervisor(cfg, p.home, p.token, p.shellConfig)
 	if cfg.managedSpeech() {
 		p.speech = newSpeechSupervisor(cfg.SpeechServer, p.home, cfg.Language, p.token,
@@ -341,7 +343,7 @@ func (p *Phone) callLater(after time.Duration, to, goal, firstMessage string, fr
 		}
 		if _, err := p.placeCall(ctx, to, goal, firstMessage, from); err != nil {
 			slog.Error("could not place a call that was arranged", "to", to, "error", p.redact(err))
-			p.bridge.report(from, to, "failed", "", "")
+			p.bridge.report(from, "", to, "failed", "", "")
 		}
 	}()
 }

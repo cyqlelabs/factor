@@ -230,6 +230,157 @@ func TestTheOwnerCallsIn(t *testing.T) {
 	}
 }
 
+// Asked on a call to hang up and call somebody else, Factor calls them. The
+// model left their number out, and the user's own phone rang again, with the
+// message meant for the other person and an apology for a wrong number.
+func TestSomebodyElseIsCalledAfterTheUser(t *testing.T) {
+	const goal, toAna = "avisarle que la cena es a las nueve", "Hola Ana, la cena es a las nueve."
+	callMarta := askedToCall(func(asked) answer { return say("Se lo digo.") })
+	w := start(t, setting{noVoice: true}, func(a asked) answer {
+		switch {
+		case a.says("Outbound call to " + ownerNumber):
+			return use("phone_call", map[string]any{"goal": goal, "first_message": opening})
+		case a.result && strings.Contains(a.told, `missing required argument "to"`):
+			return use("phone_call", map[string]any{"goal": goal, "first_message": opening, "to": martaNumber})
+		case a.says("llamame"):
+			return use("phone_call", map[string]any{"goal": goal, "first_message": toAna, "to": "owner"})
+		case a.says("Cortá"):
+			return use("phone_hang_up", map[string]any{"goodbye": "Dale, ahora la llamo."})
+		}
+		return callMarta(a)
+	})
+	w.telegram.write("llamame y contame de la cena")
+	w.telegram.next(t, "Ana", "La estoy llamando")
+	owner := w.phones.rings(ownerNumber)
+	owner.hears(toAna)
+	owner.isQuiet()
+	owner.says("Cortá y llamá a Marta, y decile lo mismo")
+	owner.hears("ahora la llamo")
+	owner.isHungUp()
+
+	marta := w.phones.rings(martaNumber)
+	w.telegram.next(t, "Ana", "La estoy llamando")
+	marta.hears(opening)
+	marta.isQuiet()
+	marta.says("Decile que llego a las diez")
+	marta.hears("Se lo digo")
+	marta.isQuiet()
+	marta.end()
+	w.telegram.next(t, "Ana", "Hablé con Marta")
+	w.telegram.nothingMore(t, "Ana")
+	w.phones.ringsNobodyElse()
+}
+
+// The user's own phone is rung by mistake and Marta's right after it, so the
+// first call is reported while the second is up. The model took "I'm not Marta"
+// for what was said on Marta's number, and told the user that it was wrong.
+func TestAReportIsNotTakenForTheOtherCall(t *testing.T) {
+	const goal = "avisarle que la cena es a las nueve"
+	call := func(to string) answer {
+		return use("phone_call", map[string]any{"goal": goal, "first_message": opening, "to": to})
+	}
+	w := start(t, setting{noVoice: true}, func(a asked) answer {
+		switch {
+		case a.says("Outbound call to " + ownerNumber):
+			return say("Llamé a tu teléfono por error.")
+		case a.says("Outbound call to " + martaNumber):
+			return say("Hablé con Marta.")
+		case a.says("llamá a Marta"):
+			return call("owner")
+		case a.result && strings.HasPrefix(a.told, "Dialling "+ownerNumber):
+			return call(martaNumber)
+		case a.result && strings.HasPrefix(a.told, "Dialling "+martaNumber):
+			return say("La estoy llamando.")
+		case a.says("No soy Marta"):
+			return use("phone_hang_up", map[string]any{"goodbye": "Perdón, me equivoqué de número."})
+		case a.says("llego a las diez"):
+			return say("Se lo digo.")
+		}
+		return say("?")
+	})
+	w.telegram.write("llamá a Marta y avisale de la cena")
+	owner := w.phones.rings(ownerNumber)
+	marta := w.phones.rings(martaNumber)
+	w.telegram.next(t, "Ana", "La estoy llamando")
+	owner.hears(opening)
+	// The same words, so they were rendered once for both.
+	eventually(t, "the opening on Marta's phone", func() bool { return marta.sounds.Load() > 0 })
+	owner.isQuiet()
+	marta.isQuiet()
+
+	owner.says("No soy Marta, este es mi número")
+	owner.hears("me equivoqué de número")
+	owner.isHungUp()
+	w.telegram.next(t, "Ana", "Llamé a tu teléfono por error")
+	first := w.model.once(t, "Outbound call to "+ownerNumber).told
+	for _, want := range []string{"the user's own phone", "No soy Marta", martaNumber, "has not been reported yet"} {
+		if !strings.Contains(first, want) {
+			t.Errorf("the report of the first call does not say %q: %q", want, first)
+		}
+	}
+
+	marta.isStillUp()
+	marta.says("Decile que llego a las diez")
+	marta.hears("Se lo digo")
+	marta.isQuiet()
+	marta.end()
+	w.telegram.next(t, "Ana", "Hablé con Marta")
+	second := w.model.once(t, "Outbound call to "+martaNumber).told
+	if !strings.Contains(second, "them: Decile que llego a las diez") {
+		t.Errorf("Marta's words are not told apart from the user's: %q", second)
+	}
+	for _, wrong := range []string{ownerNumber, "own phone", "No soy Marta", "not been reported"} {
+		if strings.Contains(second, wrong) {
+			t.Errorf("the report of the second call says %q: %q", wrong, second)
+		}
+	}
+	w.telegram.nothingMore(t, "Ana")
+	w.phones.ringsNobodyElse()
+}
+
+// The user calls in and has somebody else called, who is rung while the user
+// is still on the line. How it went is written to the user, who has hung up.
+func TestTheOwnerCallsInToHaveSomebodyCalled(t *testing.T) {
+	callMarta := askedToCall(func(asked) answer { return say("Se lo digo.") })
+	w := start(t, setting{noVoice: true}, func(a asked) answer {
+		switch {
+		case a.says("buen día"):
+			return say("Buen día, Ana.")
+		case a.says("Outbound call to " + martaNumber):
+			return use("message_user", map[string]any{"message": "Hablé con Marta: llega a las diez."})
+		}
+		return callMarta(a)
+	})
+	w.telegram.write("buen día")
+	w.telegram.next(t, "Ana", "Buen día, Ana")
+	owner := w.phones.call(ownerNumber)
+	owner.hears(greeting)
+	owner.isQuiet()
+	before := owner.sounds.Load()
+	owner.says("Por favor llamá a Marta y avisale de la cena")
+	marta := w.phones.rings(martaNumber)
+	// In either order: her opening is rendered while her phone rings.
+	first, second := owner.speech.next(t, "one of them", ""), owner.speech.next(t, "the other", "")
+	if both := first + second; !strings.Contains(both, "La estoy llamando") || !strings.Contains(both, opening) {
+		t.Fatalf("the two of them heard %q", both)
+	}
+	eventually(t, "the answer to the user", func() bool { return owner.sounds.Load() > before })
+	eventually(t, "the opening", func() bool { return marta.sounds.Load() > 0 })
+	owner.isQuiet()
+	owner.isStillUp()
+	owner.end()
+	marta.isQuiet()
+	marta.says("Decile que llego a las diez")
+	marta.hears("Se lo digo")
+	marta.isQuiet()
+	marta.end()
+	w.telegram.next(t, "Ana", "Hablé con Marta: llega a las diez")
+	w.phones.ringsNobodyElse()
+	if outcome := w.model.once(t, "Outbound call to"); !strings.Contains(outcome.told, "llego a las diez") {
+		t.Errorf("what Marta said never reached Ana's Factor: %q", outcome.told)
+	}
+}
+
 // Talking over an answer stops it at once and is answered instead.
 func TestACallerTalksOverAnAnswer(t *testing.T) {
 	long := strings.Repeat("Esto sigue y sigue un buen rato más. ", 8)

@@ -108,7 +108,7 @@ func TestPhoneSMSSends(t *testing.T) {
 	p, twilio, _ := newTestPhone(t, func(c *Config) { c.AllowCallTo = []string{"+15550003333"} })
 	sms := toolNamed(t, p, "phone_sms")
 
-	res := sms.Execute(context.Background(), map[string]any{"message": "on my way"})
+	res := sms.Execute(context.Background(), map[string]any{"message": "on my way", "to": "owner"})
 	if res.IsError {
 		t.Fatalf("phone_sms failed: %s", res.ForLLM)
 	}
@@ -138,7 +138,8 @@ func TestPhoneSMSRefusesWhatItShould(t *testing.T) {
 		args    map[string]any
 		wantErr string
 	}{
-		{"empty message", map[string]any{"message": "   "}, "nothing to send"},
+		{"empty message", map[string]any{"message": "   ", "to": "owner"}, "nothing to send"},
+		{"nobody named", map[string]any{"message": "hi"}, `"owner"`},
 		{"number outside the allowlist", map[string]any{"message": "hi", "to": "+15559999999"}, "outbound allowlist"},
 		{"not a phone number", map[string]any{"message": "hi", "to": "the office"}, "E.164"},
 	}
@@ -162,7 +163,7 @@ func TestPhoneSMSNeverLeaksTheCarrierToken(t *testing.T) {
 	p, twilio, _ := newTestPhone(t, nil)
 	twilio.fail(http.StatusUnauthorized, `{"message":"authenticate with twilio-secret","code":20003}`)
 
-	res := toolNamed(t, p, "phone_sms").Execute(context.Background(), map[string]any{"message": "hi"})
+	res := toolNamed(t, p, "phone_sms").Execute(context.Background(), map[string]any{"message": "hi", "to": "owner"})
 	if !res.IsError {
 		t.Fatal("a rejected message was reported as sent")
 	}
@@ -182,7 +183,7 @@ func TestPhoneCallDialsAndRemembersItsOrigin(t *testing.T) {
 		Channel: "telegram", ChatID: "42", SessionKey: "telegram:42",
 	})
 	res := call.Execute(ctx, map[string]any{
-		"goal": "ask whether tuesday works", "first_message": "hi, quick question",
+		"goal": "ask whether tuesday works", "first_message": "hi, quick question", "to": "Owner",
 	})
 	if res.IsError {
 		t.Fatalf("phone_call failed: %s", res.ForLLM)
@@ -217,8 +218,8 @@ func TestACallAnotherAgentAskedForEndsWithItsTask(t *testing.T) {
 	call := toolNamed(t, p, "phone_call")
 	remote := tools.WithToolContext(context.Background(), tools.ToolContext{Channel: "a2a", ChatID: "peer:ctx"})
 	for name, args := range map[string]map[string]any{
-		"at once": {"goal": "say hello"},
-		"later":   {"goal": "say hello", "after_seconds": 1},
+		"at once": {"goal": "say hello", "to": "owner"},
+		"later":   {"goal": "say hello", "to": "owner", "after_seconds": 1},
 	} {
 		dialled := len(shell.placed())
 		told := make(chan *tools.Result, 1)
@@ -244,7 +245,7 @@ func TestACallAnotherAgentAskedForEndsWithItsTask(t *testing.T) {
 	}
 
 	dialled := len(shell.placed())
-	if res := call.Execute(remote, map[string]any{"goal": "wake up", "after_seconds": 1800}); !res.IsError ||
+	if res := call.Execute(remote, map[string]any{"goal": "wake up", "to": "owner", "after_seconds": 1800}); !res.IsError ||
 		!strings.Contains(res.ForLLM, "when the call is due") || len(shell.placed()) != dialled {
 		t.Errorf("a task was held for half an hour: %+v", res)
 	}
@@ -280,7 +281,7 @@ func TestPhoneCallsBackOnceTheyHangUp(t *testing.T) {
 
 	ctx, hangUp := context.WithCancel(tools.WithToolContext(context.Background(),
 		tools.ToolContext{Channel: "phone", ChatID: owner}))
-	res := toolNamed(t, p, "phone_call").Execute(ctx, map[string]any{"goal": "call back"})
+	res := toolNamed(t, p, "phone_call").Execute(ctx, map[string]any{"goal": "call back", "to": "owner"})
 	if res.IsError || !strings.Contains(res.ForLLM, "once they have hung up") {
 		t.Fatalf("phone_call = %+v", res)
 	}
@@ -297,10 +298,10 @@ func TestPhoneCallsBackOnceTheyHangUp(t *testing.T) {
 func TestPhoneCallsLater(t *testing.T) {
 	p, _, shell := newTestPhone(t, nil)
 	call := toolNamed(t, p, "phone_call")
-	if res := call.Execute(context.Background(), map[string]any{"goal": "wake up", "after_seconds": 3601}); !res.IsError {
+	if res := call.Execute(context.Background(), map[string]any{"goal": "wake up", "to": "owner", "after_seconds": 3601}); !res.IsError {
 		t.Error("a call was held in memory for over an hour")
 	}
-	if res := call.Execute(context.Background(), map[string]any{"goal": "wake up", "after_seconds": 1}); res.IsError {
+	if res := call.Execute(context.Background(), map[string]any{"goal": "wake up", "to": "owner", "after_seconds": 1}); res.IsError {
 		t.Fatalf("phone_call = %+v", res)
 	}
 	if len(shell.placed()) != 0 {
@@ -351,6 +352,12 @@ func TestPhoneCallRefusesWhatItShould(t *testing.T) {
 	if res := call.Execute(context.Background(), map[string]any{"goal": "  "}); !res.IsError {
 		t.Error("a call with no purpose was accepted")
 	}
+	// Asked to call somebody else, a model left the number out, and the user's own
+	// phone rang with the message meant for them.
+	if res := call.Execute(context.Background(), map[string]any{"goal": "tell Marta that dinner is at nine"}); !res.IsError ||
+		!strings.Contains(res.ForLLM, `"owner"`) {
+		t.Errorf("a call to nobody in particular = %+v", res)
+	}
 	res := call.Execute(context.Background(), map[string]any{"goal": "chat", "to": "+15559999999"})
 	if !res.IsError || !strings.Contains(res.ForLLM, "outbound allowlist") {
 		t.Errorf("dialling a stranger = %+v", res)
@@ -364,7 +371,7 @@ func TestPhoneCallReportsAVoiceShellThatCannotDial(t *testing.T) {
 	p, _, shell := newTestPhone(t, nil)
 	p.shell.setDown("Patter is not installed and auto_install is off")
 
-	res := toolNamed(t, p, "phone_call").Execute(context.Background(), map[string]any{"goal": "chat"})
+	res := toolNamed(t, p, "phone_call").Execute(context.Background(), map[string]any{"goal": "chat", "to": "owner"})
 	if !res.IsError {
 		t.Fatal("a call was placed with the voice shell down")
 	}
@@ -380,7 +387,7 @@ func TestPhoneCallSurfacesACarrierRefusal(t *testing.T) {
 	p, _, shell := newTestPhone(t, nil)
 	shell.refuse = true
 
-	res := toolNamed(t, p, "phone_call").Execute(context.Background(), map[string]any{"goal": "chat"})
+	res := toolNamed(t, p, "phone_call").Execute(context.Background(), map[string]any{"goal": "chat", "to": "owner"})
 	if !res.IsError {
 		t.Fatal("a refused call was reported as dialling")
 	}

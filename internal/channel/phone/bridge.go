@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -58,6 +60,7 @@ type callInfo struct {
 	Opening   string // the words the call opened with, where it was given any
 	Origin    origin
 	placed    bool // Factor dialled it: the shell calling it outbound is not enough
+	at        time.Time
 	begun     bool // its first turn was handed to the model already
 	goodbye   bool // Factor said goodbye, and they have said nothing since
 	voices    lineVoices
@@ -84,6 +87,8 @@ const (
 
 type bridge struct {
 	token   string
+	owner   string        // the user's own number
+	longest time.Duration // no call is up for longer
 	allow   func(number string) bool
 	publish func(bus.InboundMessage) bool
 	apology string
@@ -808,6 +813,7 @@ func (b *bridge) registerOutbound(callID, to, goal, opening string, from origin)
 		Opening:   opening,
 		Origin:    from,
 		placed:    true,
+		at:        time.Now(),
 	}
 }
 
@@ -889,7 +895,7 @@ func (b *bridge) callEnded(ev callEvent) {
 		if status == "completed" && goodbye {
 			status = statusHungUp
 		}
-		b.report(info.Origin, info.To, status, ev.Transcript, voice)
+		b.report(info.Origin, ev.CallID, info.To, status, ev.Transcript, voice)
 	}
 	if b.voices == nil {
 		report("")
@@ -938,15 +944,19 @@ func (b *bridge) afterCall(ctx context.Context) channel.Talker {
 
 // report tells whoever asked for a call how it went. An inbound call has
 // nobody to tell: the conversation already happened.
-func (b *bridge) report(asked origin, to, status, transcript, voice string) {
+func (b *bridge) report(asked origin, callID, to, status, transcript, voice string) {
+	if to != b.owner {
+		transcript = theirLine.ReplaceAllString(transcript, "them: ")
+	}
+	call, note := b.describe(to, callID), strings.TrimSpace(voice+"\n\n"+b.unreported(asked))
 	if asked.outcome != nil {
-		asked.outcome <- callOutcome(to, status, transcript, voice)
+		asked.outcome <- callOutcome(call, status, transcript, note)
 		return
 	}
 	if asked.Channel == "" {
 		return
 	}
-	content := outcomeReport(to, status, transcript, voice)
+	content := outcomeReport(call, status, transcript, note)
 	if asked.Channel == "phone" {
 		content += "\nWhoever asked for it is off the line, and what you answer here may never reach them: " +
 			"if they are waiting on this call, write to them with message_user."
@@ -958,6 +968,46 @@ func (b *bridge) report(asked origin, to, status, transcript, voice string) {
 		Time:    time.Now(),
 		System:  true, // never the user speaking: must not answer a standing ask_user
 	})
+}
+
+// theirLine is the shell's name for whoever is at the other end, who is the
+// user only on the user's own phone.
+var theirLine = regexp.MustCompile(`(?m)^user: `)
+
+// describe names a call the way the model has to tell it from the next one: two
+// numbers a digit apart are the same number to it.
+func (b *bridge) describe(number, callID string) string {
+	var about []string
+	if number == b.owner {
+		about = append(about, "the user's own phone")
+	}
+	if callID != "" {
+		about = append(about, "call "+callID)
+	}
+	if len(about) == 0 {
+		return number
+	}
+	return number + " (" + strings.Join(about, ", ") + ")"
+}
+
+// unreported names the other calls a conversation has placed and not heard the
+// end of, or nothing. A voice shell that died took the end of its calls with it,
+// so one is only waited for as long as a call can last.
+func (b *bridge) unreported(asked origin) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var up []string
+	for id, info := range b.calls {
+		if info.placed && info.Origin.chat() == asked.chat() && (b.longest == 0 || time.Since(info.at) < b.longest) {
+			up = append(up, b.describe(info.To, id))
+		}
+	}
+	if len(up) == 0 {
+		return ""
+	}
+	slices.Sort(up)
+	return "None of this is about the call to " + strings.Join(up, ", or to ") +
+		", which has not been reported yet: say nothing of how that one went."
 }
 
 // onLine reports whether a number is on a call with Factor.
@@ -975,13 +1025,13 @@ func (b *bridge) onLine(number string) bool {
 // outcomeReport turns a finished outbound call into the message that re-enters
 // the originating session — the background-jobs pattern, so the agent reports
 // back wherever the user asked for the call.
-func outcomeReport(to, status, transcript, voice string) string {
-	return "[system] " + callOutcome(to, status, transcript, voice) + "\n\nReport the outcome to the user concisely."
+func outcomeReport(call, status, transcript, note string) string {
+	return "[system] " + callOutcome(call, status, transcript, note) + "\n\nReport the outcome to the user concisely."
 }
 
-func callOutcome(to, status, transcript, voice string) string {
+func callOutcome(call, status, transcript, note string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Outbound call to %s ", to)
+	fmt.Fprintf(&b, "Outbound call to %s ", call)
 	switch status {
 	case "completed":
 		b.WriteString("finished: the conversation completed.")
@@ -1009,8 +1059,8 @@ func callOutcome(to, status, transcript, voice string) string {
 		b.WriteString("\nTranscript tail:\n")
 		b.WriteString(tail)
 	}
-	if voice != "" {
-		b.WriteString("\n\n" + voice)
+	if note != "" {
+		b.WriteString("\n\n" + note)
 	}
 	return b.String()
 }

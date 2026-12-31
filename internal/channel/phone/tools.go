@@ -10,7 +10,7 @@ import (
 )
 
 func errNotE164(s string) error {
-	return fmt.Errorf("%q is not a phone number in E.164 form (e.g. +15550001234)", s)
+	return fmt.Errorf("%q is neither \"owner\" nor a phone number in E.164 form (e.g. +15550001234)", s)
 }
 
 func errNotAllowed(to string) error {
@@ -27,16 +27,16 @@ type smsTool struct{ phone *Phone }
 
 func (t *smsTool) Name() string { return "phone_sms" }
 func (t *smsTool) Description() string {
-	return "Send an SMS text message. Use it to reach the user when they are not in a chat with you — a reminder, a short result, a heads-up. Keep it short: texts are charged per segment. Defaults to the owner's number; any other number must be on the outbound allowlist."
+	return "Send an SMS text message. Use it to reach the user when they are not in a chat with you — a reminder, a short result, a heads-up. Keep it short: texts are charged per segment. Say whose phone it is in `to`: \"owner\" is the user's; any other number must be on the outbound allowlist."
 }
 func (t *smsTool) Parameters() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"message": map[string]any{"type": "string", "description": "The text to send, plain text, no markdown"},
-			"to":      map[string]any{"type": "string", "description": "Destination in E.164 (e.g. +15550001234); defaults to the owner's number"},
+			"to":      map[string]any{"type": "string", "description": "Whose phone: a number in E.164 (e.g. +15550001234), or \"owner\" for the user's own"},
 		},
-		"required": []any{"message"},
+		"required": []any{"message", "to"},
 	}
 }
 
@@ -67,7 +67,7 @@ type callTool struct{ phone *Phone }
 
 func (t *callTool) Name() string { return "phone_call" }
 func (t *callTool) Description() string {
-	return "Call someone on the phone and talk with them out loud. Returns as soon as the call is dialling — you are notified automatically when it ends, with how it went and what was said, so tell the user you are calling and stop waiting. In another agent's task it returns once the call is over instead, with how it went: answer with that. To call somebody back, set after_seconds: hanging up ends your turn, so never wait for the time to pass yourself. Defaults to the owner's number; any other number must be on the outbound allowlist."
+	return "Call someone on the phone and talk with them out loud. Returns as soon as the call is dialling — you are notified automatically when it ends, with how it went and what was said, so tell the user you are calling and stop waiting. In another agent's task it returns once the call is over instead, with how it went: answer with that. To call somebody back, set after_seconds: hanging up ends your turn, so never wait for the time to pass yourself. Say whose phone it is in `to`: \"owner\" is the user's; any other number must be on the outbound allowlist."
 }
 func (t *callTool) Parameters() map[string]any {
 	return map[string]any{
@@ -75,10 +75,10 @@ func (t *callTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"goal":          map[string]any{"type": "string", "description": "Why you are calling, in one sentence. Calling anybody but the owner, it is all you will know on the line: say who they are, who you call for, and every detail they need"},
 			"first_message": map[string]any{"type": "string", "description": "The exact words to open with when they pick up; omit to open in your own words"},
-			"to":            map[string]any{"type": "string", "description": "Destination in E.164 (e.g. +15550001234); defaults to the owner's number"},
+			"to":            map[string]any{"type": "string", "description": "Whose phone: a number in E.164 (e.g. +15550001234), or \"owner\" for the user's own"},
 			"after_seconds": map[string]any{"type": "integer", "description": "Call this many seconds from now instead of at once, up to an hour. Somebody who is on the line with you is called once they have hung up, whatever this says"},
 		},
-		"required": []any{"goal"},
+		"required": []any{"goal", "to"},
 	}
 }
 
@@ -116,13 +116,14 @@ func (t *callTool) Execute(ctx context.Context, args map[string]any) *tools.Resu
 		t.phone.callLater(after, to, goal, first, asked)
 		now = tools.Textf("Arranged: %s will be called in %d seconds, or once they have hung up if they are "+
 			"still on the line then. It happens by itself; tell the user now and do not arrange it again.",
-			to, int(after.Seconds()))
+			t.phone.bridge.describe(to, ""), int(after.Seconds()))
 	} else {
 		callID, err := t.phone.placeCall(ctx, to, goal, first, asked)
 		if err != nil {
 			return tools.Errorf("could not place the call: %v", t.phone.redact(err))
 		}
-		now = tools.Textf("Dialling %s now (call %s). You will be told how it went when it ends; reply to the user now.", to, callID)
+		now = tools.Textf("Dialling %s now. You will be told how it went when it ends; reply to the user now.",
+			t.phone.bridge.describe(to, callID))
 	}
 	if asked.outcome != nil {
 		return t.phone.awaitOutcome(ctx, to, after, asked.outcome)
@@ -181,14 +182,13 @@ func (hangUpTool) Execute(ctx context.Context, args map[string]any) *tools.Resul
 	}
 }
 
-// target resolves and authorizes a destination, defaulting to the owner. An
-// unparseable destination is an error, never a silent redirect to the owner:
-// the model asking to reach "the office" must be told it cannot, not have the
-// message quietly sent somewhere else.
+// target resolves and authorizes a destination. One that is missing or cannot
+// be read is an error, never a silent redirect to the owner: a model that left
+// out somebody else's number rang the owner with the message meant for them.
 func (p *Phone) target(requested string) (string, error) {
-	to := p.cfg.UserNumber
-	if strings.TrimSpace(requested) != "" {
-		to = normalizeNumber(requested)
+	to := normalizeNumber(requested)
+	if strings.EqualFold(strings.TrimSpace(requested), "owner") {
+		to = p.cfg.UserNumber
 	}
 	if !validNumber(to) {
 		return "", errNotE164(requested)

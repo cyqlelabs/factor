@@ -631,6 +631,58 @@ func TestBridgeReportsAFinishedOutboundCallToItsOrigin(t *testing.T) {
 	}
 }
 
+// Two calls from one chat were up at once, and the report of the first gave a
+// bare number: the model took the user saying "I'm not Marta" on their own phone
+// for somebody answering Marta's, and wrote her number off as wrong.
+func TestAReportSaysWhoseCallItIsAbout(t *testing.T) {
+	const owner, marta = "+15550002000", "+15550003000"
+	tb := newTestBridge(t, nil)
+	tb.owner = owner
+	from := origin{Channel: "telegram", ChatID: "42"}
+	tb.registerOutbound("c1", owner, "tell Marta about dinner", "", from)
+	tb.registerOutbound("c2", marta, "tell Marta about dinner", "", from)
+	tb.registerOutbound("c3", "+15550004000", "something else", "", origin{Channel: "telegram", ChatID: "7"})
+
+	tb.callEnded(callEvent{CallID: "c1", Status: "completed", Transcript: "assistant: Hi Marta\nuser: I'm not Marta"})
+	first := (<-tb.inbound).Content
+	for _, want := range []string{owner + " (the user's own phone, call c1)", "user: I'm not Marta",
+		marta + " (call c2)", "has not been reported yet"} {
+		if !strings.Contains(first, want) {
+			t.Errorf("the first report %q does not say %q", first, want)
+		}
+	}
+	if strings.Contains(first, "c3") {
+		t.Errorf("a call another chat asked for is in the report: %q", first)
+	}
+
+	tb.callEnded(callEvent{CallID: "c2", Status: "completed", Transcript: "assistant: Hi Marta\nuser: hello\nuser: I'll be there"})
+	second := (<-tb.inbound).Content
+	for _, want := range []string{marta + " (call c2)", "\nthem: hello\nthem: I'll be there"} {
+		if !strings.Contains(second, want) {
+			t.Errorf("the second report %q does not say %q", second, want)
+		}
+	}
+	for _, wrong := range []string{"own phone", "not been reported", "user: "} {
+		if strings.Contains(second, wrong) {
+			t.Errorf("the second report %q says %q", second, wrong)
+		}
+	}
+}
+
+// The voice shell died with a call up, so its end was never heard of.
+func TestAReportStopsWaitingForACallThatWasLost(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	tb.longest = time.Nanosecond
+	from := origin{Channel: "telegram", ChatID: "42"}
+	tb.registerOutbound("lost", "+15550004000", "x", "", from)
+	tb.registerOutbound("c2", "+15550003000", "x", "", from)
+	time.Sleep(time.Millisecond)
+	tb.callEnded(callEvent{CallID: "c2", Status: "completed"})
+	if got := (<-tb.inbound).Content; strings.Contains(got, "lost") {
+		t.Errorf("the report is still waiting for a lost call: %q", got)
+	}
+}
+
 func TestBridgeStaysQuietAboutInboundCalls(t *testing.T) {
 	tb := newTestBridge(t, nil)
 	tb.startCall(t, "CA11", "CA11", "+15550001111")

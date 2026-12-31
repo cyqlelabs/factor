@@ -168,6 +168,16 @@ func (c *carrier) rings(number string) *line {
 	}
 }
 
+// ringsNobodyElse requires that every call Factor placed was waited for.
+func (c *carrier) ringsNobodyElse() {
+	c.t.Helper()
+	select {
+	case l := <-c.dialed:
+		c.t.Errorf("Factor also dialled %s", l.to)
+	default:
+	}
+}
+
 // call has somebody ring Factor.
 func (c *carrier) call(from string) *line {
 	c.t.Helper()

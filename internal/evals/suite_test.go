@@ -195,17 +195,56 @@ func TestEveryToolOfferedHasADescription(t *testing.T) {
 
 // --- what the loop does with the answer -------------------------------------
 
-// phone_call answers the user's turn as it dials, and another agent's task once
-// the call is over. Its description is all a model knows of that beforehand, and
-// says both to everybody, since the tool list is part of the cached prefix.
-func TestPhoneCallSaysWhenItAnswers(t *testing.T) {
-	e := newEnv(t, answer("ok"))
+// withPhone gives the turn the phone's own tools, with no line behind them.
+func withPhone(t *testing.T, e *env) {
+	t.Helper()
 	p, err := phone.New(phone.Config{UserNumber: "+15550001111", PhoneNumber: "+15550002222", TwilioAccountSID: "AC0", TwilioAuthToken: "none",
 		STT: phone.AudioEndpoint{Provider: "local-openai"}, TTS: phone.AudioEndpoint{Provider: "local-openai"}}, bus.New())
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.registry.Register(p.Toolset()...)
+}
+
+// A model that forgets whose phone to ring is told so. The user's own number
+// used to stand in, and rang with a message meant for somebody else.
+func TestAPhoneToolIsToldWhoseNumberIsMissing(t *testing.T) {
+	for tool, args := range map[string]map[string]any{
+		"phone_call": {"goal": "tell Marta that dinner is at nine"},
+		"phone_sms":  {"message": "Marta, dinner is at nine"},
+	} {
+		t.Run(tool, func(t *testing.T) {
+			e := newEnv(t, callThen(tool, args, "whose number is it?"))
+			withPhone(t, e)
+			if _, err := e.say("telegram:7", "tell Marta that dinner is at nine"); err != nil {
+				t.Fatal(err)
+			}
+			reqs := e.chat.seen()
+			last := reqs[len(reqs)-1]
+			var told string
+			for _, m := range last.Messages {
+				if m.Role == "tool" {
+					told = m.Content
+				}
+			}
+			if !strings.Contains(told, `missing required argument "to"`) {
+				t.Errorf("%s with nobody named answered %q", tool, told)
+			}
+			for _, d := range last.Tools {
+				if d.Name == tool && !strings.Contains(d.Description, `"owner"`) {
+					t.Errorf("%s does not say how to name the user: %s", tool, d.Description)
+				}
+			}
+		})
+	}
+}
+
+// phone_call answers the user's turn as it dials, and another agent's task once
+// the call is over. Its description is all a model knows of that beforehand, and
+// says both to everybody, since the tool list is part of the cached prefix.
+func TestPhoneCallSaysWhenItAnswers(t *testing.T) {
+	e := newEnv(t, answer("ok"))
+	withPhone(t, e)
 
 	if _, err := e.say("telegram:7", "call my sister"); err != nil {
 		t.Fatal(err)
