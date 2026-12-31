@@ -40,6 +40,7 @@ type testBridge struct {
 	turns    chan string
 	said     chan string // the caller's own words in each
 	sessions chan string
+	newCalls chan bool
 }
 
 // newTestBridge starts a real bridge on a real loopback port; the tests drive
@@ -51,6 +52,7 @@ func newTestBridge(t *testing.T, run TurnFunc) *testBridge {
 		turns:    make(chan string, 8),
 		said:     make(chan string, 8),
 		sessions: make(chan string, 8),
+		newCalls: make(chan bool, 8),
 	}
 	tb.bridge = newBridge("bridge-secret", "en", func(string) bool { return true },
 		func(msg bus.InboundMessage) bool {
@@ -61,6 +63,7 @@ func newTestBridge(t *testing.T, run TurnFunc) *testBridge {
 		run = func(ctx context.Context, content, sessionKey, _, _ string, _ func(string)) (string, error) {
 			tb.turns <- content
 			tb.said <- channel.Said(ctx, content)
+			tb.newCalls <- channel.NewCall(ctx)
 			tb.sessions <- sessionKey
 			return "the agent replied", nil
 		}
@@ -532,6 +535,52 @@ func TestBridgeBriefsAnOutboundCallOnce(t *testing.T) {
 	if second := <-tb.turns; second != "yes, it is on tuesday" {
 		t.Errorf("second turn = %q, want no repeated briefing", second)
 	}
+	if first, second := <-tb.newCalls, <-tb.newCalls; !first || second {
+		t.Errorf("the turns of the call were said to open it: %v, %v", first, second)
+	}
+
+	// A call somebody else placed has nothing to be told, but it is a new one.
+	tb.callStarted(callEvent{CallID: "in-1", From: "+15550001111", To: "+15550002222"})
+	tb.post(t, "/v1/chat/completions", chatBody("hello?", false), map[string]string{"X-Factor-Call-Id": "in-1"})
+	if content := <-tb.turns; content != "hello?" || !<-tb.newCalls {
+		t.Errorf("a call coming in began with %q", content)
+	}
+}
+
+// Whoever asked for a call is told that it was Factor who ended it, but not
+// where they went on talking after its goodbye.
+func TestAReportSaysWhenFactorEndedTheCall(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		byes   []bool // whether each turn of the call was a goodbye
+		status string
+		want   string
+	}{
+		{"its goodbye", []bool{false, true}, "completed", "you said goodbye and ended it"},
+		{"a goodbye they talked past", []bool{true, false}, "completed", "the conversation completed"},
+		{"no goodbye", []bool{false}, "completed", "the conversation completed"},
+		{"a call that failed", []bool{true}, "failed", "failed to connect"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			turn := 0
+			tb := newTestBridge(t, func(ctx context.Context, _, _, _, _ string, _ func(string)) (string, error) {
+				if c.byes[turn] {
+					ctx.Value(liveCallKey{}).(*liveCall).over = true
+				}
+				turn++
+				return "Hasta luego.", nil
+			})
+			tb.registerOutbound("out-1", "+15550001111", "say hello", "", origin{Channel: "telegram", ChatID: "42"})
+			tb.callStarted(callEvent{CallID: "out-1", From: "+15550002222", To: "+15550001111", Direction: directionOutbound})
+			for range c.byes {
+				tb.post(t, "/v1/chat/completions", chatBody("hola", false), map[string]string{"X-Factor-Call-Id": "out-1"})
+			}
+			tb.callEnded(callEvent{CallID: "out-1", Status: c.status})
+			if got := (<-tb.inbound).Content; !strings.Contains(got, c.want) {
+				t.Errorf("the report says %q, want %q", got, c.want)
+			}
+		})
+	}
 }
 
 func TestBridgeLeavesInboundTurnsAlone(t *testing.T) {
@@ -626,6 +675,7 @@ func TestBridgeHealthEndpoint(t *testing.T) {
 func TestOutcomeReportDistinguishesEveryStatus(t *testing.T) {
 	cases := map[string]string{
 		"completed": "the conversation completed",
+		"hung-up":   "you said goodbye and ended it",
 		"no-answer": "was not answered",
 		"busy":      "busy signal",
 		"voicemail": "reached voicemail",

@@ -49,6 +49,20 @@ func Said(ctx context.Context, message string) string {
 	return message
 }
 
+type newCallKey struct{}
+
+// WithNewCall returns ctx for the first turn of a phone call. Every call with a
+// number is the same session, and what was said on the last one is over.
+func WithNewCall(ctx context.Context) context.Context {
+	return context.WithValue(ctx, newCallKey{}, true)
+}
+
+// NewCall reports whether a turn is the first of a phone call.
+func NewCall(ctx context.Context) bool {
+	first, _ := ctx.Value(newCallKey{}).(bool)
+	return first
+}
+
 type speechKey struct{}
 
 // WithSpeech returns ctx carrying s for the turn that runs under it.

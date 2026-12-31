@@ -4,12 +4,15 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/cyqlelabs/factor/internal/channel"
 	"github.com/cyqlelabs/factor/internal/memory"
 	"github.com/cyqlelabs/factor/internal/provider"
+	"github.com/cyqlelabs/factor/internal/tools"
 )
 
 // This is the whole reason the per-turn block moved out of the system prompt.
@@ -105,6 +108,52 @@ func TestATurnAfterALongSilenceIsToldTimePassed(t *testing.T) {
 	}
 }
 
+// Every call with a number is one session. Somebody Factor calls is not
+// answered with what was left of the last call; the user, whose calls go on from
+// one another, is, with the model told that it is a new one.
+func TestANewCallIsNotTheLastOne(t *testing.T) {
+	const session = "phone:+15550003333"
+	for _, c := range []struct {
+		name, audience string
+		kept           bool
+	}{{"somebody called", tools.AudienceGuest, false}, {"the user", "", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, final("Dime."), final("Hola."), final("Claro."))
+			turn := func(ctx context.Context, says string) []provider.Message {
+				t.Helper()
+				if _, err := h.loop.ProcessDirectNotice(ctx, says, session, "", c.audience, nil); err != nil {
+					t.Fatal(err)
+				}
+				return h.chat.requests[len(h.chat.requests)-1].Messages
+			}
+			holds := func(sent []provider.Message, part string) bool {
+				return slices.ContainsFunc(sent, func(m provider.Message) bool { return strings.Contains(m.Content, part) })
+			}
+			newCall := channel.WithNewCall(context.Background())
+			if sent := turn(newCall, "me tengo que ir"); holds(sent, newCallNotice) {
+				t.Error("the first call ever was told of earlier ones")
+			}
+			if err := h.loop.sessions.SetSummary(session, "they were leaving", 2); err != nil {
+				t.Fatal(err)
+			}
+			backdate(t, h, session, 3*time.Hour)
+
+			sent := turn(newCall, "hola")
+			for _, part := range []string{"me tengo que ir", "they were leaving", "have passed since", newCallNotice} {
+				if holds(sent, part) != c.kept {
+					t.Errorf("a new call holding %q: %v", part, !c.kept)
+				}
+			}
+			if sent = turn(context.Background(), "¿seguís ahí?"); !holds(sent, "hola") || holds(sent, newCallNotice) {
+				t.Errorf("the rest of the call does not go on from its start: %+v", sent)
+			}
+			if all, err := h.loop.sessions.TotalLen(session); err != nil || all != 6 {
+				t.Errorf("%d of the 6 messages are still on disk, %v", all, err)
+			}
+		})
+	}
+}
+
 func TestGapNoticeWording(t *testing.T) {
 	for _, tc := range []struct {
 		gap  time.Duration
@@ -179,7 +228,7 @@ func indexOfTurnBlock(t *testing.T, msgs []provider.Message) int {
 // backdate ages a session on disk, which is how the loop reads elapsed time.
 func backdate(t *testing.T, h *harness, key string, by time.Duration) {
 	t.Helper()
-	path := filepath.Join(h.loop.cfg.Agent.Workspace, "sessions", strings.ReplaceAll(key, ":", "_")+".jsonl")
+	path := filepath.Join(h.loop.cfg.Agent.Workspace, "sessions", strings.NewReplacer(":", "_", "+", "_").Replace(key)+".jsonl")
 	when := time.Now().Add(-by)
 	if err := os.Chtimes(path, when, when); err != nil {
 		t.Fatal(err)

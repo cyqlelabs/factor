@@ -112,8 +112,11 @@ func (cb *ContextBuilder) TurnContext(ctx context.Context, history []provider.Me
 		}
 	}
 	parts = append(parts, clockLine(time.Now()))
-	if line := gapNotice(gap); line != "" {
+	if line := gapNotice(gap); line != "" && len(history) > 0 {
 		parts = append(parts, line)
+	}
+	if channel.NewCall(ctx) && len(history) > 0 {
+		parts = append(parts, newCallNotice)
 	}
 	if brief := channelBriefing(tools.ToolContextFrom(ctx)); brief != "" {
 		parts = append(parts, brief)
@@ -194,6 +197,12 @@ const toolDiscipline = "Still in force this turn, from the rules at the top of t
 // past any pause inside one sitting and short enough to catch the ordinary
 // case: a conversation in the morning, an unrelated question after lunch.
 const sessionGap = 2 * time.Hour
+
+// newCallNotice is for the first turn of a call with somebody whose earlier
+// calls are in front of it. People hang up on their own last words, so those are
+// often the last thing there, unanswered.
+const newCallNotice = "This is the first thing said on a new phone call. Everything before it was said on earlier calls, which are over: " +
+	"nothing there is waiting for an answer, least of all a goodbye."
 
 // gapNotice says how long the user has been away, for a session picked up
 // after a real absence. Without it the model reads a six-hour-old half-

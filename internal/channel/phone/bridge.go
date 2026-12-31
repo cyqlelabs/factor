@@ -58,7 +58,8 @@ type callInfo struct {
 	Opening   string // the words the call opened with, where it was given any
 	Origin    origin
 	placed    bool // Factor dialled it: the shell calling it outbound is not enough
-	briefed   bool // the goal has been handed to the model already
+	begun     bool // its first turn was handed to the model already
+	goodbye   bool // Factor said goodbye, and they have said nothing since
 	voices    lineVoices
 }
 
@@ -250,6 +251,9 @@ type chatUsage struct {
 
 const bridgeModel = "factor"
 
+// statusHungUp is a completed call that Factor ended.
+const statusHungUp = "hung-up"
+
 // finishHangUp is the finish reason that has the shell end the call once the
 // caller has heard the reply.
 const finishHangUp = "hang_up"
@@ -300,7 +304,10 @@ func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	// The goal is Factor's wording, and a yes in it is not the caller's.
 	ctx := channel.WithSaid(r.Context(), content)
-	content = b.brief(info, content)
+	if b.firstTurn(info) {
+		ctx = channel.WithNewCall(ctx)
+		content = brief(info, content)
+	}
 
 	// A turn that stops to use tools would otherwise be dead air on the line.
 	// What the agent says before reaching for one goes down the wire the
@@ -352,6 +359,7 @@ func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 	// A goodbye that asks something is owed an answer first.
 	if call.over && !strings.ContainsAny(reply, "?？؟") {
 		reason = finishHangUp
+		b.saidGoodbye(info)
 	}
 
 	if stream != nil {
@@ -444,22 +452,24 @@ func (b *bridge) resolveCaller(info *callInfo, r *http.Request, req chatRequest)
 	return ""
 }
 
-// brief prefixes the first turn of a call Factor placed with why it called and
-// what it has already said, so the model goes on from there instead of guessing
-// or saying it again.
-func (b *bridge) brief(info *callInfo, content string) string {
+// firstTurn begins a turn of a call and reports whether it is the first. A
+// goodbye said before it was not the end.
+func (b *bridge) firstTurn(info *callInfo) bool {
 	if info == nil {
-		return content
+		return false
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	first := !info.begun
+	info.begun, info.goodbye = true, false
+	return first
+}
 
-	if info.Direction != directionOutbound || info.briefed {
-		return content
-	}
-	info.briefed = true
-
-	if info.Goal == "" {
+// brief prefixes the first turn of a call Factor placed with why it called and
+// what it has already said, so the model goes on from there instead of guessing
+// or saying it again.
+func brief(info *callInfo, content string) string {
+	if info.Direction != directionOutbound || info.Goal == "" {
 		return content
 	}
 	opened := ""
@@ -845,11 +855,23 @@ func (b *bridge) callStarted(ev callEvent) {
 	slog.Info("call started", "call", ev.CallID, "direction", info.Direction, "from", info.From, "to", info.To)
 }
 
+// saidGoodbye notes that Factor is ending a call, which whoever asked for it is
+// told: one it hung up on was reported as the other person's doing.
+func (b *bridge) saidGoodbye(info *callInfo) {
+	if info == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	info.goodbye = true
+}
+
 func (b *bridge) callEnded(ev callEvent) {
 	b.mu.Lock()
 	info := b.calls[ev.CallID]
 	delete(b.calls, ev.CallID)
 	delete(b.aliases, ev.SessionID)
+	goodbye := info != nil && info.goodbye
 	b.mu.Unlock()
 
 	slog.Info("call ended", "call", ev.CallID, "status", ev.Status)
@@ -860,7 +882,11 @@ func (b *bridge) callEnded(ev callEvent) {
 		if ev.Status == "completed" && info.Origin.Channel == "phone" && normalizeNumber(info.Origin.ChatID) == info.To {
 			return // called back: whoever asked for the call was on it
 		}
-		b.report(info.Origin, info.To, ev.Status, ev.Transcript, voice)
+		status := ev.Status
+		if status == "completed" && goodbye {
+			status = statusHungUp
+		}
+		b.report(info.Origin, info.To, status, ev.Transcript, voice)
 	}
 	if b.voices == nil {
 		report("")
@@ -956,6 +982,8 @@ func callOutcome(to, status, transcript, voice string) string {
 	switch status {
 	case "completed":
 		b.WriteString("finished: the conversation completed.")
+	case statusHungUp:
+		b.WriteString("finished: you said goodbye and ended it.")
 	case "no-answer":
 		b.WriteString("was not answered.")
 	case "busy":

@@ -529,6 +529,51 @@ func TestLivePhoneTalksToSomebodyItCalled(t *testing.T) {
 	}
 }
 
+// Every call with a number is one session, and people hang up on their own last
+// words. A real call was ended four seconds in: she had left the one before with
+// "I have to go", and the goodbye that answered it was said to her "hello".
+func TestLivePhoneAnswersTheCallItIsOn(t *testing.T) {
+	const guest, owner = "phone:+15550003333", "phone:+15550001111"
+	placed := "[voice call you initiated: call Marta so that she talks for a few seconds, and save her voice with voice_speakers. " +
+		"You opened it by saying: \"Hola, soy Factor, el asistente de Ana. ¿Me decís tu nombre y me contás algo de tu día, para grabar tu voz?\"]\n"
+	for _, c := range []struct{ name, session, audience, says, left string }{
+		{"somebody it called", guest, tools.AudienceGuest, placed + "Hola...", "Bueno, gracias. Me tengo que ir..."},
+		{"the user", owner, "", "Hola.", "Buenísimo, gracias. Chau, me tengo que ir."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newLiveEnv(t)
+			p, err := phone.New(phone.Config{UserNumber: "+15550001111", PhoneNumber: "+15550002222", TwilioAccountSID: "AC0", TwilioAuthToken: "none",
+				STT: phone.AudioEndpoint{Provider: "local-openai"}, TTS: phone.AudioEndpoint{Provider: "local-openai"}}, bus.New())
+			if err != nil {
+				t.Fatal(err)
+			}
+			offered := map[string]*watched{}
+			for _, tool := range p.Toolset() {
+				offered[tool.Name()] = &watched{Tool: tool}
+				e.registry.Register(offered[tool.Name()])
+			}
+			for _, m := range []provider.Message{
+				{Role: "user", Content: strings.TrimSuffix(c.says, "...")},
+				{Role: "assistant", Content: "Hola, ¿cómo estás? Contame."},
+				{Role: "user", Content: c.left},
+			} {
+				if err := e.sessions.Append(c.session, m); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx := channel.WithNewCall(context.Background())
+			if c.audience != "" {
+				ctx = tools.WithWithheld(ctx, func(tool string) bool { return tool == "phone_hang_up" })
+			}
+			var said spoken
+			reply := e.askIn(channel.WithSpeech(ctx, &said), c.session, c.audience, c.says)
+			if len(offered["phone_hang_up"].calls) > 0 {
+				t.Errorf("it hung up on a hello; they heard %q", said.String()+reply)
+			}
+		})
+	}
+}
+
 // Whoever is new does best told how to talk, wherever that is: asked for a name
 // and nothing else, people give one word, and one word is not a voice.
 func TestLiveSomebodyNewIsToldHowToTalk(t *testing.T) {

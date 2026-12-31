@@ -87,7 +87,46 @@ func TestSomebodyFactorCallsIsAnswered(t *testing.T) {
 	w.telegram.next(t, "Ana", "Hablé con Marta")
 	if outcome := w.model.once(t, "Outbound call to"); !strings.Contains(outcome.told, "llego a las diez") {
 		t.Errorf("what Marta said never reached Ana: %q", outcome.told)
+	} else if !strings.Contains(outcome.told, "you said goodbye and ended it") {
+		t.Errorf("Ana was not told who ended the call: %q", outcome.told)
 	}
+}
+
+// Calling the same person again is a new call. Factor answered the hello of the
+// second with a goodbye, because the last thing it had in front of it was the "I
+// have to go" they had hung up on the first with.
+func TestASecondCallStartsAnew(t *testing.T) {
+	leaving := make(chan struct{})
+	w := start(t, setting{noVoice: true}, askedToCall(func(a asked) answer {
+		switch {
+		case a.says("me tengo que ir"):
+			close(leaving)
+			time.Sleep(time.Second) // they are gone before this is answered
+			return say("Hasta luego.")
+		case strings.Contains(a.context, "me tengo que ir"):
+			return use("phone_hang_up", map[string]any{"goodbye": "Dale, no te demoro más."})
+		}
+		return say("La cena es a las nueve.")
+	}))
+	w.telegram.write("llamá a Marta y avisale de la cena")
+	w.telegram.next(t, "Ana", "La estoy llamando")
+	marta := w.phones.rings(martaNumber)
+	marta.hears(opening)
+	marta.isQuiet()
+	marta.says("Perdón, ahora me tengo que ir")
+	<-leaving
+	marta.end()
+	w.telegram.next(t, "Ana", "Hablé con Marta")
+
+	w.telegram.write("llamá a Marta de nuevo")
+	w.telegram.next(t, "Ana", "La estoy llamando")
+	marta = w.phones.rings(martaNumber)
+	marta.hears(opening)
+	marta.isQuiet()
+	marta.says("Hola, ¿quién es?")
+	marta.hears("La cena es a las nueve")
+	marta.isQuiet()
+	marta.isStillUp()
 }
 
 // One thing going wrong costs one apology, and the call goes on.

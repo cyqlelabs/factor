@@ -740,6 +740,16 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 
 	var history []provider.Message
 	if !in.ephemeral {
+		// A call to somebody who is not the user starts from nothing. After one
+		// that had ended on their "I have to go", the model answered the next
+		// "hello" with a goodbye sixteen times out of sixteen. Somebody else
+		// may pick up, too, and whoever asked for the call has the transcripts
+		// of the others.
+		if channel.NewCall(ctx) && withSomebodyCalled(in.toolCtx) {
+			if err = l.sessions.SetSummary(in.sessionKey, "", 0); err != nil {
+				return "", fmt.Errorf("start a new call: %w", err)
+			}
+		}
 		if history, err = l.sessions.History(in.sessionKey); err != nil {
 			return "", fmt.Errorf("load history: %w", err)
 		}
