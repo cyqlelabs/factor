@@ -269,12 +269,12 @@ func (h *Heard) Report() { h.report.Store(true) }
 
 // Reported reports whether the last thing the turn was told is a report. What
 // the model makes of one is a guess until the user has spoken again.
-func (h *Heard) Reported() bool { return h.report.Load() }
+func (h *Heard) Reported() bool { return h != nil && h.report.Load() }
 
 // OnReport is Reported for the turn on ctx.
 func OnReport(ctx context.Context) bool {
 	h, _ := ctx.Value(heardKey{}).(*Heard)
-	return h != nil && h.Reported()
+	return h.Reported()
 }
 
 // WithHeard installs h on the turn that runs under ctx.

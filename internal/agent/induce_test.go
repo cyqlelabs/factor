@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/cost"
 	"github.com/cyqlelabs/factor/internal/provider"
 	"github.com/cyqlelabs/factor/internal/skills"
@@ -640,5 +641,33 @@ func TestAScriptThatWasNotOfferedIsNotKept(t *testing.T) {
 	}
 	if succeeded([]provider.Message{{Role: "tool", ToolCallID: "other"}}, "x") || succeeded([]provider.Message{{Role: "assistant"}}, "x") {
 		t.Error("a call with no result counts as one that worked")
+	}
+}
+
+// What a turn worked out from a report is no workflow to keep: the one that
+// misread a call's report made a dozen calls on the way to the wrong answer.
+func TestAReportIsNotLearnedFrom(t *testing.T) {
+	h := newHarness(t)
+	h.loop.cfg.Agent.LearnSkills = true
+	probes := func(*provider.Request) (*provider.Response, error) {
+		resp := &provider.Response{}
+		for i := range induceMinToolCalls {
+			resp.ToolCalls = append(resp.ToolCalls, provider.ToolCall{ID: fmt.Sprint(i), Name: "probe",
+				Args: map[string]any{"value": fmt.Sprint(i)}})
+		}
+		return resp, nil
+	}
+	h.chat.script = []func(*provider.Request) (*provider.Response, error){probes, final("done"), probes, final("done")}
+	msg := bus.InboundMessage{Channel: "telegram", ChatID: "1", Content: "[system] Outbound call to +15550002000 finished", System: true}
+	h.loop.dispatch(context.Background(), msg)
+	h.loop.WaitBackground(2 * time.Second)
+	if n := len(h.loop.pendingInduce); n != 0 {
+		t.Errorf("a report left %d turns to learn from", n)
+	}
+	msg.Content, msg.System = "look into the logs", false
+	h.loop.dispatch(context.Background(), msg)
+	h.loop.WaitBackground(2 * time.Second)
+	if n := len(h.loop.pendingInduce); n != 1 {
+		t.Errorf("the same work asked for by the user left %d turns to learn from, want 1", n)
 	}
 }

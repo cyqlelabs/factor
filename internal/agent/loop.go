@@ -616,6 +616,8 @@ type turnInput struct {
 	// turns nobody is waiting on synchronously; those are watched instead.
 	notice  func(string)
 	toolCtx tools.ToolContext
+	// heard is what the turn has been told so far, and by whom.
+	heard *tools.Heard
 }
 
 func (l *Loop) runTurn(ctx context.Context, msg bus.InboundMessage, t *turn, outlet string, notice func(string)) (string, error) {
@@ -726,7 +728,8 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 	if in.toolCtx.ByPerson() {
 		t.heard.Mark(channel.Said(ctx, in.content))
 	}
-	ctx = tools.WithHeard(ctx, &t.heard)
+	in.heard = &t.heard
+	ctx = tools.WithHeard(ctx, in.heard)
 	l.emit(in.sessionKey, PhaseContext, "")
 	defer l.emit(in.sessionKey, PhaseDone, "")
 

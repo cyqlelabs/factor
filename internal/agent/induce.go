@@ -119,6 +119,10 @@ func (l *Loop) noteInduceCandidate(in turnInput, messages []provider.Message, th
 	if in.trigger == remoteChannel || withSomebodyCalled(in.toolCtx) {
 		return
 	}
+	// Nor does what was worked out from a report, which may be a misreading.
+	if in.heard.Reported() {
+		return
+	}
 	if thisTurn <= 0 || thisTurn > len(messages) {
 		return
 	}
