@@ -413,6 +413,17 @@ func TestFormatSnapshotFiltersLimitsAndSaysWhatItCut(t *testing.T) {
 	}
 }
 
+// A web server that answers every path with a page is not a Camofox, though
+// it answers the health check too.
+func TestAPageOnThePortIsNotACamofox(t *testing.T) {
+	page := servePage(t)
+	port, _ := strconv.Atoi(strings.TrimPrefix(page.URL, "http://127.0.0.1:"))
+	c := newCamofox(config.BrowserConfig{Camofox: config.CamofoxConfig{Port: port}}, t.TempDir(), t.TempDir(), nil)
+	if err := c.ensure(context.Background()); err == nil || !strings.Contains(err.Error(), "not Camofox") {
+		t.Errorf("ensure = %v, want the port reported as somebody else's", err)
+	}
+}
+
 // A Camofox somebody else started with an access key answers its health
 // check and refuses everything else. It is not adopted: forced, the session
 // says why; under auto it browses on Chromium instead of failing every page

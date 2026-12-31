@@ -75,14 +75,18 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// freePort is a loopback port nothing is listening on right now.
+// freePort is a loopback port nothing is listening on right now, below the
+// ranges systems hand out on their own: one from inside them was given to a
+// page these tests serve, which a session then took for its Camofox.
 func freePort() (int, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, err
+	var err error
+	for port := 20000; port < 30000; port++ {
+		var ln net.Listener
+		if ln, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
+			return port, ln.Close()
+		}
 	}
-	defer ln.Close()
-	return ln.Addr().(*net.TCPAddr).Port, nil
+	return 0, err
 }
 
 // liveConfig is the browser setup every live test starts from. CI runners and

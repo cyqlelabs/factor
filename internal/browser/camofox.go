@@ -92,8 +92,15 @@ func (c *camofox) dir() string {
 	return CamofoxDir(c.home)
 }
 
-// healthy reports whether a server answers on the port.
-func (c *camofox) healthy() bool { return c.status("/health") == http.StatusOK }
+// healthy reports whether a Camofox answers on the port. Its own word for it
+// is asked for, because another program there may answer any path with a page.
+func (c *camofox) healthy() bool {
+	var health struct {
+		OK bool `json:"ok"`
+	}
+	status, body := c.get("/health")
+	return status == http.StatusOK && json.Unmarshal(body, &health) == nil && health.OK
+}
 
 // locked reports whether the server on the port refuses this process. Its
 // health check is open on every Camofox and everything else sits behind an
@@ -101,18 +108,19 @@ func (c *camofox) healthy() bool { return c.status("/health") == http.StatusOK }
 // here, a container on the same port — passed the health check, was adopted,
 // and refused every page with "Unauthorized".
 func (c *camofox) locked() bool {
-	s := c.status("/tabs?userId=" + camofoxUser)
+	s, _ := c.get("/tabs?userId=" + camofoxUser)
 	return s == http.StatusUnauthorized || s == http.StatusForbidden
 }
 
-func (c *camofox) status(path string) int {
+func (c *camofox) get(path string) (status int, body []byte) {
 	client := &http.Client{Timeout: 2 * time.Second}
 	resp, err := client.Get(c.base + path)
 	if err != nil {
-		return 0
+		return 0, nil
 	}
-	resp.Body.Close()
-	return resp.StatusCode
+	defer resp.Body.Close()
+	body, _ = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return resp.StatusCode, body
 }
 
 // ensure returns once a server answers, spawning one when nothing does. A
