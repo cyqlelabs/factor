@@ -372,6 +372,7 @@ class Conversation:
         self._sentences: asyncio.Queue = asyncio.Queue()
         self._answering: asyncio.Task | None = None
         self._unanswered = ""  # asked, and not one word of the answer yet
+        self._voices: list[str] = []  # who asked it
         self._saying = ""  # what is being spoken, or was last
         self._over_us = False
         self._leaving = False
@@ -461,11 +462,14 @@ class Conversation:
                 self._log("the caller said goodbye too")
             elif text:
                 # Factor's own voice may be in a sentence said over it.
-                voices = " ".join(s.voice for s in sentences if s.voice and not s.over_us)
+                voices = [s.voice for s in sentences if s.voice and not s.over_us]
                 await self._stop_answering()
+                # A question given up on may not have got as far as the bridge,
+                # and its voices with it.
+                self._voices = voices if not self._unanswered else self._voices + voices
                 self._unanswered = f"{self._unanswered} {text}".strip()
                 self._answering = asyncio.create_task(
-                    self._answer(self._unanswered, voices, text, sentences[-1].ended))
+                    self._answer(self._unanswered, " ".join(self._voices), text, sentences[-1].ended))
             elif None in read and (self._answering is None or self._answering.done()):
                 self._answering = asyncio.create_task(self._announce(self._apology))
             else:

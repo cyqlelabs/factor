@@ -1,12 +1,14 @@
 package phone
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,10 +21,19 @@ import (
 // reading starts with the transcription and is nearly always done first.
 const voiceWait = 400 * time.Millisecond
 
-// introduceWait is how long saving a voice waits for what its owner has just
-// said to be read. The sentence that gives a name is the one it is saved from,
-// and an old processor reads it slower than it was said.
-const introduceWait = 20 * time.Second
+// introduceWait is how long saving a voice waits to be able to say that it is
+// done. The save does not depend on it.
+const introduceWait = 3 * time.Second
+
+// lastWordsWait is how long the report of a call waits for the last of it to be
+// read, which on an old processor takes about as long as it took to say.
+const lastWordsWait = time.Minute
+
+// straySeconds is the length under which one sentence that sounds like nobody
+// else on the call is no proof of somebody else. With the smallest model, 4 in
+// 100 of men's sentences of 1.4 seconds missed speakers.SameCaller beside what
+// else they said, and 28 in 100 of women's; on a noisy line, 11 and 43.
+const straySeconds = 2.0
 
 // callVoices reads whose voice each sentence of a call is, beside its
 // transcription. The shell gets a number back with the transcript and hands it
@@ -48,18 +59,28 @@ type callVoices struct {
 // lineVoices is who has been heard on one call.
 type lineVoices struct {
 	mu        sync.Mutex
-	sentences map[string]chan sentenceVoice
-	due       []string // asked with, and not read yet
+	sentences map[string]*sentence // not asked with yet
+	due       []*sentence          // asked with, and not heard yet
 	people    []*person
 	current   *person
-	over      atomic.Bool // hung up: what is left to read is of no use
+	wanted    *wanted
+	over      bool // hung up
+	last      bool // hung up, and what was asked with is still worth reading
+}
+
+// sentence is one that was handed over to be read.
+type sentence struct {
+	read  chan struct{} // closed once it has been
+	voice sentenceVoice
+	ok    bool
 }
 
 // sentenceVoice is the voice that said most of a sentence. alone says there was
-// no other in it, which is what it takes for a voice to be saved from it.
+// no other in it.
 type sentenceVoice struct {
 	speakers.Reading
-	alone bool
+	number int64
+	alone  bool
 }
 
 // person is one voice on a call, with a name or without.
@@ -68,35 +89,62 @@ type person struct {
 	who   speakers.Caller
 }
 
+// wanted is a voice to be saved under the name its owner gave. It stands from
+// then on, whatever becomes of the turn that asked: people go on talking, which
+// ends the turn, and hang up.
+type wanted struct {
+	name    string
+	since   int64   // the number of the sentence the name was given in
+	seconds float64 // of the voice, heard so far
+	person  *person // whose it was, once it is saved
+	saved   string  // and what there is to say about it
+	fault   error
+}
+
+// said reports whether the sentence with that number was somebody's, and
+// saidSince whether that one or any after it was.
+func (p *person) said(number int64) bool {
+	return slices.ContainsFunc(p.heard, func(h sentenceVoice) bool { return h.number == number })
+}
+
+func (p *person) saidSince(number int64) bool {
+	return slices.ContainsFunc(p.heard, func(h sentenceVoice) bool { return h.number >= number })
+}
+
 // maxHeard is how many sentences of one voice are kept: enough to settle whose
 // it is, and to save it.
 const maxHeard = 12
 
 // listen starts reading a sentence, and returns the number it goes by.
 func (c *callVoices) listen(ctx context.Context, line *lineVoices, pcm []byte) string {
-	id := strconv.FormatInt(c.next.Add(1), 10)
-	read := make(chan sentenceVoice, 1)
+	number := c.next.Add(1)
+	id, s := strconv.FormatInt(number, 10), &sentence{read: make(chan struct{})}
 	line.mu.Lock()
 	if line.sentences == nil {
-		line.sentences = map[string]chan sentenceVoice{}
+		line.sentences = map[string]*sentence{}
 	}
-	line.sentences[id] = read
+	line.sentences[id] = s
 	line.mu.Unlock()
 	go func() {
-		defer close(read)
 		c.reading.Lock()
-		defer c.reading.Unlock()
-		if line.over.Load() {
-			return
+		if line.worth(s) {
+			started := time.Now()
+			s.voice, s.ok = c.main(ctx, pcm)
+			s.voice.number = number
+			c.slow.Store(time.Since(started) > voiceWait)
 		}
-		started := time.Now()
-		voice, ok := c.main(ctx, pcm)
-		c.slow.Store(time.Since(started) > voiceWait)
-		if ok {
-			read <- voice
-		}
+		c.reading.Unlock()
+		close(s.read)
+		c.catchUp(line)
 	}()
 	return id
+}
+
+// worth reports whether a sentence still has to be read.
+func (l *lineVoices) worth(s *sentence) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return !l.over || l.last && slices.Contains(l.due, s)
 }
 
 func (c *callVoices) main(ctx context.Context, pcm []byte) (sentenceVoice, bool) {
@@ -124,69 +172,74 @@ func (c *callVoices) main(ctx context.Context, pcm []byte) (sentenceVoice, bool)
 // asked says who put a question, from the sentences in it. One still being
 // read when the wait is over counts for the next question.
 func (c *callVoices) asked(ctx context.Context, line *lineVoices, sentences []string) *caller {
+	since := c.next.Load() + 1
 	line.mu.Lock()
-	line.due = append(line.due, sentences...)
+	for _, id := range sentences {
+		if number, err := strconv.ParseInt(id, 10, 64); err == nil {
+			since = number
+		}
+		if s := line.sentences[id]; s != nil {
+			delete(line.sentences, id)
+			line.due = append(line.due, s)
+		}
+	}
 	line.mu.Unlock()
 	wait := voiceWait
 	if c.slow.Load() {
 		wait = 0
 	}
-	ctx, cancel := context.WithTimeout(ctx, wait)
-	defer cancel()
-	c.collect(ctx, line)
+	c.await(ctx, line, wait)
 	line.mu.Lock()
 	defer line.mu.Unlock()
-	return &caller{voices: c, line: line, person: line.current}
+	return &caller{voices: c, line: line, person: line.current, since: since}
 }
 
-// collect hears the sentences asked with so far, waiting for those still being
-// read until ctx is over, and reports whether that was all of them.
-func (c *callVoices) collect(ctx context.Context, line *lineVoices) bool {
+// await gives the sentences asked with so far a time to be read.
+func (c *callVoices) await(ctx context.Context, line *lineVoices, wait time.Duration) {
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
 	line.mu.Lock()
-	due := line.due
-	line.due = nil
+	due := slices.Clone(line.due)
 	line.mu.Unlock()
-	all := true
-	for _, id := range due {
-		line.mu.Lock()
-		read := line.sentences[id]
-		line.mu.Unlock()
-		if read == nil {
-			continue
-		}
-		voice, ok, late := sentenceVoice{}, false, false
+	for _, s := range due {
 		select {
-		case voice, ok = <-read:
+		case <-s.read:
 		case <-ctx.Done():
-			select {
-			case voice, ok = <-read:
-			default:
-				late = true
+		}
+	}
+	c.catchUp(line)
+}
+
+// catchUp hears what has been read of the questions put so far, in the order it
+// was said.
+func (c *callVoices) catchUp(line *lineVoices) {
+	line.mu.Lock()
+	defer line.mu.Unlock()
+	for len(line.due) > 0 {
+		s := line.due[0]
+		select {
+		case <-s.read:
+		default:
+			return
+		}
+		line.due = line.due[1:]
+		if s.ok {
+			p := c.hear(line, s.voice)
+			c.save(line, p)
+			// Somebody recognized is still who is talking in a short sentence
+			// that is only a little like them.
+			if now := line.current; now == nil || !now.known() || p.known() || !p.stray() || !p.like(c.store, now) {
+				line.current = p
 			}
 		}
-		if ok {
-			c.hear(line, voice)
-		}
-		line.mu.Lock()
-		if late {
-			line.due = append(line.due, id)
-			all = false
-		} else {
-			delete(line.sentences, id)
-		}
-		line.mu.Unlock()
 	}
-	return all
 }
 
 // hear puts a sentence with the rest of what its voice has said on this call,
 // so whose it is gets surer as they talk.
-func (c *callVoices) hear(line *lineVoices, voice sentenceVoice) {
-	line.mu.Lock()
-	defer line.mu.Unlock()
+func (c *callVoices) hear(line *lineVoices, voice sentenceVoice) *person {
 	alone := c.store.OnCall(voice.Embedding)
-	line.current = line.whose(c.store, voice, alone)
-	p := line.current
+	p := line.whose(c.store, voice, alone)
 	if len(p.heard) == maxHeard {
 		p.heard = p.heard[1:]
 	}
@@ -200,7 +253,8 @@ func (c *callVoices) hear(line *lineVoices, voice sentenceVoice) {
 	slog.Info("a caller's voice", "verdict", p.who.Verdict, "closest", p.who.Name,
 		"similarity", hundredths(p.who.Similarity), "runner_up", hundredths(p.who.RunnerUp),
 		"this_sentence", hundredths(alone.Similarity), "seconds", hundredths(voice.Seconds),
-		"sentences", len(p.heard), "people", len(line.people))
+		"sentences", len(p.heard), "people", len(line.people), "alone", voice.alone)
+	return p
 }
 
 // whose finds the person on this call a sentence belongs to, or adds one.
@@ -233,11 +287,212 @@ func (p *person) mean() []float64 {
 	return speakers.Mean(readings)
 }
 
+func (p *person) seconds() (sum float64) {
+	for _, h := range p.heard {
+		sum += h.Seconds
+	}
+	return sum
+}
+
+func (p *person) known() bool { return p.who.Verdict == speakers.Known }
+
+// stray reports whether all there is of somebody is one short sentence, which
+// is as likely to be somebody else's that came out unlike them.
+func (p *person) stray() bool { return len(p.heard) == 1 && p.heard[0].Seconds < straySeconds }
+
+// like reports whether two voices on a call can be one person's, and isNot
+// whether enough was heard of this one to say that they are not.
+func (p *person) like(store *speakers.Store, q *person) bool {
+	return store.Alike(p.mean(), q.mean()) >= speakers.OtherCaller
+}
+
+func (p *person) isNot(store *speakers.Store, q *person) bool {
+	return !p.stray() && !p.like(store, q)
+}
+
+// save puts the name somebody gave on their voice, once enough of it has been
+// heard. "Roxana." alone is too short to tell whose it was, and the phone may
+// just have changed hands, so the name waits for somebody to go on. If that is
+// whoever was talking before, they are taken for its owner, as one person who
+// went on talking sounds no different. The line is locked.
+func (c *callVoices) save(line *lineVoices, p *person) {
+	w := line.wanted
+	if w == nil || w.saved != "" || p == nil {
+		return
+	}
+	switch {
+	case p.known() && speakers.Slug(p.who.Name) == speakers.Slug(w.name):
+		w.saved, w.person = fmt.Sprintf("This voice is already saved as %s.", p.who.Name), p
+		return
+	case p.known() && speakers.Named(p.who.Name):
+		if p.said(w.since) {
+			w.fault = fmt.Errorf("this voice is saved as %s; if that name is wrong, rename it", p.who.Name)
+			line.wanted = nil
+		}
+		return
+	case !line.mayBe(c.store, p, w.since):
+		return
+	case p.known():
+		if w.fault = c.store.Rename(p.who.Name, w.name); w.fault != nil {
+			return
+		}
+		w.saved = fmt.Sprintf("This voice, %s until now, is saved as %s.", p.who.Name, w.name)
+	default:
+		readings := line.sayings(c.store, p, w.since)
+		var seconds float64
+		for _, r := range readings {
+			seconds += r.Seconds
+		}
+		w.seconds = max(w.seconds, seconds)
+		if seconds < speakers.IntroduceSeconds {
+			return
+		}
+		if w.fault = c.store.Introduce(w.name, readings); w.fault != nil {
+			return
+		}
+		w.saved = fmt.Sprintf("Saved this voice as %s, for calls and for the microphone at home.", w.name)
+	}
+	w.person = p
+	p.who = speakers.Caller{Verdict: speakers.Known, Name: w.name, Primary: p.who.Primary}
+}
+
+// others are the voices on the line besides somebody's that nobody has a name
+// for.
+func (l *lineVoices) others(p *person) (others []*person) {
+	for _, q := range l.people {
+		if q != p && !q.known() {
+			others = append(others, q)
+		}
+	}
+	return others
+}
+
+// mayBe reports whether a name given in a sentence can be this person's. It is
+// not when somebody else said that sentence, or is the only one to have said
+// anything since.
+func (l *lineVoices) mayBe(store *speakers.Store, p *person, since int64) bool {
+	for _, q := range l.others(p) {
+		if q.said(since) && q.isNot(store, p) || q.saidSince(since) && !p.saidSince(since) {
+			return false
+		}
+	}
+	return p.saidSince(since) || l.over && !p.known()
+}
+
+// sayings is what somebody can be saved from under a name given in the sentence
+// numbered since. From there on that is everything nobody else is known to have
+// said, however little it sounds like them: over a phone the short sentences of
+// one person come out that different, and phones rarely change hands. What was
+// said before the name counts only where no other voice was heard, or the name
+// may be the other's; and once the call is over, so do the short sentences from
+// before it that could be theirs.
+func (l *lineVoices) sayings(store *speakers.Store, p *person, since int64) (readings []speakers.Reading) {
+	others := l.others(p)
+	sole := !slices.ContainsFunc(others, func(q *person) bool {
+		return !q.stray() || q.saidSince(since) && !q.like(store, p)
+	})
+	count := func(q *person, before bool) {
+		for _, h := range q.heard {
+			// Two voices in a sentence can have been told apart wrongly, unless
+			// what came of it sounds like another sentence.
+			if (before || h.number >= since) && (h.alone || len(q.heard) > 1) {
+				readings = append(readings, h.Reading)
+			}
+		}
+	}
+	count(p, sole)
+	for _, q := range others {
+		if !q.isNot(store, p) {
+			count(q, sole && l.over && q.like(store, p))
+		}
+	}
+	return readings
+}
+
+// hangUp ends the listening. What was asked with is read all the same where a
+// voice is still to be saved, or can be asked to be: on a call Factor placed.
+func (l *lineVoices) hangUp(placed bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.over, l.last = true, placed || l.wanted != nil && l.wanted.saved == ""
+}
+
+// couldBeSaved reports whether a call left enough of a voice nobody asked to
+// have saved.
+func (l *lineVoices) couldBeSaved() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var seconds float64
+	for _, p := range l.others(nil) {
+		seconds += p.seconds()
+	}
+	return l.wanted == nil && seconds >= speakers.IntroduceSeconds
+}
+
+// anybody reports whether a voice was heard on a call, or may yet be.
+func (l *lineVoices) anybody() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.people)+len(l.due) > 0
+}
+
+// unread reports whether any of a call is still being read.
+func (l *lineVoices) unread() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.last && len(l.due) > 0
+}
+
+// settle saves the voice that was asked for on a call that is over, if what was
+// heard of it will do, and says what became of it.
+func (c *callVoices) settle(ctx context.Context, line *lineVoices) (said string, saved bool) {
+	if line.unread() {
+		c.await(ctx, line, lastWordsWait)
+	}
+	line.mu.Lock()
+	defer line.mu.Unlock()
+	people := slices.Clone(line.people)
+	slices.SortStableFunc(people, func(a, b *person) int { return cmp.Compare(b.seconds(), a.seconds()) })
+	for _, p := range people {
+		c.save(line, p)
+	}
+	w := line.wanted
+	switch {
+	case w == nil:
+		return "", false
+	case w.saved != "":
+		if w.since == 0 && slices.ContainsFunc(line.others(w.person), func(p *person) bool { return p.isNot(c.store, w.person) }) {
+			return w.saved + " Somebody else spoke on that call too, and this is whoever spoke the most: say so.", true
+		}
+		return w.saved, true
+	}
+	why := c.missing(line)
+	slog.Warn("a voice was not saved on a call", "speaker", w.name, "seconds", hundredths(w.seconds), "reason", why)
+	return fmt.Sprintf("Their voice was not saved as %s: %s.", w.name, why), false
+}
+
+// missing is what keeps the voice that was asked for from being saved.
+func (c *callVoices) missing(line *lineVoices) string {
+	w := line.wanted
+	switch {
+	case w.fault != nil:
+		return w.fault.Error()
+	case c.failing.Load():
+		return "the voices on this call cannot be read, which is a fault on this machine and not on their phone, and talking more will not help"
+	case w.seconds == 0 && line.current != nil && line.current.known():
+		return "the voice that was heard is " + line.current.who.Name + "'s"
+	default:
+		return fmt.Sprintf("%.1f of the %.0f seconds of it that takes have been heard",
+			math.Floor(w.seconds*10)/10, speakers.IntroduceSeconds)
+	}
+}
+
 // caller is whoever put one question (channel.Talker).
 type caller struct {
 	voices *callVoices
 	line   *lineVoices
 	person *person // nil until a sentence long enough to judge
+	since  int64   // the number of the last sentence in the question
 }
 
 func (c *caller) who() speakers.Caller {
@@ -269,6 +524,9 @@ func (c *caller) speaker() string {
 // Describe implements channel.Talker.
 func (c *caller) Describe() string {
 	const introduce = "If they say their own name in this message, save their voice with voice_speakers action=introduce."
+	if saving := c.saving(); saving != "" {
+		return saving
+	}
 	who := c.who()
 	switch {
 	case who.Verdict == speakers.Known && !speakers.Named(who.Name):
@@ -284,70 +542,74 @@ func (c *caller) Describe() string {
 	}
 }
 
-// Introduce implements channel.Talker.
-func (c *caller) Introduce(ctx context.Context, name string) (string, error) {
-	if err := c.settle(ctx); err != nil {
-		return "", err
-	}
-	who := c.who()
-	switch {
-	case who.Verdict != speakers.Known:
-	case speakers.Slug(who.Name) == speakers.Slug(name):
-		return fmt.Sprintf("This voice is already saved as %s.", who.Name), nil
-	case speakers.Named(who.Name):
-		return "", fmt.Errorf("this voice is saved as %s; if that name is wrong, rename it", who.Name)
-	default:
-		if err := c.voices.store.Rename(who.Name, name); err != nil {
-			return "", err
-		}
-		c.rename(name)
-		return fmt.Sprintf("This voice, %s until now, is saved as %s.", who.Name, name), nil
-	}
-	c.line.mu.Lock()
-	var readings []speakers.Reading
-	for _, h := range c.person.heard {
-		if h.alone {
-			readings = append(readings, h.Reading)
-		}
-	}
-	c.line.mu.Unlock()
-	if err := c.voices.store.Introduce(name, readings); err != nil {
-		return "", err
-	}
-	c.rename(name)
-	return fmt.Sprintf("Saved this voice as %s, for calls and for the microphone at home.", strings.TrimSpace(name)), nil
-}
-
-// settle waits until it is known whose voice asked this. Until then the last
-// one heard may be somebody else's, and theirs would be saved.
-func (c *caller) settle(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, introduceWait)
-	defer cancel()
-	if !c.voices.collect(ctx, c.line) {
-		return fmt.Errorf("what they said is still being read, which takes this machine a while: nothing is " +
-			"wrong with the line and they need not say more for it. Go on with the conversation, and introduce " +
-			"them again with your next answer")
-	}
-	c.line.mu.Lock()
-	c.person = c.line.current
-	c.line.mu.Unlock()
-	switch {
-	case c.person != nil:
-		return nil
-	case c.voices.failing.Load():
-		return fmt.Errorf("the voices on this call cannot be read, so none can be saved: that is a fault on " +
-			"this machine, and talking more will not help")
-	default:
-		return fmt.Errorf("they have said too little to save their voice: have them talk for a few " +
-			"seconds, then introduce them again")
-	}
-}
-
-// rename has the rest of the call know them by what they were just saved as.
-func (c *caller) rename(name string) {
+// saving is where saving the voice of whoever is speaking stands, if they gave
+// a name on this call.
+func (c *caller) saving() string {
 	c.line.mu.Lock()
 	defer c.line.mu.Unlock()
-	c.person.who = speakers.Caller{Verdict: speakers.Known, Name: strings.TrimSpace(name), Primary: c.person.who.Primary}
+	w := c.line.wanted
+	switch {
+	case w == nil, w.person != nil && w.person != c.line.current:
+		return ""
+	case w.saved != "":
+		return fmt.Sprintf("The voice asking this was recognized as %s. It was saved on this call: tell them so if you have not yet.", w.name)
+	case c.line.current != nil && c.line.current.known():
+		return ""
+	case w.fault != nil:
+		return fmt.Sprintf("They gave the name %s, and their voice was not saved under it: %v.", w.name, w.fault)
+	default:
+		return fmt.Sprintf("They gave the name %s. Their voice is not saved yet, so do not say that it is: %s. "+
+			"It will be saved by itself, from what they say now too, even if they hang up. Do not introduce them again.",
+			w.name, c.voices.missing(c.line))
+	}
+}
+
+// Introduce implements channel.Talker.
+func (c *caller) Introduce(ctx context.Context, name string) (string, error) {
+	name, err := speakers.UsableName(name)
+	if err != nil {
+		return "", err
+	}
+	line := c.line
+	line.mu.Lock()
+	over := line.over
+	if w := line.wanted; over || w == nil || w.saved != "" || speakers.Slug(w.name) != speakers.Slug(name) {
+		line.wanted = &wanted{name: name, since: c.since}
+	}
+	w := line.wanted
+	line.mu.Unlock()
+	if over {
+		said, saved := c.voices.settle(ctx, line)
+		if !saved {
+			return "", errors.New(said)
+		}
+		return said, nil
+	}
+
+	c.voices.await(ctx, line, introduceWait)
+	line.mu.Lock()
+	defer line.mu.Unlock()
+	c.voices.save(line, line.current)
+	reading := len(line.due) > 0
+	if !reading {
+		c.person = line.current
+	}
+	switch {
+	case w.saved != "":
+		c.person = w.person
+		return w.saved, nil
+	case line.wanted != w && w.fault != nil:
+		return "", w.fault
+	case w.fault != nil || c.voices.failing.Load():
+		return "", errors.New(c.voices.missing(line))
+	}
+	slog.Info("a voice will be saved once enough of it is heard", "speaker", name, "seconds", hundredths(w.seconds))
+	still := ""
+	if reading {
+		still = ", and what they just said is still being read"
+	}
+	return fmt.Sprintf("Not yet, so do not say that it is saved: %s%s. It will be saved as %s by itself, from what they say next too, "+
+		"even if they hang up. Keep them talking, and do not introduce them again.", c.voices.missing(line), still, name), nil
 }
 
 var _ channel.Talker = (*caller)(nil)

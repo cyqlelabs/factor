@@ -60,8 +60,10 @@ const (
 	// two it could be either, and nobody is named.
 	strangerBar = 0.25
 	// SameCaller is how alike two sentences of one call are when one person
-	// said both.
-	SameCaller = 0.42
+	// said both. Short ones often fall under it, and few under OtherCaller,
+	// where nine in ten sentences of somebody else are.
+	SameCaller  = 0.42
+	OtherCaller = 0.25
 	// callMargin is how far ahead of the next profile the winner has to be.
 	callMargin = 0.08
 	// callLearnBar is for a voice to teach the profile it matched. It is
@@ -197,7 +199,7 @@ func (s *Store) Heard(c Caller, r Reading) {
 // Introduce saves a voice heard on a call under the name its owner gave: a new
 // profile, or how somebody known at the microphone sounds on the phone.
 func (s *Store) Introduce(name string, readings []Reading) error {
-	name, err := usableName(name)
+	name, err := UsableName(name)
 	if err != nil {
 		return err
 	}
@@ -206,8 +208,7 @@ func (s *Store) Introduce(name string, readings []Reading) error {
 		seconds += r.Seconds
 	}
 	if seconds < IntroduceSeconds {
-		return fmt.Errorf("only %.1f of the %.0f seconds of this voice it takes to save it have been heard. They add up "+
-			"over sentences, pauses and all: have them say a little more, then introduce them again",
+		return fmt.Errorf("only %.1f of the %.0f seconds of this voice it takes to save it have been heard",
 			math.Floor(seconds*10)/10, IntroduceSeconds)
 	}
 	s.mu.Lock()

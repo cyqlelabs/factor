@@ -188,7 +188,8 @@ turns it off. Anyone it already knows at the PC's microphone is known here too.
 For anyone else:
 
 1. They say their name on a call: "Hi, I'm Lucía."
-2. They talk for at least three seconds, which is what it takes to save a voice.
+2. They talk for three seconds in all. Short sentences add up, and Factor saves
+   the voice by itself once it has heard enough, even if they hang up.
 3. From then on Factor knows them, on any phone and at the microphone.
 
 A voice it cannot place with confidence stays unnamed, and it asks rather than

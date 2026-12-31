@@ -272,7 +272,8 @@ async def scenario():
     await call.talk.start()
     await call.hears((SPEECH, 1), (QUIET, 0.6), (SPEECH, 0.16), (QUIET, 0.8))
     await until(lambda: len(call.asked) >= 1 and call.asked[-1] == "Dale. No.")
-    assert " ".join(call.voices).split() == ["1", "2"], call.voices
+    # The first question was given up on, and its voice asks the second too.
+    assert call.voices in (["1", "1 2"], ["1 2"]), call.voices
     await until(lambda: call.talk._voice.audible())
     await call.hears((SPEECH, 1), (QUIET, 0.8))
     await until(lambda: call.asked[-1].endswith("Pará."))

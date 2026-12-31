@@ -635,7 +635,7 @@ func TestOutcomeReportDistinguishesEveryStatus(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for status, want := range cases {
-		got := outcomeReport("+15550003333", status, "")
+		got := outcomeReport("+15550003333", status, "", "")
 		if !strings.Contains(got, want) {
 			t.Errorf("status %q produced %q, want it to mention %q", status, got, want)
 		}
@@ -650,7 +650,7 @@ func TestOutcomeReportBoundsTheTranscript(t *testing.T) {
 	// Multi-byte on purpose: cutting a Spanish transcript by bytes would put
 	// invalid UTF-8 in front of the model.
 	long := strings.Repeat("¿qué tal? ", transcriptTailLimit)
-	report := outcomeReport("+15550003333", "completed", long)
+	report := outcomeReport("+15550003333", "completed", long, "")
 	if utf8.RuneCountInString(report) > transcriptTailLimit+400 {
 		t.Errorf("report is %d runes; an unbounded transcript would flood the next turn",
 			utf8.RuneCountInString(report))
@@ -661,7 +661,7 @@ func TestOutcomeReportBoundsTheTranscript(t *testing.T) {
 	if !strings.Contains(report, "…") {
 		t.Error("a truncated transcript should say so")
 	}
-	if strings.Contains(outcomeReport("+1555", "completed", "   "), "Transcript tail") {
+	if strings.Contains(outcomeReport("+1555", "completed", "   ", ""), "Transcript tail") {
 		t.Error("an empty transcript should not get a heading")
 	}
 }

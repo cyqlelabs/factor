@@ -7,6 +7,7 @@
 package speakers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -18,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+
+	"github.com/cyqlelabs/factor/internal/channel"
 )
 
 // file sits beside config.json, like usage.json and last-channel.json.
@@ -106,6 +109,8 @@ type Store struct {
 	profiles []*Profile
 	// others are the profiles made with every other model.
 	others map[string][]*Profile
+	// afterCall answers for whoever was on a call, once it is over.
+	afterCall func(context.Context) channel.Talker
 	// byMicrophone says the microphone chose the model, in this process.
 	byMicrophone bool
 	renamed      []func(from, to string)
@@ -136,6 +141,29 @@ func Open(home string) *Store {
 	s := load(home)
 	open[home] = s
 	return s
+}
+
+// AfterCall has the phone say whose voice a conversation can still have saved
+// from the call it placed last. Microphone and phone both offer the tool, and
+// it is the store they share.
+func (s *Store) AfterCall(f func(context.Context) channel.Talker) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.afterCall = f
+}
+
+// talker is whose voice the turn running under ctx can save, or nil.
+func (s *Store) talker(ctx context.Context) channel.Talker {
+	if t := channel.TalkerFrom(ctx); t != nil {
+		return t
+	}
+	s.mu.Lock()
+	f := s.afterCall
+	s.mu.Unlock()
+	if f == nil {
+		return nil
+	}
+	return f(ctx)
 }
 
 // load reads the profiles under home, starting empty when there are
@@ -334,7 +362,7 @@ func (s *Store) Enroll(r Reading) string {
 // introduced on the other kind of line, the two profiles are one person and
 // become one.
 func (s *Store) Rename(from, to string) error {
-	to, err := usableName(to)
+	to, err := UsableName(to)
 	if err != nil {
 		return err
 	}
@@ -399,7 +427,8 @@ func (p *Profile) absorb(other *Profile) {
 	p.Primary = p.Primary || other.Primary
 }
 
-func usableName(name string) (string, error) {
+// UsableName is a name as a voice is saved under it, or why none can be.
+func UsableName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	switch Slug(name) {
 	case "":

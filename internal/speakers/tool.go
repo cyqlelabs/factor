@@ -21,7 +21,9 @@ func (t *Tool) Description() string {
 	return "Manage the voices this machine recognizes, at the microphone and on phone calls. Use action=list " +
 		"to see the saved voices; action=introduce when the person speaking to you now has just said their own " +
 		"name (name is what they said), to save their voice and know them from then on — never for somebody " +
-		"they are talking about; action=rename to change the name of a saved voice; action=forget to delete one. " +
+		"they are talking about. When the report of a call you placed says that a voice you were asked to save was " +
+		"not, it saves the voice of whoever answered; action=rename to change the name of a " +
+		"saved voice; action=forget to delete one. " +
 		"A new name takes their conversation with it, from their next utterance on."
 }
 
@@ -60,9 +62,9 @@ func (t *Tool) Execute(ctx context.Context, args map[string]any) *tools.Result {
 	case "list":
 		return tools.Textf("%s", t.list(channel.TalkerFrom(ctx)))
 	case "introduce":
-		talker := channel.TalkerFrom(ctx)
+		talker := t.Store.talker(ctx)
 		if talker == nil {
-			return tools.Errorf("nobody's voice was heard in this conversation, so there is none to save")
+			return tools.Errorf("nobody's voice was heard in this conversation, nor on a call placed from it in the last hour, so there is none to save")
 		}
 		done, err := talker.Introduce(ctx, name)
 		if err != nil {

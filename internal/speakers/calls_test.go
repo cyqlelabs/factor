@@ -97,7 +97,7 @@ func TestIntroducingSomebodyOnACall(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := s.Introduce("Lucía", []Reading{onCall(person(1), 1.5)}); err == nil || !strings.Contains(err.Error(), "a little more") {
+	if err := s.Introduce("Lucía", []Reading{onCall(person(1), 1.5)}); err == nil || !strings.Contains(err.Error(), "only 1.5 of the 3 seconds") {
 		t.Errorf("a voice was saved from a second and a half: %v", err)
 	}
 	if err := s.Introduce("  ", []Reading{onCall(person(1), 5)}); err == nil {

@@ -44,6 +44,11 @@ type origin struct {
 	outcome chan string
 }
 
+// chat is a conversation, as a turn's tools know it.
+type chat struct{ channel, id string }
+
+func (o origin) chat() chat { return chat{o.Channel, o.ChatID} }
+
 // callInfo is what the bridge remembers about a live call.
 type callInfo struct {
 	From      string
@@ -56,6 +61,15 @@ type callInfo struct {
 	briefed   bool // the goal has been handed to the model already
 	voices    lineVoices
 }
+
+// endedCall is a call Factor placed, for the conversation it was placed from.
+type endedCall struct {
+	voices *lineVoices
+	at     time.Time
+}
+
+// endedCallKept is how long a voice can still be saved after its call.
+const endedCallKept = time.Hour
 
 const (
 	directionInbound  = "inbound"
@@ -82,6 +96,11 @@ type bridge struct {
 
 	// voices recognizes callers; nil where that is off.
 	voices *callVoices
+	// ended is the last answered call placed from each conversation.
+	ended map[chat]endedCall
+	// life is over when the bridge goes down.
+	life context.Context
+	die  context.CancelFunc
 
 	// warming opens the model's connection while the caller is speaking.
 	warming channel.Warmer
@@ -98,13 +117,17 @@ func newBridge(token, language string, allow func(string) bool, publish func(bus
 	if allow == nil {
 		allow = func(string) bool { return true }
 	}
+	life, die := context.WithCancel(context.Background())
 	return &bridge{
+		life:    life,
+		die:     die,
 		token:   token,
 		allow:   allow,
 		publish: publish,
 		apology: apology(language),
 		calls:   map[string]*callInfo{},
 		aliases: map[string]string{},
+		ended:   map[chat]endedCall{},
 	}
 }
 
@@ -162,6 +185,7 @@ func (b *bridge) shutdown() {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	_ = b.srv.Shutdown(ctx)
+	b.die()
 	b.wg.Wait()
 }
 
@@ -830,24 +854,68 @@ func (b *bridge) callEnded(ev callEvent) {
 	if info == nil {
 		return
 	}
-	info.voices.over.Store(true)
-	if ev.Status == "completed" && info.Origin.Channel == "phone" && normalizeNumber(info.Origin.ChatID) == info.To {
-		return // called back: whoever asked for the call was on it
+	report := func(voice string) {
+		if ev.Status == "completed" && info.Origin.Channel == "phone" && normalizeNumber(info.Origin.ChatID) == info.To {
+			return // called back: whoever asked for the call was on it
+		}
+		b.report(info.Origin, info.To, ev.Status, ev.Transcript, voice)
 	}
-	b.report(info.Origin, info.To, ev.Status, ev.Transcript)
+	if b.voices == nil {
+		report("")
+		return
+	}
+	info.voices.hangUp(info.placed)
+	kept := info.placed && info.Origin.Channel != "" && info.voices.anybody()
+	if kept {
+		b.mu.Lock()
+		b.ended[info.Origin.chat()] = endedCall{voices: &info.voices, at: time.Now()}
+		b.mu.Unlock()
+	}
+	settle := func() {
+		voice, _ := b.voices.settle(b.life, &info.voices)
+		if kept && info.voices.couldBeSaved() {
+			voice = "Whoever answered did not have their voice saved. Only if that was asked for, voice_speakers action=introduce still saves it."
+		}
+		report(voice)
+	}
+	if info.voices.unread() {
+		b.wg.Go(settle) // the shell is waiting for this event to be taken
+		return
+	}
+	settle()
+}
+
+// afterCall is whose voice a conversation can still have saved from the last
+// call it placed, or nil. While it has another one up, nobody's: that is the
+// call it means.
+func (b *bridge) afterCall(ctx context.Context) channel.Talker {
+	tc := tools.ToolContextFrom(ctx)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	from := chat{tc.Channel, tc.ChatID}
+	for _, info := range b.calls {
+		if info.placed && info.Origin.chat() == from {
+			return nil
+		}
+	}
+	last, ok := b.ended[from]
+	if !ok || time.Since(last.at) > endedCallKept {
+		return nil
+	}
+	return &caller{voices: b.voices, line: last.voices}
 }
 
 // report tells whoever asked for a call how it went. An inbound call has
 // nobody to tell: the conversation already happened.
-func (b *bridge) report(asked origin, to, status, transcript string) {
+func (b *bridge) report(asked origin, to, status, transcript, voice string) {
 	if asked.outcome != nil {
-		asked.outcome <- callOutcome(to, status, transcript)
+		asked.outcome <- callOutcome(to, status, transcript, voice)
 		return
 	}
 	if asked.Channel == "" {
 		return
 	}
-	content := outcomeReport(to, status, transcript)
+	content := outcomeReport(to, status, transcript, voice)
 	if asked.Channel == "phone" {
 		content += "\nWhoever asked for it is off the line, and what you answer here may never reach them: " +
 			"if they are waiting on this call, write to them with message_user."
@@ -876,11 +944,11 @@ func (b *bridge) onLine(number string) bool {
 // outcomeReport turns a finished outbound call into the message that re-enters
 // the originating session — the background-jobs pattern, so the agent reports
 // back wherever the user asked for the call.
-func outcomeReport(to, status, transcript string) string {
-	return "[system] " + callOutcome(to, status, transcript) + "\n\nReport the outcome to the user concisely."
+func outcomeReport(to, status, transcript, voice string) string {
+	return "[system] " + callOutcome(to, status, transcript, voice) + "\n\nReport the outcome to the user concisely."
 }
 
-func callOutcome(to, status, transcript string) string {
+func callOutcome(to, status, transcript, voice string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Outbound call to %s ", to)
 	switch status {
@@ -907,6 +975,9 @@ func callOutcome(to, status, transcript string) string {
 		}
 		b.WriteString("\nTranscript tail:\n")
 		b.WriteString(tail)
+	}
+	if voice != "" {
+		b.WriteString("\n\n" + voice)
 	}
 	return b.String()
 }

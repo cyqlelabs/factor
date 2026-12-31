@@ -11,8 +11,8 @@ type Talker interface {
 	// Name is the saved name of the voice that is speaking, or blank.
 	Name() string
 	// Introduce saves the voice that is speaking under the name its owner
-	// just gave, and says what became of it. It may wait for what they said to
-	// be read.
+	// just gave, and says what became of it. On a call that may be later, once
+	// enough of it has been heard.
 	Introduce(ctx context.Context, name string) (string, error)
 }
 

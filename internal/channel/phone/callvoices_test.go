@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/channel"
 	"github.com/cyqlelabs/factor/internal/speakers"
+	"github.com/cyqlelabs/factor/internal/tools"
 )
 
 const speakerDims = 192 // what the default speaker model answers with
@@ -76,16 +78,16 @@ func TestACallerIsSavedAndKnownFromThenOn(t *testing.T) {
 	if who.Name() != "" || !strings.Contains(who.Describe(), "could not be told") {
 		t.Errorf("half a second said whose it was: %q", who.Describe())
 	}
-	if _, err := who.Introduce(context.Background(), "Ana"); err == nil {
-		t.Error("half a second was saved as somebody")
-	}
 	// Nobody is saved yet, so there is nobody she is not.
 	who = say(scripted{Voices: []speakers.Reading{said(voiceOf(0), 2)}})
 	if who.Name() != "" || who.speaker() != "" || !strings.Contains(who.Describe(), "Do not guess") {
 		t.Errorf("with nobody saved: %q", who.Describe())
 	}
-	if _, err := who.Introduce(context.Background(), "Ana"); err == nil || !strings.Contains(err.Error(), "a little more") {
-		t.Errorf("two seconds were saved: %v", err)
+	if got, err := who.Introduce(context.Background(), "Ana"); err != nil || !strings.Contains(got, "Not yet") || !strings.Contains(got, "2.0 of the 3 seconds") {
+		t.Errorf("two seconds were saved: %q, %v", got, err)
+	}
+	if who.Name() != "" || len(c.store.List()) != 0 {
+		t.Errorf("two seconds were saved: %+v", c.store.List())
 	}
 	who = say(scripted{Voices: []speakers.Reading{said(voiceOf(0), 2)}})
 	if done, err := who.Introduce(context.Background(), "Ana"); err != nil || !strings.Contains(done, "Ana") {
@@ -180,8 +182,8 @@ func TestTwoVoicesInOneSentence(t *testing.T) {
 		t.Errorf("a second sentence of hers alone did not: %d", got)
 	}
 	who := say(scripted{Voices: []speakers.Reading{said(voiceOf(2), 4), said(voiceOf(1), 1)}})
-	if _, err := who.Introduce(context.Background(), "Lucía"); err == nil {
-		t.Error("a voice was saved from a sentence with two people in it")
+	if got, err := who.Introduce(context.Background(), "Lucía"); err != nil || !strings.Contains(got, "Not yet") || len(c.store.List()) != 1 {
+		t.Errorf("a voice was saved from a sentence with two people in it: %q, %v", got, err)
 	}
 }
 
@@ -238,8 +240,8 @@ func TestSavingAVoiceWaitsForWhatTheyJustSaid(t *testing.T) {
 
 	soon, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := who.Introduce(soon, "Ana"); err == nil || !strings.Contains(err.Error(), "still being read") {
-		t.Errorf("before it was read: %v", err)
+	if got, err := who.Introduce(soon, "Ana"); err != nil || !strings.Contains(got, "still being read") {
+		t.Errorf("before it was read: %q, %v", got, err)
 	}
 	time.AfterFunc(20*time.Millisecond, func() { close(late) })
 	if done, err := who.Introduce(context.Background(), "Ana"); err != nil || !strings.Contains(done, "Saved") {
@@ -247,6 +249,380 @@ func TestSavingAVoiceWaitsForWhatTheyJustSaid(t *testing.T) {
 	}
 	if who.Name() != "Ana" {
 		t.Error("the turn that saved her does not know her")
+	}
+}
+
+// call is one with somebody to be saved on it, for what outlives a turn.
+type call struct {
+	*callVoices
+	line lineVoices
+}
+
+func newCall(t *testing.T) *call {
+	c, _, _ := newCallVoices(t)
+	return &call{callVoices: c}
+}
+
+func (c *call) says(t *testing.T, voices ...speakers.Reading) *caller {
+	t.Helper()
+	pcm, err := json.Marshal(scripted{Voices: voices})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := c.listen(context.Background(), &c.line, pcm)
+	<-c.line.sentences[id].read
+	return c.asked(context.Background(), &c.line, []string{id})
+}
+
+// asked to save whoever gave a name, in a turn they talk over.
+func (c *call) interrupted(who *caller, name string) (string, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return who.Introduce(ctx, name)
+}
+
+func (c *call) saved(t *testing.T, voice []float64, as string) {
+	t.Helper()
+	got := c.store.OnCall(voice)
+	if as == "" && got.Verdict == speakers.Known {
+		t.Errorf("a voice was saved as %s", got.Name)
+	}
+	if as != "" && (got.Name != as || got.Verdict != speakers.Known) {
+		t.Errorf("%s's voice is %+v", as, got)
+	}
+}
+
+// Somebody who answers in short sentences, talks over every turn that wants to
+// save them, and says one thing that comes out like nobody.
+func TestAVoiceIsSavedHoweverItsOwnerTalks(t *testing.T) {
+	c := newCall(t)
+	c.says(t, said(voiceOf(0), 0.6))
+	who := c.says(t, said(voiceOf(0), 0.9)) // "Roxana."
+	if got, err := c.interrupted(who, "Roxana"); err != nil || !strings.Contains(got, "Not yet") || !strings.Contains(got, "by itself") {
+		t.Fatalf("introduce = %q, %v", got, err)
+	}
+	who = c.says(t, said(voiceOf(0), 1.34))
+	if about := who.Describe(); !strings.Contains(about, "gave the name Roxana") || !strings.Contains(about, "not saved yet") {
+		t.Errorf("before there is enough of it: %q", about)
+	}
+	c.says(t, said(voiceOf(1), 1.4)) // hers too, however it came out
+	c.saved(t, voiceOf(0), "")
+	who = c.says(t, said(voiceOf(0), 1.72))
+	c.saved(t, voiceOf(0), "Roxana")
+	if about := who.Describe(); who.Name() != "Roxana" || !strings.Contains(about, "was saved on this call") {
+		t.Errorf("the turn it was saved in was told %q", about)
+	}
+	if got, err := who.Introduce(context.Background(), "Roxana"); err != nil || !strings.Contains(got, "Saved") && !strings.Contains(got, "already") {
+		t.Errorf("introducing her again = %q, %v", got, err)
+	}
+}
+
+// Over a phone the short sentences of one person, and of a woman most of all,
+// can come out so unlike each other that they pass for as many people.
+func TestAVoiceIsSavedFromSentencesUnlikeEachOther(t *testing.T) {
+	c := newCall(t)
+	_, _ = c.interrupted(c.says(t, said(voiceOf(0), 0.8)), "Roxana")
+	c.says(t, said(voiceOf(1), 1.4))
+	c.says(t, said(voiceOf(2), 1.2))
+	if len(c.line.people) != 2 || c.line.wanted.saved != "" {
+		t.Fatalf("heard %d people: %+v", len(c.line.people), c.line.wanted)
+	}
+	c.says(t, said(voiceOf(3), 1.1))
+	if got := c.store.List(); len(got) != 1 || got[0].Name != "Roxana" {
+		t.Errorf("saved %+v", got)
+	}
+}
+
+// What was said before hanging up is all there will be, so it all counts.
+func TestAVoiceIsSavedAfterItsOwnerHungUp(t *testing.T) {
+	c := newCall(t)
+	c.says(t, said(blend(0, 0.2, 1), 1.2)) // hers too, however it came out
+	_, _ = c.interrupted(c.says(t, said(voiceOf(0), 1.2)), "Roxana")
+	c.says(t, said(voiceOf(0), 1.1))
+	c.saved(t, voiceOf(0), "")
+	c.line.hangUp(false)
+	if got, saved := c.settle(context.Background(), &c.line); !saved || !strings.Contains(got, "as Roxana") {
+		t.Errorf("settle = %q, %v", got, saved)
+	}
+	c.saved(t, voiceOf(0), "Roxana")
+
+	c = newCall(t)
+	_, _ = c.interrupted(c.says(t, said(voiceOf(0), 1.2)), "Roxana")
+	c.line.hangUp(false)
+	if got, saved := c.settle(context.Background(), &c.line); saved || !strings.Contains(got, "not saved as Roxana: 1.2 of the 3 seconds") {
+		t.Errorf("with too little of her: %q, %v", got, saved)
+	}
+}
+
+// A sentence still being read as the line goes dead is read to the end.
+func TestTheLastSentenceOfACallIsRead(t *testing.T) {
+	c, say, late := newCallVoices(t)
+	c.slow.Store(true)
+	who := say(scripted{Voices: []speakers.Reading{said(voiceOf(0), 5)}, Late: true})
+	turn, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got, err := who.Introduce(turn, "Roxana"); err != nil || !strings.Contains(got, "still being read") {
+		t.Fatalf("introduce = %q, %v", got, err)
+	}
+	who.line.hangUp(false)
+	if !who.line.unread() {
+		t.Error("nothing was left to read")
+	}
+	time.AfterFunc(20*time.Millisecond, func() { close(late) })
+	if got, saved := c.settle(context.Background(), who.line); !saved {
+		t.Errorf("settle = %q", got)
+	}
+}
+
+// The phone is handed over, and the new voice says no more than a name at
+// first: the name is not put on whoever was talking before.
+func TestANameWaitsForTheVoiceItBelongsTo(t *testing.T) {
+	for _, nico := range []string{"", "speaker-2", "Nico"} {
+		c := newCall(t)
+		if nico != "" {
+			if err := c.store.Introduce(nico, []speakers.Reading{said(voiceOf(0), 5)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c.says(t, said(voiceOf(0), 5))
+		who := c.says(t, said(voiceOf(1), 0.8)) // "Roxana."
+		if got, err := who.Introduce(context.Background(), "Roxana"); err != nil || !strings.Contains(got, "Not yet") {
+			t.Fatalf("after %q: introduce = %q, %v", nico, got, err)
+		}
+		c.saved(t, voiceOf(0), nico)
+		c.says(t, said(voiceOf(1), 2.2))
+		c.says(t, said(voiceOf(1), 1.5))
+		c.saved(t, voiceOf(1), "Roxana")
+		c.saved(t, voiceOf(0), nico)
+	}
+}
+
+// Whoever gave the name hung up before enough was heard of them. The voice that
+// had the phone before is not saved in their place.
+func TestTheVoiceBeforeIsNotSavedAtTheEndOfTheCall(t *testing.T) {
+	for name, after := range map[string][]speakers.Reading{
+		"a name too short to read, and one sentence": {said(voiceOf(1), 0.8), said(voiceOf(1), 1.4)},
+		"one that came out a little like the first":  {said(voiceOf(1), 0.8), said(blend(0, 0.2, 1), 1.4)},
+		"a name that could be read":                  {said(voiceOf(1), 1.4)},
+		"and the first voice back":                   {said(voiceOf(1), 2.2), said(voiceOf(0), 4)},
+	} {
+		c := newCall(t)
+		c.says(t, said(voiceOf(0), 4))
+		_, _ = c.interrupted(c.says(t, after[0]), "Roxana")
+		for _, r := range after[1:] {
+			c.says(t, r)
+		}
+		c.line.hangUp(true)
+		if got, saved := c.settle(context.Background(), &c.line); saved || !strings.Contains(got, "not saved as Roxana") {
+			t.Errorf("%s: settle = %q, %v", name, got, saved)
+		}
+		c.saved(t, voiceOf(0), "")
+	}
+}
+
+// The first voice going on after a name too short to judge sounds just like one
+// person who went on talking, which is what nearly every call is. So they are
+// taken for its owner, unless the name was said in a sentence that was not theirs.
+func TestWhoeverGoesOnAfterANameIsItsOwner(t *testing.T) {
+	c := newCall(t)
+	c.says(t, said(voiceOf(0), 2))
+	_, _ = c.interrupted(c.says(t, said(voiceOf(1), 1.4)), "Roxana")
+	c.says(t, said(voiceOf(0), 2))
+	c.saved(t, voiceOf(0), "Roxana")
+}
+
+// Somebody recognized is not a stranger again for one short sentence that came
+// out only a little like them, and one that is nothing like them is not theirs.
+func TestAShortSentenceDoesNotForgetWhoIsTalking(t *testing.T) {
+	c := newCall(t)
+	if err := c.store.Introduce("Roxana", []speakers.Reading{said(voiceOf(0), 5)}); err != nil {
+		t.Fatal(err)
+	}
+	c.says(t, said(voiceOf(0), 3))
+	if who := c.says(t, said(blend(0, 0.2, 1), 1.2)); who.Name() != "Roxana" {
+		t.Errorf("a short sentence of hers: %q", who.Describe())
+	}
+	if who := c.says(t, said(voiceOf(2), 1.2)); who.Name() != "" {
+		t.Errorf("a short sentence of somebody else's: %q", who.Describe())
+	}
+}
+
+// Somebody saved who gives another name is told so, and the name does not lie
+// in wait for the next voice on the line.
+func TestANameGivenByASavedVoiceIsDropped(t *testing.T) {
+	c, say, late := newCallVoices(t)
+	if err := c.store.Introduce("Nico", []speakers.Reading{said(voiceOf(0), 5)}); err != nil {
+		t.Fatal(err)
+	}
+	c.slow.Store(true)
+	who := say(scripted{Voices: []speakers.Reading{said(voiceOf(0), 3)}, Late: true})
+	turn, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := who.Introduce(turn, "Nicolás"); err != nil {
+		t.Fatal(err)
+	}
+	close(late)
+	c.await(context.Background(), who.line, time.Second)
+	c.slow.Store(false)
+	who = say(scripted{Voices: []speakers.Reading{said(voiceOf(1), 5)}})
+	if got := c.store.OnCall(voiceOf(1)); got.Verdict == speakers.Known {
+		t.Errorf("the next voice was saved as %s", got.Name)
+	}
+	if about := who.Describe(); strings.Contains(about, "Nicolás") {
+		t.Errorf("the next voice was told %q", about)
+	}
+}
+
+// A name somebody else is saved under is refused, and says why on each turn.
+func TestANameThatIsTakenIsNotSavedTwice(t *testing.T) {
+	c := newCall(t)
+	if err := c.store.Introduce("Ana", []speakers.Reading{said(voiceOf(0), 5)}); err != nil {
+		t.Fatal(err)
+	}
+	who := c.says(t, said(voiceOf(1), 5))
+	if _, err := who.Introduce(context.Background(), "Ana"); err == nil || !strings.Contains(err.Error(), "does not sound like the Ana") {
+		t.Errorf("introduce = %v", err)
+	}
+	if about := who.Describe(); !strings.Contains(about, "not saved under it") {
+		t.Errorf("the next turn was told %q", about)
+	}
+	c.line.hangUp(false)
+	if got, saved := c.settle(context.Background(), &c.line); saved || !strings.Contains(got, "not saved as Ana: this does not sound") {
+		t.Errorf("settle = %q, %v", got, saved)
+	}
+	if _, err := who.Introduce(context.Background(), "Ana María"); err != nil {
+		t.Errorf("under a fuller name: %v", err)
+	}
+	c.saved(t, voiceOf(1), "Ana María")
+}
+
+// Asked for once the call is over, a voice is saved from all of it: whoever asks
+// knows who was on the line, also where the name came late.
+func TestAskingAgainAfterTheCallCountsAllOfIt(t *testing.T) {
+	c := newCall(t)
+	c.says(t, said(voiceOf(0), 2))
+	c.says(t, said(voiceOf(1), 2.4)) // somebody else, for a moment
+	_, _ = c.interrupted(c.says(t, said(voiceOf(0), 1.2)), "Roxana")
+	c.line.hangUp(true)
+	if got, saved := c.settle(context.Background(), &c.line); saved {
+		t.Fatalf("settle = %q", got)
+	}
+	late := &caller{voices: c.callVoices, line: &c.line}
+	if got, err := late.Introduce(context.Background(), "Roxana"); err != nil || !strings.Contains(got, "Somebody else spoke") {
+		t.Errorf("introduce = %q, %v", got, err)
+	}
+	c.saved(t, voiceOf(0), "Roxana")
+	c.saved(t, voiceOf(1), "")
+}
+
+// The chat a call was placed from can have the voice on it saved once it is
+// over, and is told what became of it.
+func TestAVoiceCanBeSavedAfterTheCall(t *testing.T) {
+	c := newCall(t)
+	reports := make(chan string, 8)
+	b := newBridge("", "es", nil, func(m bus.InboundMessage) bool { reports <- m.Content; return true })
+	b.voices = c.callVoices
+	c.store.AfterCall(b.afterCall)
+	tool := &speakers.Tool{Store: c.store}
+	asking := tools.WithToolContext(context.Background(), tools.ToolContext{Channel: "telegram", ChatID: "7"})
+	introduce := func(name string) *tools.Result {
+		return tool.Execute(asking, map[string]any{"action": "introduce", "name": name})
+	}
+	if got := introduce("Roxana"); !got.IsError {
+		t.Errorf("with no call: %q", got.ForLLM)
+	}
+
+	b.registerOutbound("c1", "+15550003333", "ask her name", "", origin{Channel: "telegram", ChatID: "7"})
+	line := &b.calls["c1"].voices
+	hear := func(voice []float64, seconds float64) {
+		pcm, _ := json.Marshal(scripted{Voices: []speakers.Reading{said(voice, seconds)}})
+		c.asked(context.Background(), line, []string{c.listen(context.Background(), line, pcm)})
+	}
+	hear(voiceOf(0), 2.5)
+	hear(voiceOf(0), 2.5)
+	hear(voiceOf(1), 2.5)
+	if got := introduce("Roxana"); !got.IsError {
+		t.Errorf("with the call still up: %q", got.ForLLM)
+	}
+	b.callEnded(callEvent{CallID: "c1", Status: "completed", Transcript: "hola"})
+	if got := <-reports; !strings.Contains(got, "did not have their voice saved") {
+		t.Errorf("the report was %q", got)
+	}
+
+	// One nobody picked up does not take the place of the one before.
+	b.registerOutbound("c2", "+15550003333", "again", "", origin{Channel: "telegram", ChatID: "7"})
+	b.callEnded(callEvent{CallID: "c2", Status: "no-answer"})
+	if got := <-reports; strings.Contains(got, "voice") {
+		t.Errorf("the report was %q", got)
+	}
+	got := introduce("Roxana")
+	if got.IsError || !strings.Contains(got.ForLLM, "as Roxana") || !strings.Contains(got.ForLLM, "Somebody else spoke") {
+		t.Errorf("introduce = %+v", got)
+	}
+	c.saved(t, voiceOf(0), "Roxana")
+
+	elsewhere := tools.WithToolContext(context.Background(), tools.ToolContext{Channel: "telegram", ChatID: "8"})
+	if got := tool.Execute(elsewhere, map[string]any{"action": "introduce", "name": "Ana"}); !got.IsError {
+		t.Errorf("from another chat: %q", got.ForLLM)
+	}
+	b.ended[chat{"telegram", "7"}] = endedCall{voices: line, at: time.Now().Add(-2 * endedCallKept)}
+	if got := introduce("Ana"); !got.IsError {
+		t.Errorf("hours later: %q", got.ForLLM)
+	}
+}
+
+// The shell gives the end of a call ten seconds to be taken, and where no voice
+// is to be saved there is nothing to wait for.
+func TestTheEndOfACallDoesNotWaitForAVoiceNobodyWants(t *testing.T) {
+	c, _, late := newCallVoices(t)
+	defer close(late)
+	c.slow.Store(true)
+	reading, read := make(chan struct{}), c.read
+	c.read = func(ctx context.Context, pcm []byte) ([]speakers.Reading, string, error) {
+		close(reading)
+		return read(ctx, pcm)
+	}
+	reports := make(chan string, 1)
+	b := newBridge("", "es", nil, func(m bus.InboundMessage) bool { reports <- m.Content; return true })
+	b.voices = c
+	b.callStarted(callEvent{CallID: "c1", From: "+15550001111", To: "+15550002222"})
+	line := &b.calls["c1"].voices
+	pcm, _ := json.Marshal(scripted{Voices: []speakers.Reading{said(voiceOf(0), 5)}, Late: true})
+	c.asked(context.Background(), line, []string{c.listen(context.Background(), line, pcm)})
+	<-reading
+	started := time.Now()
+	b.callEnded(callEvent{CallID: "c1", Status: "completed"})
+	if took := time.Since(started); took > time.Second {
+		t.Errorf("the end of the call took %v", took)
+	}
+}
+
+// A call that ends with a sentence unread is reported once it has been read,
+// and the shell does not wait for that.
+func TestACallIsReportedOnceItsVoiceIsSettled(t *testing.T) {
+	c, _, late := newCallVoices(t)
+	c.slow.Store(true)
+	reports := make(chan string, 1)
+	b := newBridge("", "es", nil, func(m bus.InboundMessage) bool { reports <- m.Content; return true })
+	b.voices = c
+	b.registerOutbound("c1", "+15550003333", "ask her name", "", origin{Channel: "telegram", ChatID: "7"})
+	line := &b.calls["c1"].voices
+	pcm, _ := json.Marshal(scripted{Voices: []speakers.Reading{said(voiceOf(0), 5)}, Late: true})
+	who := c.asked(context.Background(), line, []string{c.listen(context.Background(), line, pcm)})
+	turn, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := who.Introduce(turn, "Roxana"); err != nil {
+		t.Fatal(err)
+	}
+	b.callEnded(callEvent{CallID: "c1", Status: "completed", Transcript: "hola"})
+	select {
+	case got := <-reports:
+		t.Fatalf("reported before the voice was read: %q", got)
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(late)
+	if got := <-reports; !strings.Contains(got, "Saved this voice as Roxana") {
+		t.Errorf("the report was %q", got)
 	}
 }
 
@@ -297,12 +673,12 @@ func TestSentencesAreReadOneAtATime(t *testing.T) {
 		t.Errorf("%q was read beside the first", got)
 	case <-time.After(50 * time.Millisecond):
 	}
-	over.over.Store(true)
+	over.hangUp(false)
 	close(finish)
 	if got := <-started; got != "next call" {
 		t.Errorf("%q was read after the call was over", got)
 	}
-	if _, ok := <-over.sentences[left]; ok {
+	if <-over.sentences[left].read; over.sentences[left].ok {
 		t.Error("a sentence nobody read had a voice")
 	}
 }

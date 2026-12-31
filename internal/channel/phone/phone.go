@@ -99,6 +99,7 @@ func New(cfg Config, b *bus.MessageBus) (*Phone, error) {
 		// Known beforehand, or the first call spends its first sentences on
 		// finding out.
 		p.bridge.voices.slow.Store(!machine.HasAVX2())
+		p.speakers.AfterCall(p.bridge.afterCall)
 	}
 
 	if cfg.allowAnyCaller() {
@@ -340,7 +341,7 @@ func (p *Phone) callLater(after time.Duration, to, goal, firstMessage string, fr
 		}
 		if _, err := p.placeCall(ctx, to, goal, firstMessage, from); err != nil {
 			slog.Error("could not place a call that was arranged", "to", to, "error", p.redact(err))
-			p.bridge.report(from, to, "failed", "")
+			p.bridge.report(from, to, "failed", "", "")
 		}
 	}()
 }
