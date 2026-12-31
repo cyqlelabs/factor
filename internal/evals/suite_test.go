@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cyqlelabs/factor/internal/agent"
+	"github.com/cyqlelabs/factor/internal/bus"
+	"github.com/cyqlelabs/factor/internal/channel/phone"
 	"github.com/cyqlelabs/factor/internal/cost"
 	"github.com/cyqlelabs/factor/internal/provider"
 	"github.com/cyqlelabs/factor/internal/tools"
@@ -191,6 +194,45 @@ func TestEveryToolOfferedHasADescription(t *testing.T) {
 }
 
 // --- what the loop does with the answer -------------------------------------
+
+// phone_call answers the user's turn as it dials, and another agent's task once
+// the call is over. Its description is all a model knows of that beforehand, and
+// says both to everybody, since the tool list is part of the cached prefix.
+func TestPhoneCallSaysWhenItAnswers(t *testing.T) {
+	e := newEnv(t, answer("ok"))
+	p, err := phone.New(phone.Config{UserNumber: "+15550001111", PhoneNumber: "+15550002222", TwilioAccountSID: "AC0", TwilioAuthToken: "none",
+		STT: phone.AudioEndpoint{Provider: "local-openai"}, TTS: phone.AudioEndpoint{Provider: "local-openai"}}, bus.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.registry.Register(p.Toolset()...)
+
+	if _, err := e.say("telegram:7", "call my sister"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.loop.ProcessRemote(context.Background(), agent.RemoteTurn{
+		Peer: "peerid", Name: "desk", Context: "c", Task: "t", Content: "call my sister", Private: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var told []string
+	for _, req := range e.chat.seen() {
+		for _, tool := range req.Tools {
+			if tool.Name == "phone_call" {
+				told = append(told, tool.Description)
+			}
+		}
+	}
+	if len(told) != 2 || told[0] != told[1] {
+		t.Fatalf("phone_call was described as %q, want the same words in both turns", told)
+	}
+	for _, want := range []string{"as soon as the call is dialling", "In another agent's task it returns once the call is over"} {
+		if !strings.Contains(told[0], want) {
+			t.Errorf("nothing in the description says %q: %s", want, told[0])
+		}
+	}
+}
 
 // A tool result gets written into the history under the id that asked for it,
 // or replay stops working on the next turn.

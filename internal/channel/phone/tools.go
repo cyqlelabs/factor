@@ -67,7 +67,7 @@ type callTool struct{ phone *Phone }
 
 func (t *callTool) Name() string { return "phone_call" }
 func (t *callTool) Description() string {
-	return "Call someone on the phone and talk with them out loud. Returns as soon as the call is dialling — you are notified automatically when it ends, with how it went and what was said, so tell the user you are calling and stop waiting. To call somebody back, set after_seconds: hanging up ends your turn, so never wait for the time to pass yourself. Defaults to the owner's number; any other number must be on the outbound allowlist."
+	return "Call someone on the phone and talk with them out loud. Returns as soon as the call is dialling — you are notified automatically when it ends, with how it went and what was said, so tell the user you are calling and stop waiting. In another agent's task it returns once the call is over instead, with how it went: answer with that. To call somebody back, set after_seconds: hanging up ends your turn, so never wait for the time to pass yourself. Defaults to the owner's number; any other number must be on the outbound allowlist."
 }
 func (t *callTool) Parameters() map[string]any {
 	return map[string]any{
