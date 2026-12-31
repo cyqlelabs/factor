@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/bus"
+	"github.com/cyqlelabs/factor/internal/channel"
 	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/cyqlelabs/factor/internal/cost"
 	"github.com/cyqlelabs/factor/internal/memory"
@@ -272,9 +273,8 @@ func TestCronTurnRemembersOnlyTheReply(t *testing.T) {
 // the user's own channel, and nobody said it.
 func TestSubsystemMessagesAreNotStoredAsTheUsers(t *testing.T) {
 	for name, msg := range map[string]bus.InboundMessage{
-		"a job reporting back into a chat": {Channel: "telegram", ChatID: "1", Content: "[system] job j1 finished", System: true},
-		"a delegated job's own turn":       {Channel: "job", ChatID: "j1", Content: "look into the logs"},
-		"a system turn":                    {Channel: "system", ChatID: "x", Content: "check the queue"},
+		"a delegated job's own turn": {Channel: "job", ChatID: "j1", Content: "look into the logs"},
+		"a system turn":              {Channel: "system", ChatID: "x", Content: "check the queue"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t, final("noted"))
@@ -285,6 +285,53 @@ func TestSubsystemMessagesAreNotStoredAsTheUsers(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A report is remembered as it was written. What the model made of one went in
+// beside it, three ways: with the remember tool, as its answer, and a wrong one
+// was then read back as something that had happened.
+func TestAReportIsRememberedAsItCame(t *testing.T) {
+	const report, wrong = "[system] Outbound call to +15550002000 finished", "Marta's number is wrong"
+	for _, channel := range []string{"telegram", "cron"} {
+		t.Run(channel, func(t *testing.T) {
+			h := newHarness(t, toolCall("remember", map[string]any{"content": wrong}), final(wrong))
+			h.registry.Register(memory.NewTools(h.engine, memory.SpacePolicy{})...)
+			h.loop.dispatch(context.Background(), bus.InboundMessage{Channel: channel, ChatID: "1", Content: report, System: true})
+			if got := remembered(t, h, 1)[0]; got.Content != report || got.Source != memory.SourceAgent {
+				t.Errorf("stored %+v, want the report, as an agent's", got)
+			}
+		})
+	}
+}
+
+// The same report, folded into a turn the user had started.
+func TestAReportMidTurnIsNotConcludedFrom(t *testing.T) {
+	const wrong = "Marta's number is wrong"
+	var h *harness
+	h = newHarness(t, func(req *provider.Request) (*provider.Response, error) {
+		h.loop.dispatch(context.Background(), bus.InboundMessage{Channel: "telegram", ChatID: "1",
+			Content: "[system] Outbound call to +15550002000 finished", System: true})
+		return toolCall("probe", map[string]any{"value": "x"})(req)
+	}, toolCall("remember", map[string]any{"content": wrong}), final(wrong))
+	h.registry.Register(memory.NewTools(h.engine, memory.SpacePolicy{})...)
+	h.loop.dispatch(context.Background(), bus.InboundMessage{Channel: "telegram", ChatID: "1", Content: "check the oven"})
+	if got := remembered(t, h, 1)[0]; got.Content != "check the oven" || got.Source != memory.SourceUser {
+		t.Errorf("stored %+v, want what the user said and nothing else", got)
+	}
+}
+
+// The first message of a call Factor placed opens with why it was placed, in
+// the model's words. Stored as the user's, they are never pruned.
+func TestWhatFactorPutBeforeTheUsersWordsIsNotTheirs(t *testing.T) {
+	h := newHarness(t, final("noted"))
+	ctx := channel.WithSaid(context.Background(), "I moved to Rosario")
+	if _, err := h.loop.ProcessDirectNotice(ctx, "[voice call you initiated: tell Marta about dinner]\nI moved to Rosario",
+		"phone:+15550002000", "", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := remembered(t, h, 2)[0]; got.Content != "I moved to Rosario" || got.Source != memory.SourceUser {
+		t.Errorf("stored %+v, want the user's words alone", got)
 	}
 }
 

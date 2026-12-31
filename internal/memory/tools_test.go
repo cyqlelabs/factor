@@ -239,6 +239,70 @@ func TestRecallTool(t *testing.T) {
 	}
 }
 
+// A report came in (a call ended, a job finished) and nobody has spoken since:
+// what the model makes of it is a guess, and stored it is read back as a fact.
+// It put "that is not her" on the number of somebody who had never been rung.
+func TestAReportChangesNoMemory(t *testing.T) {
+	engine := &stubEngine{}
+	set := NewTools(engine, SpacePolicy{})
+	heard := &tools.Heard{}
+	ctx := tools.WithHeard(tools.WithToolContext(context.Background(),
+		tools.ToolContext{Channel: "telegram", Trigger: "job"}), heard)
+	calls := map[string]map[string]any{
+		"remember": {"content": "Marta's number is wrong", "source": "agent"},
+		"forget":   {"query": "Marta's number"},
+	}
+	refused := func(when string) {
+		t.Helper()
+		for name, args := range calls {
+			if res := toolByName(t, set, name).Execute(ctx, args); !res.IsError || !strings.Contains(res.ForLLM, "report") {
+				t.Errorf("%s, %s answered %+v", when, name, res)
+			}
+		}
+		if len(engine.remembered) != 0 || engine.forgot != [2]string{} {
+			t.Fatalf("%s, memory was changed: %+v %v", when, engine.remembered, engine.forgot)
+		}
+	}
+	heard.Report()
+	refused("in a turn a report started")
+	heard.Mark("how did it go?")
+	heard.Report()
+	refused("in a turn a report came in on")
+
+	heard.Mark("yes, that number is wrong, note it down")
+	for name, args := range calls {
+		if res := toolByName(t, set, name).Execute(ctx, args); res.IsError {
+			t.Errorf("once the user had spoken, %s answered %+v", name, res)
+		}
+	}
+}
+
+// The user's standing, and a memory that never fades, take the user.
+func TestWorkNobodySpokeToStoresAsTheAgent(t *testing.T) {
+	for _, trigger := range []string{"cron", "job", "system", "heartbeat", "a2a"} {
+		t.Run(trigger, func(t *testing.T) {
+			engine := &stubEngine{}
+			tool := toolByName(t, NewTools(engine, SpacePolicy{}), "remember")
+			ctx := tools.WithHeard(tools.WithToolContext(context.Background(),
+				tools.ToolContext{Channel: trigger, Trigger: trigger}), &tools.Heard{})
+			for _, source := range []string{"", "user"} {
+				tool.Execute(ctx, map[string]any{"content": "the disk is filling up", "source": source})
+			}
+			for _, got := range engine.remembered {
+				if got.Source != SourceAgent {
+					t.Errorf("stored with source %q", got.Source)
+				}
+			}
+			if res := tool.Execute(ctx, map[string]any{"content": "x", "retention": "permanent"}); !res.IsError {
+				t.Errorf("a permanent memory nobody asked for: %+v", res)
+			}
+			if len(engine.remembered) != 2 {
+				t.Errorf("stored %+v", engine.remembered)
+			}
+		})
+	}
+}
+
 func TestForgetReflectStatusTools(t *testing.T) {
 	engine := &stubEngine{healthy: true}
 	set := NewTools(engine, SpacePolicy{})

@@ -244,6 +244,7 @@ type Heard struct {
 	// answer is the last thing they said that was a yes or a no. It outlives a
 	// message about something else, which answers nothing.
 	answer atomic.Pointer[heard]
+	report atomic.Bool
 }
 
 type heard struct {
@@ -254,11 +255,26 @@ type heard struct {
 
 // Mark records what the user has just said.
 func (h *Heard) Mark(words string) {
+	h.report.Store(false)
 	said := &heard{words: words, at: time.Now(), reply: readReply(words)}
 	h.last.Store(said)
 	if said.reply != unanswered {
 		h.answer.Store(said)
 	}
+}
+
+// Report records that the turn was handed a report (a call that ended, a job
+// that finished), which nobody said.
+func (h *Heard) Report() { h.report.Store(true) }
+
+// Reported reports whether the last thing the turn was told is a report. What
+// the model makes of one is a guess until the user has spoken again.
+func (h *Heard) Reported() bool { return h.report.Load() }
+
+// OnReport is Reported for the turn on ctx.
+func OnReport(ctx context.Context) bool {
+	h, _ := ctx.Value(heardKey{}).(*Heard)
+	return h != nil && h.Reported()
 }
 
 // WithHeard installs h on the turn that runs under ctx.

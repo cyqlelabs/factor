@@ -623,6 +623,9 @@ func (l *Loop) runTurn(ctx context.Context, msg bus.InboundMessage, t *turn, out
 	if outlet != "" {
 		heardOn = outlet
 	}
+	if msg.System {
+		t.heard.Report()
+	}
 	reply, err := l.execute(ctx, turnInput{
 		sessionKey: msg.SessionKey(),
 		content:    msg.Content,
@@ -642,23 +645,31 @@ func (l *Loop) runTurn(ctx context.Context, msg bus.InboundMessage, t *turn, out
 		return stop, nil
 	}
 	if err == nil && l.ambient != nil {
+		// What the model made of a report is not a memory until the user has
+		// spoken: a wrong account of a call was read back as what happened.
+		account := reply
+		if t.heard.Reported() {
+			account = ""
+		}
 		l.wg.Add(1)
 		go func() {
 			defer l.wg.Done()
 			// The speaker goes to memory as who said it, not as part of what
 			// was said: the graph decides how to record a person, and a tag
 			// meant for the prompt has no business becoming remembered text.
-			switch triggerOf(msg) {
-			case "user":
-				l.ambient.StoreExchange(msg.Channel, msg.Audience, msg.Speaker, msg.Content, reply)
-			case "cron":
+			switch trigger := triggerOf(msg); {
+			case trigger == "user":
+				// Their own words: a call Factor placed opens with why it was
+				// placed, which the model wrote.
+				l.ambient.StoreExchange(msg.Channel, msg.Audience, msg.Speaker, channel.Said(ctx, msg.Content), account)
+			case trigger == "cron" && !msg.System:
 				// A scheduled prompt is configuration, the same words every
 				// run. Only what the run found is worth remembering.
-				l.ambient.StoreAgentExchange(msg.Channel, msg.Audience, msg.Speaker, "", reply)
+				l.ambient.StoreAgentExchange(msg.Channel, msg.Audience, msg.Speaker, "", account)
 			default:
 				// Another agent's words, or a subsystem's, carry none of the
 				// standing a person's do: the engine never prunes a person's.
-				l.ambient.StoreAgentExchange(msg.Channel, msg.Audience, msg.Speaker, msg.Content, reply)
+				l.ambient.StoreAgentExchange(msg.Channel, msg.Audience, msg.Speaker, msg.Content, account)
 			}
 		}()
 	}
@@ -1482,7 +1493,9 @@ func (l *Loop) drainSteering(in turnInput, t *turn, record func(provider.Message
 				slog.Error("persist steering message", "error", err)
 			}
 			out = append(out, userMsg)
-			if !msg.System {
+			if msg.System {
+				t.heard.Report()
+			} else {
 				t.heard.Mark(msg.Content)
 				if tools.Corrects(msg.Content) {
 					corrects++

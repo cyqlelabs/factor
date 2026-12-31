@@ -71,6 +71,14 @@ func refuseCrossAudience(spaces SpacePolicy, tc tools.ToolContext, space string)
 	return tools.Errorf("only the %q memory space is reachable while somebody else is present", spaces.Shared)
 }
 
+// refuseOnReport keeps a guess out of memory. A turn handed a report has read
+// what happened and not been told what it means, and what it stored was read
+// back later as a fact: that a number was wrong, that a carrier was at fault.
+func refuseOnReport() *tools.Result {
+	return tools.Errorf("memory is not changed on the strength of a report: what you conclude from it may be wrong and would " +
+		"be read back as a fact. The report itself is kept. Tell the user what it says; once they have answered, you can store what they confirm")
+}
+
 type rememberTool struct {
 	engine Engine
 	spaces SpacePolicy
@@ -104,6 +112,9 @@ func (t *rememberTool) Parameters() map[string]any {
 	}
 }
 func (t *rememberTool) Execute(ctx context.Context, args map[string]any) *tools.Result {
+	if tools.OnReport(ctx) {
+		return refuseOnReport()
+	}
 	space, refusal := requestedSpace(ctx, t.engine, t.spaces, args)
 	if refusal != nil {
 		return refusal
@@ -118,6 +129,12 @@ func (t *rememberTool) Execute(ctx context.Context, args map[string]any) *tools.
 	if req.Source != SourceUser && req.Source != SourceAgent {
 		req.Source = "" // unrecognised value: store with default user standing
 	}
+	// Nobody has spoken to a scheduled task or another agent's: nothing it
+	// stores is the user's word.
+	unattended := !tools.ToolContextFrom(ctx).ByPerson() && tools.HeardAt(ctx).IsZero()
+	if unattended {
+		req.Source = SourceAgent
+	}
 	if v, ok := args["valence"].(float64); ok {
 		req.Valence = &v
 	}
@@ -128,6 +145,10 @@ func (t *rememberTool) Execute(ctx context.Context, args map[string]any) *tools.
 	retention := tools.StringArg(args, "retention")
 	if retention != "" && retention != "normal" && retention != "permanent" {
 		return tools.Errorf("unknown retention %q: use \"normal\" or \"permanent\"", retention)
+	}
+	if retention == "permanent" && unattended {
+		return tools.Errorf("only something the user told you is kept permanently, and they have said nothing in this turn: " +
+			"store it with retention \"normal\"")
 	}
 	// "permanent" translates entirely client-side into a shape every smrti
 	// version already accepts: a belief asserted at 0.95 with user standing.
@@ -254,6 +275,9 @@ func (t *forgetTool) Parameters() map[string]any {
 	}
 }
 func (t *forgetTool) Execute(ctx context.Context, args map[string]any) *tools.Result {
+	if tools.OnReport(ctx) {
+		return refuseOnReport()
+	}
 	// Scoped to the turn's write space so the semantic softening cannot bleed
 	// into memories another space is keeping.
 	space, refusal := requestedSpace(ctx, t.engine, t.spaces, args)
