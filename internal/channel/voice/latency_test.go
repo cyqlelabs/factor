@@ -134,6 +134,7 @@ func TestVoiceTimesABargedTurnAsCut(t *testing.T) {
 	h.start()
 	h.say()
 	first := h.turn(10 * time.Second)
+	time.Sleep(2 * time.Millisecond) // the reply is timed in whole ones
 	h.setTranscript("never mind that")
 	h.say()
 	h.turn(10 * time.Second)
