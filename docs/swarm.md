@@ -246,6 +246,10 @@ one. The answer to a task's own question skips the queue. Tasks are kept on
 disk for seven days and checked for ownership, and a machine with less than
 300 MB of memory free refuses new ones.
 
+A phone call placed for another agent is part of its task, which lasts until the
+call is over and answers with how it went. The task keeps its slot all that time,
+so such a call can be put off five minutes at most.
+
 ### When you hand work off
 
 `swarm_send(agent, message, task?)` waits up to 6 s on a voice turn and 15 s

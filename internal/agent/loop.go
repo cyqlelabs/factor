@@ -747,7 +747,7 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 	if !in.ephemeral {
 		// A call to somebody who is not the user starts from nothing. After one
 		// that had ended on their "I have to go", the model answered the next
-		// "hello" with a goodbye sixteen times out of sixteen. Somebody else
+		// "hello" with a goodbye twelve times out of twelve. Somebody else
 		// may pick up, too, and whoever asked for the call has the transcripts
 		// of the others.
 		if channel.NewCall(ctx) && withSomebodyCalled(in.toolCtx) {

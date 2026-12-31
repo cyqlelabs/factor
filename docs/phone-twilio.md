@@ -169,7 +169,8 @@ Everybody in `allow_from` talks to Factor as you do, your tools and memory inclu
 Somebody who is only in `allow_call_to` gets a conversation when Factor calls them:
 they can hear what it called about, leave you a message and save their voice, and
 Factor has no other tool, none of its memory and none of what you wrote in `USER.md`
-while they are on the line.
+while they are on the line. Every call to them starts over, with nothing of what was
+said on the last one.
 
 Two tools appear once the channel is configured: `phone_sms` sends a text, and
 `phone_call` dials and reports back — answered, no answer, busy or voicemail —
