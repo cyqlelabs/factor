@@ -376,7 +376,7 @@ factor status      # number, speech tier, voice-shell health
 Carrier setup has a page of its own: **[Twilio](docs/phone-twilio.md)** ·
 **[Telnyx](docs/phone-telnyx.md)**. Telnyx costs less per minute and per text but
 needs a Call Control Application; the wizard verifies either carrier's credentials
-live before writing anything.
+live before writing anything. What they share is in **[Phone](docs/phone.md)**.
 
 The voice shell is [Patter](https://github.com/PatterAI/Patter), installed on demand
 and supervised like the smrti sidecar. It handles the call audio and voicemail
@@ -420,8 +420,8 @@ and it hangs up for you, as it does after a minute of silence.
 On a local speech tier Factor also recognizes who is calling. Anyone it knows at the
 microphone is known on the phone, and the reverse; a new caller says their name, talks
 for a few seconds, and is remembered. A voice it isn't sure of stays unnamed.
-Your carrier's page covers widening the rails, moving off the default Cloudflare
-quick tunnel, and what to check when the line doesn't come up.
+[Phone](docs/phone.md) covers widening the rails and moving off the default Cloudflare
+quick tunnel; your carrier's page, what to check when the line doesn't come up.
 
 <details>
 <summary><b>Languages, voices and transcribers</b></summary>
