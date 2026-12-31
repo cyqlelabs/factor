@@ -298,14 +298,18 @@ func TestAVoiceIsSavedHoweverItsOwnerTalks(t *testing.T) {
 	c := newCall(t)
 	c.says(t, said(voiceOf(0), 0.6))
 	who := c.says(t, said(voiceOf(0), 0.9)) // "Roxana."
-	if got, err := c.interrupted(who, "Roxana"); err != nil || !strings.Contains(got, "Not yet") || !strings.Contains(got, "by itself") {
+	if got, err := c.interrupted(who, "Roxana"); err != nil || !strings.Contains(got, "Not yet") || !strings.Contains(got, "by itself") || !strings.Contains(got, speakers.HowToTalk) {
 		t.Fatalf("introduce = %q, %v", got, err)
 	}
+	who.unheard()
 	who = c.says(t, said(voiceOf(0), 1.34))
-	if about := who.Describe(); !strings.Contains(about, "gave the name Roxana") || !strings.Contains(about, "not saved yet") {
+	if about := who.Describe(); !strings.Contains(about, "gave the name Roxana") || !strings.Contains(about, "not saved yet") || !strings.Contains(about, speakers.HowToTalk) {
 		t.Errorf("before there is enough of it: %q", about)
 	}
-	c.says(t, said(voiceOf(1), 1.4)) // hers too, however it came out
+	who = c.says(t, said(voiceOf(1), 1.4)) // hers too, however it came out
+	if about := who.Describe(); !strings.Contains(about, "not saved yet") || strings.Contains(about, speakers.HowToTalk) {
+		t.Errorf("told how to talk already: %q", about)
+	}
 	c.saved(t, voiceOf(0), "")
 	who = c.says(t, said(voiceOf(0), 1.72))
 	c.saved(t, voiceOf(0), "Roxana")
@@ -349,7 +353,7 @@ func TestAVoiceIsSavedAfterItsOwnerHungUp(t *testing.T) {
 	c = newCall(t)
 	_, _ = c.interrupted(c.says(t, said(voiceOf(0), 1.2)), "Roxana")
 	c.line.hangUp(false)
-	if got, saved := c.settle(context.Background(), &c.line); saved || !strings.Contains(got, "not saved as Roxana: 1.2 of the 3 seconds") {
+	if got, saved := c.settle(context.Background(), &c.line); saved || !strings.Contains(got, "not saved as Roxana: 1.2 of the 3 seconds") || !strings.Contains(got, speakers.HowToTalk) {
 		t.Errorf("with too little of her: %q, %v", got, saved)
 	}
 }
@@ -444,6 +448,145 @@ func TestAShortSentenceDoesNotForgetWhoIsTalking(t *testing.T) {
 	}
 	if who := c.says(t, said(voiceOf(2), 1.2)); who.Name() != "" {
 		t.Errorf("a short sentence of somebody else's: %q", who.Describe())
+	}
+}
+
+// Three seconds save a voice, and what its owner goes on to say makes it surer,
+// up to enough of it and from nobody else.
+func TestSomebodySavedIsLearnedForTheRestOfIt(t *testing.T) {
+	c := newCall(t)
+	_, _ = c.interrupted(c.says(t, said(voiceOf(0), 3)), "Roxana")
+	from := func() int { return c.store.List()[0].Calls }
+	if got := from(); got != 1 {
+		t.Fatalf("saved from %d sentences", got)
+	}
+	who := c.says(t, said(blend(0, 0.5, 1), 1.2))
+	if got := from(); got != 2 {
+		t.Errorf("a short sentence of hers was not learned: %d", got)
+	}
+	if about := who.Describe(); !strings.Contains(about, "was saved on this call") || !strings.Contains(about, "go on with what they were telling you") {
+		t.Errorf("with little of it heard: %q", about)
+	}
+	next := c.says(t, said(blend(0, 0.5, 1), 0.9))
+	if about := next.Describe(); strings.Contains(about, "go on with what they were telling you") {
+		t.Errorf("asked for more a second time: %q", about)
+	}
+	who.unheard()
+	if about := next.Describe(); !strings.Contains(about, "go on with what they were telling you") {
+		t.Errorf("the turn that asked for more was cut off, and the next is told %q", about)
+	}
+	c.says(t, said(voiceOf(2), 1.8))
+	c.says(t, said(voiceOf(0), 2), said(voiceOf(2), 1.5))
+	if got := from(); got != 2 {
+		t.Errorf("learned from somebody else: %d", got)
+	}
+	for range 6 {
+		who = c.says(t, said(blend(0, 0.5, 1), 1.9))
+	}
+	if got := from(); got != 6 {
+		t.Errorf("learned from %d sentences, want 6 to make up ten seconds", got)
+	}
+	if about := who.Describe(); strings.Contains(about, "go on with what they were telling you") {
+		t.Errorf("with enough of it heard: %q", about)
+	}
+}
+
+// Somebody new is told how to talk so that they are known next time: once
+// enough was heard to say that they are, and not on a call made to them for
+// something else.
+func TestSomebodyNewIsAskedToTalk(t *testing.T) {
+	c := newCall(t)
+	if err := c.store.Introduce("Ana", []speakers.Reading{said(voiceOf(0), 5)}); err != nil {
+		t.Fatal(err)
+	}
+	if about := c.says(t, said(voiceOf(1), 1.4)).Describe(); strings.Contains(about, speakers.HowToTalk) {
+		t.Errorf("after one short sentence: %q", about)
+	}
+	who := c.says(t, said(voiceOf(1), 1.8))
+	if about := who.Describe(); !strings.Contains(about, "not one of the saved ones") || !strings.Contains(about, speakers.HowToTalk) {
+		t.Errorf("somebody new: %q", about)
+	}
+	if about := c.says(t, said(voiceOf(1), 1.8)).Describe(); strings.Contains(about, speakers.HowToTalk) {
+		t.Errorf("asked a second time: %q", about)
+	}
+	who.unheard()
+	if about := who.Describe(); !strings.Contains(about, speakers.HowToTalk) {
+		t.Errorf("after the turn that asked was cut off: %q", about)
+	}
+	who.guest = true
+	if about := who.Describe(); strings.Contains(about, speakers.HowToTalk) {
+		t.Errorf("somebody called: %q", about)
+	}
+	if about := c.says(t, said(voiceOf(0), 3)).Describe(); strings.Contains(about, speakers.HowToTalk) {
+		t.Errorf("somebody saved: %q", about)
+	}
+}
+
+// Somebody known already who says their name again is not pressed for more.
+func TestSomebodyKnownIsNotAskedForMore(t *testing.T) {
+	c := newCall(t)
+	if err := c.store.Introduce("Ana", []speakers.Reading{said(voiceOf(0), 5)}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = c.interrupted(c.says(t, said(voiceOf(0), 2)), "Ana")
+	who := c.says(t, said(blend(0, 0.5, 1), 1.4))
+	if about := who.Describe(); who.Name() != "Ana" || strings.Contains(about, "A little more") {
+		t.Errorf("%s was told %q", who.Name(), about)
+	}
+	if got := c.store.List()[0].Calls; got != 1 {
+		t.Errorf("a sentence too short to learn from was: %d", got)
+	}
+}
+
+// A question the caller talks over asks nothing of them, so the next one does.
+func TestAQuestionTalkedOverIsAskedAgain(t *testing.T) {
+	c, _, _ := newCallVoices(t)
+	about := make(chan string, 1)
+	tb := newTestBridge(t, func(ctx context.Context, _, _, _, _ string, _ func(string)) (string, error) {
+		about <- channel.TalkerFrom(ctx).Describe()
+		<-ctx.Done()
+		return "", ctx.Err()
+	})
+	tb.voices = c
+	tb.callStarted(callEvent{CallID: "c1", SessionID: "s1", From: "+15550001111", To: "+15550002222"})
+	for turn := range 2 {
+		tb.mu.Lock()
+		line := &tb.calls["c1"].voices
+		tb.mu.Unlock()
+		pcm, err := json.Marshal(scripted{Voices: []speakers.Reading{said(voiceOf(0), 3)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := c.listen(context.Background(), line, pcm)
+		ctx, talkOver := context.WithCancel(context.Background())
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, tb.url+"/v1/chat/completions",
+			strings.NewReader(`{"messages":[{"role":"user","content":"hola"}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer bridge-secret")
+		req.Header.Set("X-Factor-Call-Id", "s1")
+		req.Header.Set("X-Factor-Voices", id)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if resp, err := http.DefaultClient.Do(req); err == nil {
+				_ = resp.Body.Close()
+			}
+		}()
+		if got := <-about; !strings.Contains(got, speakers.HowToTalk) {
+			t.Errorf("turn %d was told %q", turn, got)
+		}
+		talkOver()
+		<-done
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			line.mu.Lock()
+			given := line.met == nil
+			line.mu.Unlock()
+			if given {
+				break
+			}
+		}
 	}
 }
 

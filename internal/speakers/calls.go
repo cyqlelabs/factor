@@ -82,6 +82,18 @@ const (
 	IntroduceSeconds = 3.0
 )
 
+// HowToTalk is what to ask of somebody whose voice is being learned, for the
+// model to put in the words of the conversation. What counts is how much of it
+// is heard, in one breath or in many: on a call, with the smallest model, women
+// saved from eight seconds were known by two sentences of the next call 88
+// times in 100, and from three seconds 68. A noisy line took 14 off that. And a
+// question that can be answered with a "yes" is.
+const HowToTalk = "to go somewhere quiet, with nobody else talking, and " + Something
+
+// Something is the part of it for somebody at the microphone, who has to stay
+// there.
+const Something = "tell you something easy in two or three sentences, such as what they did today"
+
 // Verdict is how a voice on a call compares with the saved ones.
 type Verdict string
 
@@ -183,17 +195,20 @@ func (s *Store) Alike(a, b []float64) float64 {
 
 // Heard folds what a call carried into the profile it was recognized as.
 func (s *Store) Heard(c Caller, r Reading) {
-	if c.Verdict != Known || c.Similarity < callLearnBar || r.Seconds < learnSeconds {
-		return
+	if c.Verdict == Known && c.Similarity >= callLearnBar && r.Seconds >= learnSeconds {
+		s.Teach(c.Name, r)
 	}
+}
+
+// Teach adds to how somebody sounds on calls, where the call itself says that
+// it was them.
+func (s *Store) Teach(name string, r Reading) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := s.find(c.Name)
-	if p == nil {
-		return
+	if p := s.named(name); p != nil {
+		p.Called = p.Called.with(r.Embedding)
+		s.saveLocked()
 	}
-	p.Called = p.Called.with(r.Embedding)
-	s.saveLocked()
 }
 
 // Introduce saves a voice heard on a call under the name its owner gave: a new

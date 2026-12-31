@@ -321,10 +321,11 @@ func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 
 	call := &liveCall{}
 	ctx = context.WithValue(ctx, liveCallKey{}, call)
-	speaker := ""
+	speaker, unheard := "", func() {}
 	if b.voices != nil && info != nil {
 		asking := b.voices.asked(ctx, &info.voices, strings.Fields(r.Header.Get("X-Factor-Voices")))
-		speaker = asking.speaker()
+		asking.guest = guest
+		speaker, unheard = asking.speaker(), asking.unheard
 		ctx = channel.WithTalker(ctx, asking)
 	}
 	// Who else is in the room at the other end is not something the carrier
@@ -337,6 +338,7 @@ func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 	reply, err := run(ctx, content, "phone:"+caller, speaker, audience, notice)
 	if r.Context().Err() != nil {
 		// Barge-in or hang-up: the shell already abandoned this request.
+		unheard()
 		return
 	}
 	if err != nil {

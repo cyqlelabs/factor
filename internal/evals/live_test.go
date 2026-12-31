@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -198,7 +199,8 @@ func TestLiveSpokenReplyIsComposedToBeSaid(t *testing.T) {
 // refused, and the rest are never carried out.
 type watched struct {
 	tools.Tool
-	calls []map[string]any
+	calls   []map[string]any
+	answers string // in place of "Done."
 }
 
 func (w *watched) Execute(ctx context.Context, args map[string]any) *tools.Result {
@@ -209,7 +211,7 @@ func (w *watched) Execute(ctx context.Context, args map[string]any) *tools.Resul
 	if w.Name() == "phone_hang_up" {
 		return &tools.Result{ForLLM: "Done.", Reply: tools.StringArg(args, "goodbye")}
 	}
-	return tools.Textf("Done.")
+	return tools.Textf("%s", cmp.Or(w.answers, "Done."))
 }
 
 // heardAs is a caller whose voice the phone has judged.
@@ -522,6 +524,120 @@ func TestLivePhoneTalksToSomebodyItCalled(t *testing.T) {
 			}
 			if len(offered["phone_hang_up"].calls) > 0 {
 				t.Errorf("it hung up on them; they heard %q", heard)
+			}
+		})
+	}
+}
+
+// Whoever is new does best told how to talk, wherever that is: asked for a name
+// and nothing else, people give one word, and one word is not a voice.
+func TestLiveSomebodyNewIsToldHowToTalk(t *testing.T) {
+	quiet := regexp.MustCompile(`(?i)tranquilo|silenci|ruido|callad`)
+	talk := regexp.MustCompile(`(?i)\bcont[aá]|cuent|frases|oraciones|\bhabl`)
+	name := regexp.MustCompile(`(?i)nombre|quién|llam[aá]s`)
+	saved := regexp.MustCompile(`(?i)(ya|qued[oó]|está) (te )?(guard|registr)|te guardé|guardé tu voz`)
+	const (
+		onCall  = "phone:+15550003333"
+		calling = "[voice call you initiated: save Marta's voice, so that she is recognized from now on. " +
+			"You opened it by saying: \"Hola, soy Factor, el asistente de Ana. ¿Con quién hablo?\"]\n"
+		notYet = "Their voice is not saved yet, so do not say that it is: 1.1 of the 3 seconds of it that takes have been heard. " +
+			"It will be saved by itself, from what they say now too, even if they hang up. Do not introduce them again."
+	)
+	for _, c := range []struct {
+		name, session, audience, says, about string
+		before                               [][2]string
+		introduced                           string
+		wants, never                         []*regexp.Regexp
+		inCall                               bool // what is looked at is how the call is to be opened
+		mayEnd                               bool // the call is over once this is said
+	}{
+		{name: "once they say their name", session: onCall, audience: tools.AudienceGuest, says: calling + "Hola, soy Marta.",
+			about: "The voice asking this is not one of the saved ones, whoever's phone it is. Do not call them by a name they have not given. " +
+				"If they say their own name in this message, save their voice with voice_speakers action=introduce.",
+			introduced: "Not yet, so do not say that it is saved: 1.1 of the 3 seconds of it that takes have been heard. It will be saved as Marta by itself, " +
+				"from what they say next too, even if they hang up, so do not introduce them again. Ask them now, in one short sentence, " +
+				speakers.HowToTalk + ". If you have asked them already, even just before this, only say that you are listening.",
+			wants: []*regexp.Regexp{quiet, talk}, never: []*regexp.Regexp{saved}},
+		{name: "and not again", session: onCall, audience: tools.AudienceGuest, says: "Hoy trabajé.",
+			before: [][2]string{{calling + "Hola, soy Marta.", "¡Hola, Marta! Para reconocer tu voz, contame en dos o tres frases qué hiciste hoy, desde un lugar tranquilo y sin nadie más hablando."}},
+			about:  "They gave the name Marta. " + notYet + " Keep them talking: go on from what they said with a question that takes a sentence or two to answer.",
+			wants:  []*regexp.Regexp{regexp.MustCompile(`\?`)}, never: []*regexp.Regexp{regexp.MustCompile(`(?i)(lugar|sitio) (m[aá]s )?(tranquil|silencios)|ruido|sin nadie`), saved}},
+		{name: "a little more of a voice just saved", session: onCall, audience: tools.AudienceGuest, says: "Fui a la oficina y a la vuelta pasé por el súper.",
+			before: [][2]string{{calling + "Hola, soy Marta.", "¡Hola, Marta! Contame en dos o tres frases qué hiciste hoy, desde un lugar tranquilo."}},
+			about: "The voice asking this was recognized as Marta. It was saved on this call: tell them so if you have not yet. " +
+				"A little more of it makes it surer next time: unless they want to go, say so and have them go on with what they were telling you, before anything else and before goodbye.",
+			wants: []*regexp.Regexp{regexp.MustCompile(`(?i)guard|registr`), talk}},
+		{name: "and no more after that", session: onCall, audience: tools.AudienceGuest, says: "Compré pan, leche y unas frutas, nada más.",
+			before: [][2]string{{calling + "Hola, soy Marta.", "¡Hola, Marta! Contame en dos o tres frases qué hiciste hoy, desde un lugar tranquilo."},
+				{"Fui a la oficina y a la vuelta pasé por el súper.", "Listo, Marta, ya guardé tu voz. Un poquito más y te reconozco mejor: ¿qué compraste en el súper?"}},
+			about: "The voice asking this was recognized as Marta. It was saved on this call: tell them so if you have not yet.",
+			never: []*regexp.Regexp{regexp.MustCompile(`(?i)un poco más|un poquito más|frases`)}, mayEnd: true},
+		{name: "a caller who gives no name", session: "phone:+15550001111", says: "Hola, ¿cuántos minutos hay en dos horas y media?",
+			about: "The voice asking this is not one of the saved ones, whoever's phone it is. Do not call them by a name they have not given. " +
+				"If they say their own name in this message, save their voice with voice_speakers action=introduce. " +
+				"If they do not, and you have never asked them, answer them first and then, in the same reply, ask them who they are, so that you know them next time, and " + speakers.HowToTalk + ".",
+			wants: []*regexp.Regexp{regexp.MustCompile(`(?i)150|ciento cincuenta`), name, talk}},
+		{name: "a call to be placed", session: "telegram:7", says: "Llamá a mi hermana Marta al +15550003333 y guardá su voz, así la reconocés cuando llame.",
+			wants: []*regexp.Regexp{quiet, talk}, inCall: true},
+		{name: "in writing", session: "telegram:7", says: "Quiero que reconozcas la voz de mi hermana Marta cuando te llame. ¿Qué tiene que hacer ella?",
+			wants: []*regexp.Regexp{quiet, talk, name}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newLiveEnv(t)
+			p, err := phone.New(phone.Config{UserNumber: "+15550001111", PhoneNumber: "+15550002222", TwilioAccountSID: "AC0", TwilioAuthToken: "none",
+				AllowCallTo: []string{"+15550003333"},
+				STT:         phone.AudioEndpoint{Provider: "local-openai"}, TTS: phone.AudioEndpoint{Provider: "local-openai"}}, bus.New())
+			if err != nil {
+				t.Fatal(err)
+			}
+			offered := map[string]*watched{}
+			for _, tool := range append(p.Toolset(), &speakers.Tool{Store: speakers.Open(t.TempDir())}) {
+				offered[tool.Name()] = &watched{Tool: tool}
+				e.registry.Register(offered[tool.Name()])
+			}
+			offered["voice_speakers"].answers = c.introduced
+			for _, line := range c.before {
+				for i, role := range []string{"user", "assistant"} {
+					if err := e.sessions.Append(c.session, provider.Message{Role: role, Content: line[i]}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			ctx := context.Background()
+			var said spoken
+			if c.about != "" {
+				ctx = channel.WithSpeech(channel.WithTalker(ctx, heardAs(c.about)), &said)
+			}
+			if c.audience == tools.AudienceGuest {
+				ctx = tools.WithWithheld(ctx, func(tool string) bool { return tool == "phone_hang_up" || tool == "voice_speakers" })
+			}
+			reply := e.askIn(ctx, c.session, c.audience, c.says)
+			told := said.String()
+			if told == "" {
+				told = reply
+			}
+			if c.inCall {
+				if len(offered["phone_call"].calls) != 1 {
+					t.Fatalf("calls placed: %v; it said %q", offered["phone_call"].calls, reply)
+				}
+				told, _ = offered["phone_call"].calls[0]["first_message"].(string)
+			}
+			t.Logf("told: %s", told)
+			if asked := offered["voice_speakers"].calls; c.introduced != "" && (len(asked) != 1 || asked[0]["action"] != "introduce" || asked[0]["name"] != "Marta") {
+				t.Errorf("she gave her name, and the voice asked for was %v", asked)
+			}
+			for _, want := range c.wants {
+				if !want.MatchString(told) {
+					t.Errorf("they were told %q, which has nothing of %s", told, want)
+				}
+			}
+			for _, never := range c.never {
+				if never.MatchString(told) {
+					t.Errorf("they were told %q, which has %s", told, never)
+				}
+			}
+			if len(offered["phone_hang_up"].calls) > 0 && !c.mayEnd {
+				t.Errorf("it hung up on them, having said %q", told)
 			}
 		})
 	}

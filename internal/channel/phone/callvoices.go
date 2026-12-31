@@ -35,6 +35,15 @@ const lastWordsWait = time.Minute
 // else they said, and 28 in 100 of women's; on a noisy line, 11 and 43.
 const straySeconds = 2.0
 
+// enoughSeconds is how much of somebody just saved goes into their voice, which
+// is saved from speakers.IntroduceSeconds on. The rest of the call used to add
+// nothing unless a sentence was long and already sounded like them. Over calls
+// of short sentences, women were known by two sentences of the next one 88 times
+// in 100 in place of 79, and 73 in place of 65 on a noisy line; with the phone
+// handed on after the second sentence, whoever got it was taken for them in
+// fewer than one in a hundred.
+const enoughSeconds = 10.0
+
 // callVoices reads whose voice each sentence of a call is, beside its
 // transcription. The shell gets a number back with the transcript and hands it
 // in again with the question, because sentences are read more than once and
@@ -64,8 +73,9 @@ type lineVoices struct {
 	people    []*person
 	current   *person
 	wanted    *wanted
-	over      bool // hung up
-	last      bool // hung up, and what was asked with is still worth reading
+	met       *caller // the question whose answer asks somebody new who they are
+	over      bool    // hung up
+	last      bool    // hung up, and what was asked with is still worth reading
 }
 
 // sentence is one that was handed over to be read.
@@ -98,6 +108,9 @@ type wanted struct {
 	seconds float64 // of the voice, heard so far
 	person  *person // whose it was, once it is saved
 	saved   string  // and what there is to say about it
+	first   bool    // it was saved on this call, and is still being learned
+	asking  *caller // the question whose answer tells them how to talk
+	more    *caller // and the one whose answer asks for a little more
 	fault   error
 }
 
@@ -245,9 +258,14 @@ func (c *callVoices) hear(line *lineVoices, voice sentenceVoice) *person {
 	}
 	p.heard = append(p.heard, voice)
 	p.who = c.store.OnCall(p.mean())
+	switch w := line.wanted; {
+	case !voice.alone:
+	case w != nil && w.first && w.person == p && w.seconds < enoughSeconds:
+		w.seconds += voice.Seconds
+		c.store.Teach(w.name, voice.Reading)
 	// One sentence is not enough to learn from: a stranger who sounds like
 	// somebody saved mostly stops doing so by the next.
-	if voice.alone && len(p.heard) > 1 && alone.Name == p.who.Name && p.who.Verdict == speakers.Known {
+	case len(p.heard) > 1 && alone.Name == p.who.Name && p.known():
 		c.store.Heard(alone, voice.Reading)
 	}
 	slog.Info("a caller's voice", "verdict", p.who.Verdict, "closest", p.who.Name,
@@ -350,7 +368,7 @@ func (c *callVoices) save(line *lineVoices, p *person) {
 		if w.fault = c.store.Introduce(w.name, readings); w.fault != nil {
 			return
 		}
-		w.saved = fmt.Sprintf("Saved this voice as %s, for calls and for the microphone at home.", w.name)
+		w.saved, w.first = fmt.Sprintf("Saved this voice as %s, for calls and for the microphone at home.", w.name), true
 	}
 	w.person = p
 	p.who = speakers.Caller{Verdict: speakers.Known, Name: w.name, Primary: p.who.Primary}
@@ -466,24 +484,29 @@ func (c *callVoices) settle(ctx context.Context, line *lineVoices) (said string,
 		}
 		return w.saved, true
 	}
-	why := c.missing(line)
+	why, short := c.missing(line)
 	slog.Warn("a voice was not saved on a call", "speaker", w.name, "seconds", hundredths(w.seconds), "reason", why)
-	return fmt.Sprintf("Their voice was not saved as %s: %s.", w.name, why), false
+	said = fmt.Sprintf("Their voice was not saved as %s: %s.", w.name, why)
+	if short {
+		said += " Another call can save it: open it by asking them " + speakers.HowToTalk + "."
+	}
+	return said, false
 }
 
-// missing is what keeps the voice that was asked for from being saved.
-func (c *callVoices) missing(line *lineVoices) string {
+// missing is what keeps the voice that was asked for from being saved. short
+// says that it is only that too little of it was heard.
+func (c *callVoices) missing(line *lineVoices) (why string, short bool) {
 	w := line.wanted
 	switch {
 	case w.fault != nil:
-		return w.fault.Error()
+		return w.fault.Error(), false
 	case c.failing.Load():
-		return "the voices on this call cannot be read, which is a fault on this machine and not on their phone, and talking more will not help"
+		return "the voices on this call cannot be read, which is a fault on this machine and not on their phone, and talking more will not help", false
 	case w.seconds == 0 && line.current != nil && line.current.known():
-		return "the voice that was heard is " + line.current.who.Name + "'s"
+		return "the voice that was heard is " + line.current.who.Name + "'s", false
 	default:
 		return fmt.Sprintf("%.1f of the %.0f seconds of it that takes have been heard",
-			math.Floor(w.seconds*10)/10, speakers.IntroduceSeconds)
+			math.Floor(w.seconds*10)/10, speakers.IntroduceSeconds), true
 	}
 }
 
@@ -493,6 +516,7 @@ type caller struct {
 	line   *lineVoices
 	person *person // nil until a sentence long enough to judge
 	since  int64   // the number of the last sentence in the question
+	guest  bool    // somebody Factor called, who is only asked who they are where the call is for that
 }
 
 func (c *caller) who() speakers.Caller {
@@ -523,11 +547,15 @@ func (c *caller) speaker() string {
 
 // Describe implements channel.Talker.
 func (c *caller) Describe() string {
-	const introduce = "If they say their own name in this message, save their voice with voice_speakers action=introduce."
+	introduce := "If they say their own name in this message, save their voice with voice_speakers action=introduce."
 	if saving := c.saving(); saving != "" {
 		return saving
 	}
 	who := c.who()
+	if c.new() {
+		introduce += " If they do not, and you have never asked them, answer them first and then, in the same reply, ask them who they are, " +
+			"so that you know them next time, and " + speakers.HowToTalk + "."
+	}
 	switch {
 	case who.Verdict == speakers.Known && !speakers.Named(who.Name):
 		return "The voice asking this is saved, but nobody has said whose it is. " + introduce
@@ -542,6 +570,38 @@ func (c *caller) Describe() string {
 	}
 }
 
+// new reports whether to ask this caller who they are, which is done once a
+// call: they are nobody saved, going by enough of their voice to say so. A short
+// sentence of somebody who is saved can pass for a stranger's.
+func (c *caller) new() bool {
+	if c.person == nil || c.guest {
+		return false
+	}
+	c.line.mu.Lock()
+	defer c.line.mu.Unlock()
+	if c.person.who.Verdict != speakers.Stranger || c.person.seconds() < speakers.IntroduceSeconds {
+		return false
+	}
+	c.line.met = cmp.Or(c.line.met, c)
+	return c.line.met == c
+}
+
+// unheard is for a question whose answer was cut off: what it was to ask of them
+// is asked with the next one.
+func (c *caller) unheard() {
+	c.line.mu.Lock()
+	defer c.line.mu.Unlock()
+	if c.line.met == c {
+		c.line.met = nil
+	}
+	if w := c.line.wanted; w != nil && w.asking == c {
+		w.asking = nil
+	}
+	if w := c.line.wanted; w != nil && w.more == c {
+		w.more = nil
+	}
+}
+
 // saving is where saving the voice of whoever is speaking stands, if they gave
 // a name on this call.
 func (c *caller) saving() string {
@@ -552,15 +612,32 @@ func (c *caller) saving() string {
 	case w == nil, w.person != nil && w.person != c.line.current:
 		return ""
 	case w.saved != "":
-		return fmt.Sprintf("The voice asking this was recognized as %s. It was saved on this call: tell them so if you have not yet.", w.name)
+		about := fmt.Sprintf("The voice asking this was recognized as %s. It was saved on this call: tell them so if you have not yet.", w.name)
+		if w.first && w.seconds < enoughSeconds {
+			w.more = cmp.Or(w.more, c)
+		}
+		if w.more == c {
+			about += " A little more of it makes it surer next time: unless they want to go, say so and " +
+				"have them go on with what they were telling you, before anything else and before goodbye."
+		}
+		return about
 	case c.line.current != nil && c.line.current.known():
 		return ""
 	case w.fault != nil:
 		return fmt.Sprintf("They gave the name %s, and their voice was not saved under it: %v.", w.name, w.fault)
 	default:
-		return fmt.Sprintf("They gave the name %s. Their voice is not saved yet, so do not say that it is: %s. "+
-			"It will be saved by itself, from what they say now too, even if they hang up. Do not introduce them again.",
-			w.name, c.voices.missing(c.line))
+		why, short := c.voices.missing(c.line)
+		about := fmt.Sprintf("They gave the name %s. Their voice is not saved yet, so do not say that it is: %s. "+
+			"It will be saved by itself, from what they say now too, even if they hang up. Do not introduce them again.", w.name, why)
+		w.asking = cmp.Or(w.asking, c)
+		switch {
+		case !short:
+			return about
+		case w.asking == c:
+			return about + " Ask them now, in one short sentence, " + speakers.HowToTalk + "."
+		default:
+			return about + " Keep them talking: go on from what they said with a question that takes a sentence or two to answer."
+		}
 	}
 }
 
@@ -600,16 +677,22 @@ func (c *caller) Introduce(ctx context.Context, name string) (string, error) {
 		return w.saved, nil
 	case line.wanted != w && w.fault != nil:
 		return "", w.fault
-	case w.fault != nil || c.voices.failing.Load():
-		return "", errors.New(c.voices.missing(line))
+	}
+	why, short := c.voices.missing(line)
+	if w.fault != nil || c.voices.failing.Load() {
+		return "", errors.New(why)
 	}
 	slog.Info("a voice will be saved once enough of it is heard", "speaker", name, "seconds", hundredths(w.seconds))
-	still := ""
 	if reading {
-		still = ", and what they just said is still being read"
+		why += ", and what they just said is still being read"
 	}
-	return fmt.Sprintf("Not yet, so do not say that it is saved: %s%s. It will be saved as %s by itself, from what they say next too, "+
-		"even if they hang up. Keep them talking, and do not introduce them again.", c.voices.missing(line), still, name), nil
+	ask := ""
+	if short {
+		w.asking = c
+		ask = " Ask them now, in one short sentence, " + speakers.HowToTalk + ". If you have asked them already, even just before this, only say that you are listening."
+	}
+	return fmt.Sprintf("Not yet, so do not say that it is saved: %s. It will be saved as %s by itself, from what they say next too, "+
+		"even if they hang up, so do not introduce them again.%s", why, name, ask), nil
 }
 
 var _ channel.Talker = (*caller)(nil)

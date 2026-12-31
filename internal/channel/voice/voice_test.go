@@ -743,7 +743,7 @@ func TestVoiceSpeakersTool(t *testing.T) {
 
 	tool := &speakers.Tool{Store: h.v.speakers}
 	run := func(ctx context.Context, args map[string]any) *tools.Result { return tool.Execute(ctx, args) }
-	atMic := channel.WithTalker(context.Background(), talker{h.v})
+	atMic := channel.WithTalker(context.Background(), &talker{voice: h.v})
 	imRoxana := map[string]any{"action": "introduce", "name": "Roxana"}
 
 	if res := run(atMic, imRoxana); !res.IsError {

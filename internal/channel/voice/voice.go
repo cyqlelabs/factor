@@ -190,6 +190,9 @@ type Voice struct {
 	lastSpeakerAt time.Time
 	// unknown is what the voice talking now has said, where it is nobody's yet.
 	unknown []speakers.Reading
+	// met is the turn that asked each voice without a name whose it is, by what
+	// it is saved as, or by "" where it is not.
+	met map[string]*talker
 	// recent is what the user said on the microphone lately, the evidence
 	// the room tool demands before it empties the room: an "everyone left"
 	// has to be quoted from something said now, not remembered from history.
@@ -1063,7 +1066,13 @@ func (v *Voice) runTurn(parent context.Context, text string, who speakerIdentity
 	}
 	// And what the model writes is spoken while it writes it. See liveSpeech.
 	live := v.newLiveSpeech(ctx, held)
-	ctx = channel.WithTalker(channel.WithSpeech(ctx, live), talker{v})
+	asking := &talker{voice: v}
+	defer func() {
+		if ctx.Err() != nil {
+			asking.unheard()
+		}
+	}()
+	ctx = channel.WithTalker(channel.WithSpeech(ctx, live), asking)
 	reply, err := v.runner(ctx, text, sessionFor(who, st.Shared), who.attributed(), st.audience(), notice)
 	clock.replied = time.Now()
 	// The turn has its answer; anything the channel adds now arrives after

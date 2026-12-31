@@ -168,6 +168,29 @@ func TestVoiceSaysWhoItTakesForTheOwnerAfterAModelChange(t *testing.T) {
 	}
 }
 
+// A voice that was saved on hearing it is asked for its name, but not the
+// owner's.
+func TestTalkerAsksASavedVoiceForItsName(t *testing.T) {
+	h := newVoiceHarness(t, nil)
+	h.enableSpeakerID(unknownEnroll)
+	for _, voice := range [][]float64{vec(1, 0, 0), vec(0, 1, 0)} {
+		h.v.speakers.Enroll(speakers.Reading{Embedding: voice, Seconds: 4})
+	}
+	about := func(name string) string {
+		h.v.rememberSpeaker(speakerIdentity{name: name, via: viaMatch})
+		return (&talker{voice: h.v}).Describe()
+	}
+	if got := about("speaker-1"); got != "" {
+		t.Errorf("of the owner: %q", got)
+	}
+	if got := about("speaker-2"); !strings.Contains(got, "saved as speaker-2") || !strings.Contains(got, speakers.Something) {
+		t.Errorf("of a guest: %q", got)
+	}
+	if got := about("speaker-2"); got != "" {
+		t.Errorf("of a guest who was asked: %q", got)
+	}
+}
+
 // Where nobody is saved until they say who they are, saying it is enough: the
 // voice is saved from what it said on the way, and from nothing anybody else
 // did.
@@ -185,11 +208,14 @@ func TestVoiceSavesSomebodyWhoSaysTheirName(t *testing.T) {
 		h.turn(10 * time.Second)
 		h.waitQuiet()
 	}
-	who := talker{h.v}
+	who := &talker{voice: h.v}
 	ana, bob := vec(1, 0, 0), vec(0, 1, 0)
 
 	hear(speakers.Reading{Embedding: ana, Seconds: 2})
-	if _, err := who.Introduce(context.Background(), "Ana"); err == nil || !strings.Contains(err.Error(), "a little more") {
+	if about := who.Describe(); about != "" {
+		t.Errorf("after two seconds of somebody new, the turn is told %q", about)
+	}
+	if _, err := who.Introduce(context.Background(), "Ana"); err == nil || !strings.Contains(err.Error(), speakers.Something) {
 		t.Errorf("a voice was saved from two seconds: %v", err)
 	}
 	// Somebody else speaking up is not more of the same voice, and what two
@@ -204,10 +230,21 @@ func TestVoiceSavesSomebodyWhoSaysTheirName(t *testing.T) {
 	}
 	hear(speakers.Reading{Embedding: ana, Seconds: 2})
 	hear(speakers.Reading{Embedding: vec(0.9, 0.1, 0.1), Seconds: 2})
+	if about := who.Describe(); !strings.Contains(about, "not one of the saved ones") || !strings.Contains(about, speakers.Something) {
+		t.Errorf("of somebody new, the turn is told %q", about)
+	}
+	next := &talker{voice: h.v}
+	if about := next.Describe(); about != "" {
+		t.Errorf("asked who they are already, the turn is told %q", about)
+	}
+	who.unheard()
+	if about := next.Describe(); !strings.Contains(about, speakers.Something) {
+		t.Errorf("the turn that asked was cut off, and the next is told %q", about)
+	}
 	if done, err := who.Introduce(context.Background(), "Ana"); err != nil || !strings.Contains(done, "the owner") {
 		t.Fatalf("Ana, the first to say her name: %q, %v", done, err)
 	}
-	if got := h.v.speakers.List(); len(got) != 1 || got[0].Name != "Ana" || !got[0].Primary || got[0].Utterances != 2 || who.Name() != "Ana" {
+	if got := h.v.speakers.List(); len(got) != 1 || got[0].Name != "Ana" || !got[0].Primary || got[0].Utterances != 2 || who.Name() != "Ana" || who.Describe() != "" {
 		t.Errorf("saved %+v, speaking %q", got, who.Name())
 	}
 

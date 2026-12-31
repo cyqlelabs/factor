@@ -1,9 +1,11 @@
 package voice
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"time"
 
@@ -306,6 +308,7 @@ func (v *Voice) heardUnknown(r speakers.Reading) {
 	said, stale := v.unknown, time.Since(v.lastSpeakerAt) > speakerStickyWindow
 	if len(said) > 0 && (stale || speakers.Cosine(speakers.Mean(said), r.Embedding) < v.cfg.SpeakerThreshold) {
 		said = nil
+		delete(v.met, "")
 	}
 	v.unknown = append(said, r)
 	v.mu.Unlock()
@@ -318,6 +321,7 @@ func (v *Voice) heardUnknown(r speakers.Reading) {
 func (v *Voice) forgetUnknown() {
 	v.mu.Lock()
 	v.unknown = nil
+	delete(v.met, "")
 	v.mu.Unlock()
 }
 
@@ -335,8 +339,8 @@ func (v *Voice) saveUnknown(name string) (string, error) {
 	}
 	if seconds < speakerEnrollMinSeconds {
 		return "", fmt.Errorf("only %.0f of the %.0f seconds of this voice it takes to save it have been heard; "+
-			"have them say a little more, with nobody else talking, then introduce them again",
-			math.Floor(seconds), speakerEnrollMinSeconds)
+			"ask them to %s, then introduce them again",
+			math.Floor(seconds), speakerEnrollMinSeconds, speakers.Something)
 	}
 	saved := v.speakers.Enroll(said[0])
 	for _, r := range said[1:] {
@@ -372,10 +376,10 @@ func newOwnerLine(language string) string {
 func namesAgainLine(language string) string {
 	if isSpanish(language) {
 		return "Cambié la forma de reconocer las voces y ya no conozco las que tenía guardadas. " +
-			"Díganme otra vez sus nombres, primero mi dueño."
+			"Díganme otra vez sus nombres, de a uno y primero mi dueño, y cuéntenme algo en dos o tres frases para que aprenda cada voz."
 	}
 	return "I tell voices apart in a new way now, and no longer know the ones I had saved. " +
-		"Tell me your names again, my owner first."
+		"Tell me your names again, one at a time and my owner first, with two or three sentences about anything so that I learn each voice."
 }
 
 // unread is the answer for an utterance whose voices could not be read at
@@ -444,15 +448,63 @@ func (v *Voice) lastSpeakerName() string {
 // may have joined the turn by then.
 type talker struct{ voice *Voice }
 
-// Describe implements channel.Talker: a microphone turn already names its
-// speaker.
-func (talker) Describe() string { return "" }
+// Describe implements channel.Talker. A microphone turn already names its
+// speaker, so there is something to say only of a voice without a name.
+func (t *talker) Describe() string {
+	if !t.meets() {
+		return ""
+	}
+	about := "The voice asking this is not one of the saved ones."
+	if name := t.Name(); name != "" {
+		about = fmt.Sprintf("The voice asking this is saved as %s, and nobody has said whose it is.", name)
+	}
+	return about + " If they say their own name in this message, save it with voice_speakers action=introduce. If they do not, and you have never " +
+		"asked them, answer them first and then, in the same reply, ask them who they are, so that you know them next time, and to " + speakers.Something + "."
+}
+
+// meets reports whether to ask the voice that is talking whose it is, which is
+// done once: it has no name, and enough of it was heard to say so.
+func (t *talker) meets() bool {
+	v := t.voice
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	name := v.lastSpeaker
+	switch {
+	case time.Since(v.lastSpeakerAt) > speakerStickyWindow:
+		return false
+	case name != "":
+		if speakers.Named(name) || v.speakers.IsPrimary(name) {
+			return false
+		}
+	default:
+		var seconds float64
+		for _, r := range v.unknown {
+			seconds += r.Seconds
+		}
+		if seconds < speakerEnrollMinSeconds {
+			return false
+		}
+	}
+	if v.met == nil {
+		v.met = map[string]*talker{}
+	}
+	v.met[name] = cmp.Or(v.met[name], t)
+	return v.met[name] == t
+}
+
+// unheard is for a turn that was cut off: what it was to ask is asked by the
+// next one.
+func (t *talker) unheard() {
+	t.voice.mu.Lock()
+	defer t.voice.mu.Unlock()
+	maps.DeleteFunc(t.voice.met, func(_ string, by *talker) bool { return by == t })
+}
 
 // Name implements channel.Talker.
-func (t talker) Name() string { return t.voice.lastSpeakerName() }
+func (t *talker) Name() string { return t.voice.lastSpeakerName() }
 
 // Introduce implements channel.Talker.
-func (t talker) Introduce(_ context.Context, name string) (string, error) {
+func (t *talker) Introduce(_ context.Context, name string) (string, error) {
 	from := t.voice.lastSpeakerName()
 	if from == "" {
 		return t.voice.saveUnknown(name)
