@@ -172,6 +172,10 @@ type Player struct {
 	getenv  func(string) string
 	ytdl    *extractor
 	spotify app
+	// background is the provisioning the daemon started, and stopBackground
+	// ends it.
+	background     sync.WaitGroup
+	stopBackground context.CancelFunc
 	// prov serializes provisioning — an install or a download — and the
 	// spawn that follows it, outside mu, which the microphone's loop takes
 	// on every frame through Sounding.
@@ -363,12 +367,28 @@ func (p *Player) RefuseInstall() { p.install, p.ytdl = nil, nil }
 // enough to see an install through and is what an upgraded machine runs
 // first; a failure is a log line, and the first play says it again.
 func (p *Player) ProvisionInBackground(ctx context.Context) {
-	go func() {
+	ctx, p.stopBackground = context.WithCancel(ctx)
+	p.background.Go(func() {
 		if err := p.Provision(ctx); err != nil {
 			slog.Warn("media: the player could not be provisioned", "error", err)
 		}
 		p.ytdl.keepCurrent(ctx)
-	}()
+	})
+}
+
+// endBackground stops provisioning and waits for it to be off the disk, but not
+// for a package manager running as root, which cannot be stopped from here.
+func (p *Player) endBackground() {
+	if p.stopBackground == nil {
+		return
+	}
+	p.stopBackground()
+	done := make(chan struct{})
+	go func() { p.background.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+	}
 }
 
 // ensureRunning spawns mpv and connects to its socket if neither is up.
@@ -953,6 +973,7 @@ func (p *Player) running() (*ipcConn, error) {
 // Close ends the player. Playback is not something to outlive the process
 // that can control it.
 func (p *Player) Close() {
+	p.endBackground()
 	if p.spotify != nil {
 		p.spotify.close()
 	}

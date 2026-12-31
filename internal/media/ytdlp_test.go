@@ -313,3 +313,28 @@ func TestStaleExtractorIsRefreshedInTheBackground(t *testing.T) {
 		return string(got) == "new"
 	})
 }
+
+// Stopping while a build is being checked leaves nothing writing behind it, and
+// does not hold the interruption against the build.
+func TestCloseEndsWhatWasProvisionedInTheBackground(t *testing.T) {
+	_, releases := newReleaseServer(t, "2026.11.23", "good")
+	p := newTestPlayer(t, nil)
+	p.ytdl = testExtractor(t, releases)
+	checking, checked := make(chan struct{}), false
+	p.ytdl.probe = func(ctx context.Context, _ string) error {
+		close(checking)
+		<-ctx.Done()
+		time.Sleep(50 * time.Millisecond)
+		checked = true
+		return ctx.Err()
+	}
+	p.ProvisionInBackground(context.Background())
+	<-checking
+	p.Close()
+	if !checked {
+		t.Error("closed with the check still running")
+	}
+	if left, err := os.ReadDir(p.ytdl.dir); err != nil || len(left) > 0 {
+		t.Errorf("left behind: %v, %v", left, err)
+	}
+}

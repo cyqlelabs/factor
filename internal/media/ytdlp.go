@@ -165,7 +165,8 @@ func (e *extractor) ensure(ctx context.Context, age time.Duration) (err error) {
 			slog.Info("media: yt-dlp installed", "version", rel.Tag, "build", asset, "path", e.path())
 			return os.WriteFile(e.stamp(), []byte(rel.Tag+"\n"), 0o644)
 		}
-		if !ran {
+		// A build stopped halfway through its check has not failed it.
+		if !ran || ctx.Err() != nil {
 			return err
 		}
 		e.reject(rel.Tag, asset)
