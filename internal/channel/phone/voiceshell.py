@@ -71,7 +71,7 @@ def load_config() -> dict:
 
 def log(message: str, **fields: object) -> None:
     extra = " ".join(f"{k}={v}" for k, v in fields.items())
-    line = f"[voiceshell] {message}"
+    line = f"{time.strftime('%Y/%m/%d %H:%M:%S')} [voiceshell] {message}"
     if extra:
         line += f" {extra}"
     print(line, file=sys.stderr, flush=True)
@@ -423,30 +423,76 @@ def converse(*, agent, audio_sender, call_id, **_):
     async def said(role: str, text: str) -> None:
         await on_transcript({"call_id": call_id, "role": role, "text": text})
 
-    live["talk"] = phonecall.Conversation(
+    # Patter takes an opening line for a call it places and never says it.
+    greeting = live["greeting"] or agent.first_message
+    rendered = REHEARSED.get(greeting)
+    live["talk"] = talk = phonecall.Conversation(
         sender=audio_sender,
-        voice=agent.tts,
+        voice=phonecall.Rehearsed(agent.tts, greeting, rendered) if rendered else agent.tts,
         bytes_per_s=phonecall.LINE_RATE if native else phonecall.BYTES_PER_S,
-        # Patter takes an opening line for a call it places and never says it.
-        greeting=live["greeting"] or agent.first_message,
+        greeting=greeting,
+        says_why=bool(live["greeting"]),
+        picked_up=(ADMITTED.get(call_id) or {}).get("picked_up") or time.monotonic(),
         apology=CFG["apology"],
-        vad=phonecall.detector(),
+        vad=take_detector(),
         transcribe=lambda pcm: phonecall.transcribe(bridge_client(), BRIDGE_URL, BRIDGE_TOKEN, call_id, pcm),
         read_early=bool(CFG.get("read_early")),
         ask=lambda question, voices: phonecall.ask_agent(
-            bridge_client(), BRIDGE_URL, BRIDGE_TOKEN, call_id, live["peer"], question, voices),
+            bridge_client(), BRIDGE_URL, BRIDGE_TOKEN, call_id, live["peer"], question, voices, talk.cut_short),
         hang_up=lambda: asyncio.to_thread(carrier_hangup, call_id),
         said=said,
         log=log,
     )
-    return live["talk"]
+    return talk
+
+
+# Opening lines as audio, by their words, the newest last.
+REHEARSED: dict[str, asyncio.Task] = {}
+REHEARSED_KEPT = 4
+
+
+def rehearse(line: str) -> None:
+    """Render the line a call will open with while the phone still rings."""
+    known = REHEARSED.pop(line, None)
+    if known is None or known.done() and not known.result():
+        known = spawn(render(line))
+    REHEARSED[line] = known
+    while len(REHEARSED) > REHEARSED_KEPT:
+        del REHEARSED[next(iter(REHEARSED))]
+
+
+async def render(line: str) -> bytes:
+    """A line as audio, or nothing where it could not be rendered: the call then
+    tries for itself."""
+    try:
+        voice = build_tts()
+        try:
+            return b"".join([audio async for audio in voice.synthesize(line.strip())])
+        finally:
+            await voice.close()
+    except Exception as exc:  # noqa: BLE001 - it costs the call a moment, not its voice
+        log("could not render an opening line ahead of its call", error=repr(exc))
+        return b""
+
+
+# The next call's detector, since loading one takes a while on a slow machine.
+SPARE_DETECTOR: list = []
+
+
+def take_detector():
+    return SPARE_DETECTOR.pop() if SPARE_DETECTOR else phonecall.detector()
+
+
+def keep_detector() -> None:
+    if not SPARE_DETECTOR:
+        SPARE_DETECTOR.append(phonecall.detector())
 
 
 def check_detector() -> None:
     """Load the voice detector once before any call needs it: a Python without
     it takes calls and hears nothing."""
     try:
-        phonecall.detector()
+        keep_detector()
     except ImportError as exc:
         die(f"this Python has no voice detector ({exc}); install Patter with its silero extra: "
             "pip install 'getpatter[silero]'")
@@ -560,10 +606,15 @@ def admit_signed_webhook(raw_body: bytes) -> None:
         if "direction" in payload:
             outbound = payload["direction"] == "outgoing"
             ADMITTED.add(call_id, "outbound" if outbound else "inbound", payload.get("to", ""))
-        placed = (ADMITTED.get(call_id) or {}).get("direction") == "outbound"
+        known = ADMITTED.get(call_id) or {}
+        placed = known.get("direction") == "outbound"
     except (ValueError, KeyError, TypeError, AttributeError):
         return  # not about a call; Patter answers it
-    if placed and kind == "call.answered":
+    if kind == "call.initiated" and not placed and caller_allowed(payload.get("from", "")):
+        rehearse(CFG.get("first_message", ""))
+    elif placed and kind == "call.answered":
+        ADMITTED.add(call_id, "outbound", known["callee"], picked_up=known.get("picked_up") or time.monotonic())
+        log("picked up", call=call_id, at=event.get("occurred_at"))
         spawn(asyncio.to_thread(stream_placed_call, call_id, payload.get("from", ""), payload.get("to", "")))
     elif placed and kind == "call.machine.greeting.ended" and payload.get("result") == "beep_detected":
         spawn(leave_message(call_id))
@@ -663,6 +714,7 @@ def guard_stream(bridge):
         audio = await admit_stream(websocket)
         if audio is None:
             return
+        log("the audio of a call is connected")
         agent = dataclasses.replace(agent, tts=build_tts())
         await bridge(audio, agent, *args, **kwargs)
     return guarded
@@ -738,6 +790,8 @@ def guard_calls() -> None:
     # Patter calls this only once Twilio's signature has checked out.
     def answered(call_sid, caller, callee, *args, **kwargs):
         ADMITTED.add(call_sid, "inbound", callee)
+        if caller_allowed(caller):
+            rehearse(CFG.get("first_message", ""))
         return answer(call_sid, caller, callee, *args, **kwargs)
 
     twilio.twilio_webhook_handler = answered
@@ -831,6 +885,7 @@ async def on_call_end(event: dict) -> None:
         "status": status,
         "transcript": transcript,
     })
+    await asyncio.to_thread(keep_detector)
 
 
 def on_machine_detection(result) -> None:
@@ -902,9 +957,10 @@ class ControlHandler(BaseHTTPRequestHandler):
             return
 
         local_id = uuid.uuid4().hex
-        CALLS.expect(local_id, to, str(payload.get("first_message") or ""))
+        greeting = str(payload.get("first_message") or "")
+        CALLS.expect(local_id, to, greeting)
         future = asyncio.run_coroutine_threadsafe(
-            place_call(local_id, to, str(payload.get("goal") or "")),
+            place_call(local_id, to, str(payload.get("goal") or ""), greeting),
             self.loop,
         )
         try:
@@ -928,12 +984,13 @@ def spawn(coro) -> asyncio.Task:
     return task
 
 
-async def place_call(local_id: str, to: str, goal: str) -> None:
+async def place_call(local_id: str, to: str, goal: str, greeting: str) -> None:
     """Start dialling and return.
 
     phone.call() may return as soon as the carrier accepts the request or stay
     open for the whole conversation, so this waits only long enough to catch an
     outright refusal and then lets it run."""
+    rehearse(greeting or CFG.get("first_message", ""))
     task = spawn(build_call(ControlHandler.phone, ControlHandler.agent, to, local_id))
     done, _ = await asyncio.wait({task}, timeout=5)
     if task in done:

@@ -547,6 +547,21 @@ func TestBridgeBriefsAnOutboundCallOnce(t *testing.T) {
 	}
 }
 
+// Somebody who spoke over the opening may not know yet why they were called, and
+// the model was told that they did.
+func TestBridgeSaysAnOpeningWasCutShort(t *testing.T) {
+	for opening, told := range map[string]bool{"cut short": true, "heard": false} {
+		tb := newTestBridge(t, nil)
+		tb.registerOutbound("out-1", "+15550001111", "ask about the appointment", "Hi, it's Factor.", origin{})
+		tb.callStarted(callEvent{CallID: "out-1", From: "+15550002222", To: "+15550001111", Direction: directionOutbound})
+		tb.post(t, "/v1/chat/completions", chatBody("wrong number", false),
+			map[string]string{"X-Factor-Call-Id": "out-1", "X-Factor-Opening": opening})
+		if first := <-tb.turns; strings.Contains(first, "before you had finished") != told {
+			t.Errorf("an opening that was %s: the model was told %q", opening, first)
+		}
+	}
+}
+
 // Whoever asked for a call is told that it was Factor who ended it, but not
 // where they went on talking after its goodbye.
 func TestAReportSaysWhenFactorEndedTheCall(t *testing.T) {

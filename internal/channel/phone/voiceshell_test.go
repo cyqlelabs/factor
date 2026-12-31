@@ -159,6 +159,7 @@ func TestScriptReportsACallItPlaced(t *testing.T) {
 	runShellTest(t, `
 told, hung_up = [], []
 mod.notify, mod.carrier_hangup = told.append, hung_up.append
+mod.phonecall.detector = object
 mod.ALLOW_FROM = ["+15550001111"]
 mod.CALLS.expect("local-1", "+15550001111", "Hola, te llamo yo.")
 
@@ -190,7 +191,7 @@ assert hung_up == ["stranger"], hung_up
 // placed is not its to answer: whoever picked up heard nothing.
 func TestScriptConnectsTheAudioOfACallItPlaced(t *testing.T) {
 	runShellTest(t, `
-import contextlib, io, urllib.error
+import contextlib, io, time, urllib.error
 asked, hung_up = [], []
 refuse = False
 def urlopen(request, timeout=0):
@@ -228,7 +229,9 @@ async def scenario():
 
     webhook("call.answered")
     await settle()
-    assert mod.ADMITTED.get("v3:out/1")["direction"] == "outbound", "a placed call turned into a stranger's"
+    call = mod.ADMITTED.get("v3:out/1")
+    assert call["direction"] == "outbound", "a placed call turned into a stranger's"
+    assert call["callee"] == "+15550001111" and call["picked_up"] <= time.monotonic(), call
     (url, body), = asked
     assert url == mod.TELNYX_API + "/v2/calls/v3%3Aout%2F1/actions/streaming_start", url
     assert body["stream_url"] == ("wss://phone.example/ws/telnyx/stream/v3%3Aout%2F1"
@@ -239,6 +242,7 @@ async def scenario():
     refuse = True
     webhook("call.answered")
     await settle()
+    assert mod.ADMITTED.get("v3:out/1")["picked_up"] == call["picked_up"], "a webhook sent twice moved the pick-up"
     assert hung_up == ["v3:out/1"], "a call nobody can hear was left open"
 asyncio.run(scenario())
 `)
@@ -325,7 +329,9 @@ assert telnyx.PipelineStreamHandler is mod.converse, "Patter still runs the conv
 
 mod.CARRIER = {"name": "twilio"}
 mod.guard_calls()
-assert twilio.twilio_webhook_handler("CA1", "+15550001111", "+15550002222", "host") == "<Response/>"
+async def rings():
+    return twilio.twilio_webhook_handler("CA1", "+15550001111", "+15550002222", "host")
+assert asyncio.run(rings()) == "<Response/>"
 assert mod.ADMITTED.get("CA1") == {"direction": "inbound", "callee": "+15550002222"}
 asyncio.run(twilio.twilio_stream_bridge(websocket=stream("CA2"), agent=Agent()))
 assert twilio.PipelineStreamHandler is mod.converse, "Patter still runs the conversation"
@@ -376,6 +382,82 @@ except PermissionError:
     pass
 else:
     raise AssertionError("a caller who was turned away was given a conversation")
+`)
+}
+
+// What a call opens with is rendered while the phone rings, and what is slow to
+// load was loaded for the call before.
+func TestScriptHasACallsOpeningReady(t *testing.T) {
+	runShellTest(t, `
+rendered, broken = [], False
+class Voice:
+    async def synthesize(self, text):
+        if broken:
+            raise RuntimeError("no voice")
+        rendered.append(text)
+        yield b"a"
+        yield b"b"
+    async def close(self):
+        rendered.append("closed")
+mod.build_tts = Voice
+mod.CFG["first_message"], mod.CFG["apology"], mod.CFG["tts"] = "Hola, soy tu asistente.", "Perdón.", {"format": "pcm"}
+dialled = []
+async def build_call(phone, agent, to, local_id):
+    dialled.append(to)
+mod.build_call = build_call
+mod.ControlHandler.phone = mod.ControlHandler.agent = None
+watched = []
+async def watch(local_id, to):
+    watched.append(local_id)
+mod.watch_for_answer = watch
+loaded = []
+phonecall = sys.modules["phonecall"]
+phonecall.detector = lambda: loaded.append(1) or len(loaded)
+mod.notify = lambda payload: None
+
+def webhook(event, call, **more):
+    mod.admit_signed_webhook(json.dumps({"data": {"event_type": event, "payload": {"call_control_id": call, **more}}}).encode())
+
+async def scenario():
+    global broken
+    mod.check_detector()
+    mod.CALLS.expect("l", "+15550001111", "Te llamo por la cena.")
+    await mod.place_call("l", "+15550001111", "la cena", "Te llamo por la cena.")
+    assert await mod.REHEARSED["Te llamo por la cena."] == b"ab" and dialled == ["+15550001111"]
+    assert rendered == ["Te llamo por la cena.", "closed"], rendered
+
+    mod.CALLS.adopt("c", "+15550002222", "+15550001111", "outbound")
+    mod.ADMITTED.add("c", "outbound", picked_up=12.5)
+    made = mod.converse(agent=Agent(tts=Voice()), audio_sender=types.SimpleNamespace(), call_id="c")
+    assert [a async for a in made._tts.synthesize("Te llamo por la cena.")] == [b"ab"]
+    assert made._says_why and made._picked_up == 12.5 and made._listener._vad == 1
+    await mod.on_call_end({"call_id": "c"})
+    assert loaded == [1, 1] and mod.SPARE_DETECTOR == [2], "the next call loads its own"
+
+    # Somebody calling in hears a line of its own, rendered as it rings and once.
+    rendered.clear()
+    mod.ALLOW_FROM = ["+15550001111"]
+    webhook("call.initiated", "in", **{"direction": "incoming", "from": "+15550001111"})
+    assert await mod.REHEARSED["Hola, soy tu asistente."] == b"ab"
+    webhook("call.initiated", "in-2", **{"direction": "incoming", "from": "+15550001111"})
+    webhook("call.initiated", "out", direction="outgoing")
+    await asyncio.sleep(0.01)
+    assert rendered == ["Hola, soy tu asistente.", "closed"], rendered
+    mod.REHEARSED.clear()
+    webhook("call.initiated", "stranger", **{"direction": "incoming", "from": "+15559998888"})
+    assert mod.REHEARSED == {}, "a line was rendered for a caller who will be turned away"
+
+    # One that failed is tried again for the next call, and few are kept.
+    broken = True
+    mod.rehearse("Hola, soy yo.")
+    assert await mod.REHEARSED["Hola, soy yo."] == b""
+    broken = False
+    mod.rehearse("Hola, soy yo.")
+    assert await mod.REHEARSED["Hola, soy yo."] == b"ab"
+    for n in range(9):
+        mod.rehearse(f"línea {n}")
+    assert list(mod.REHEARSED) == ["línea 5", "línea 6", "línea 7", "línea 8"], list(mod.REHEARSED)
+asyncio.run(scenario())
 `)
 }
 

@@ -61,6 +61,15 @@ TICK_S = 0.1
 LEAD_S = 0.4
 FRAME_S = 0.1
 
+# People say hello as they pick up, and the answer to that is the opening line
+# of a call Factor placed. So a short sentence begun this early in it does not
+# stop it, unless hardly any of the line is left: then it is an answer. Where
+# next to nothing of the line had been heard, it starts over.
+OPENING_STANDS_S = 5.0
+OPENING_LEFT_S = 1.0
+HELLO_S = 1.5
+FROM_THE_TOP_S = 1.5
+
 # How long after Factor's last word its echo can still be starting.
 ECHO_S = 0.5
 
@@ -208,8 +217,9 @@ class Voice:
     """What Factor says on the line, sent about as fast as it is heard, so it
     can be stopped at a word and taken up again from there."""
 
-    def __init__(self, sender, bytes_per_s: int) -> None:
+    def __init__(self, sender, bytes_per_s: int, begun) -> None:
         self._sender, self._rate = sender, bytes_per_s
+        self._begun = begun  # called once, as the first of it is sent
         self._audio = bytearray()
         self._sent = 0
         self._heard_at = 0.0  # when the caller will have heard all that was sent
@@ -232,6 +242,16 @@ class Voice:
     def reached(self, begins: int) -> bool:
         """Whether the caller has heard any of what was queued at begins."""
         return self._sent > begins
+
+    def heard(self) -> float:
+        """How many seconds of it the caller had heard when it was held."""
+        return self._sent / self._rate
+
+    def left(self) -> float:
+        return (len(self._audio) - self._sent) / self._rate
+
+    def start_over(self) -> None:
+        self._sent = 0
 
     async def finished(self) -> None:
         """Wait until the caller has heard everything there was to say."""
@@ -276,6 +296,28 @@ class Voice:
             self._sent += len(frame)
             self._heard_at += len(frame) / self._rate
             await self._sender.send_audio(frame)
+            if self._begun is not None:
+                self._begun()
+                self._begun = None
+
+
+class Rehearsed:
+    """A call's voice with one line of it rendered beforehand. Rendered once the
+    phone has been picked up, an opening line is a second of silence and more."""
+
+    def __init__(self, voice, line: str, audio: asyncio.Task) -> None:
+        self._voice, self._line, self._audio = voice, line.strip(), audio
+
+    async def synthesize(self, text: str):
+        ready = await asyncio.shield(self._audio) if text == self._line else b""
+        if ready:
+            yield ready
+            return
+        async for audio in self._voice.synthesize(text):
+            yield audio
+
+    async def close(self) -> None:
+        await self._voice.close()
 
 
 # A sentence's closing punctuation, whatever it is wrapped in, and the space
@@ -352,18 +394,21 @@ class Sentence:
     loudest: float
     over_us: bool  # it began while Factor's own voice was on the line
     ended: float
+    hello: bool  # said to the opening line, which goes on
     voice: str = ""
 
 
 class Conversation:
     """Runs one call for Patter, which only carries its audio."""
 
-    def __init__(self, *, sender, voice, bytes_per_s, greeting, apology, vad, transcribe, read_early, ask,
-                 hang_up, said, log) -> None:
+    def __init__(self, *, sender, voice, bytes_per_s, greeting, says_why, picked_up, apology, vad, transcribe,
+                 read_early, ask, hang_up, said, log) -> None:
         self.audio_sender = sender
         self._tts, self._greeting, self._apology = voice, greeting, apology
         self._ask, self._hang_up, self._said, self._log = ask, hang_up, said, log
-        self._voice = Voice(sender, bytes_per_s)
+        self._says_why = says_why  # the greeting tells somebody Factor called what for
+        self._picked_up = picked_up
+        self._voice = Voice(sender, bytes_per_s, self._begun)
         self._listener = Listener(vad, transcribe, read_early, self._started, self._finished)
         self._line = asyncio.Lock()  # frames and the silence put between them
         self._last_sample = 0
@@ -375,6 +420,10 @@ class Conversation:
         self._voices: list[str] = []  # who asked it
         self._saying = ""  # what is being spoken, or was last
         self._over_us = False
+        self._opening = False  # the greeting is being said, or about to be
+        self._hello = False  # what the caller is saying may be no more than that
+        self._spoke_up = False  # they said more, and it is yet to be read
+        self.cut_short = False  # the greeting was not heard to its end
         self._leaving = False
         self._ending = False  # Factor has said goodbye
         self._hearing = False  # a sentence is being read
@@ -388,7 +437,8 @@ class Conversation:
         self._tasks = [asyncio.create_task(work) for work in
                        (self._voice.run(), self._fill_gaps(), self._converse(), self._mind_silence())]
         if self._greeting:
-            self._answering = asyncio.create_task(self._announce(self._greeting))
+            self._opening = True
+            self._answering = asyncio.create_task(self._open())
 
     async def on_audio_received(self, ulaw: bytes) -> None:
         if self._leaving:
@@ -440,12 +490,23 @@ class Conversation:
     async def _started(self) -> None:
         self._over_us = self._voice.audible()
         await self._voice.hold()
+        self._hello = (self._says_why and self._opening and not self._spoke_up
+                       and self._voice.heard() < OPENING_STANDS_S and self._much_left())
 
     def _finished(self, reading: asyncio.Task, loudest: float, why: str, seconds: float) -> None:
         self._log("heard a sentence", seconds=round(seconds, 1), ended=why, unsent=round(self._filled, 1),
                   over_us=self._over_us)
         self._filled = 0.0
-        self._sentences.put_nowait(Sentence(reading, loudest, self._over_us, time.monotonic()))
+        hello = self._hello and seconds <= LEAD_IN_S + HELLO_S + READ_AFTER_S
+        self._sentences.put_nowait(Sentence(reading, loudest, self._over_us, time.monotonic(), hello))
+        if not hello:
+            self._spoke_up = True
+            return
+        # What they said is still being read, which is no reason to keep
+        # somebody who has just said hello waiting.
+        if self._voice.heard() < FROM_THE_TOP_S:
+            self._voice.start_over()
+        self._voice.resume()
 
     async def _converse(self) -> None:
         while True:
@@ -460,6 +521,11 @@ class Conversation:
                 self._last_word = time.monotonic()
             if self._ending and is_farewell(text, self._saying):
                 self._log("the caller said goodbye too")
+            elif text and all(s.hello for s in sentences):
+                self._log("the caller said hello; going on with the opening")
+                await self._said("user", text)
+                self._unanswered = f"{self._unanswered} {text}".strip()
+                self._voices += [s.voice for s in sentences if s.voice and not s.over_us]
             elif text:
                 # Factor's own voice may be in a sentence said over it.
                 voices = [s.voice for s in sentences if s.voice and not s.over_us]
@@ -476,6 +542,7 @@ class Conversation:
                 self._log("the caller said nothing; going on")
             # A sentence already waiting has its own say in whether to go on.
             if not self._listener.speaking and self._sentences.empty():
+                self._spoke_up = False
                 self._voice.resume()
 
     async def _text(self, sentence: Sentence) -> str | None:
@@ -495,6 +562,18 @@ class Conversation:
         return text
 
     # Speaking.
+
+    def _begun(self) -> None:
+        self._log("first word on the line", after_ms=int((time.monotonic() - self._picked_up) * 1000))
+
+    def _much_left(self) -> bool:
+        """Whether the caller has much of what is being said still to hear. None
+        of it may have been rendered yet."""
+        return not self._voice.heard() or self._voice.left() >= OPENING_LEFT_S
+
+    async def _open(self) -> None:
+        await self._announce(self._greeting)
+        self._opening = False
 
     async def _announce(self, line: str) -> None:
         async def writing():
@@ -549,6 +628,8 @@ class Conversation:
                 await self._said("assistant", " ".join(heard))
 
     async def _stop_answering(self) -> None:
+        if self._opening:
+            self._opening, self.cut_short = False, self._much_left()
         if self._answering is not None:
             self._answering.cancel()
             await asyncio.gather(self._answering, return_exceptions=True)
@@ -602,13 +683,14 @@ class Refused(Exception):
 HANG_UP = object()  # among an answer's words: the call is over once it is heard
 
 
-async def ask_agent(client, url: str, token: str, call_id: str, caller: str, question: str, voices: str):
+async def ask_agent(client, url: str, token: str, call_id: str, caller: str, question: str, voices: str,
+                    cut_short: bool):
     """Put a question to the agent and yield its answer as it is written, then
     None once it is complete, with HANG_UP before it where it is a goodbye."""
     async with client.stream(
         "POST", url + "/v1/chat/completions",
         headers={"Authorization": "Bearer " + token, "X-Factor-Call-Id": call_id, "X-Factor-Caller": caller,
-                 "X-Factor-Voices": voices},
+                 "X-Factor-Voices": voices, "X-Factor-Opening": "cut short" if cut_short else "heard"},
         json={"model": "factor", "stream": True, "messages": [{"role": "user", "content": question}]},
     ) as reply:
         if reply.status_code == 403:

@@ -306,7 +306,7 @@ func (b *bridge) handleChat(w http.ResponseWriter, r *http.Request) {
 	ctx := channel.WithSaid(r.Context(), content)
 	if b.firstTurn(info) {
 		ctx = channel.WithNewCall(ctx)
-		content = brief(info, content)
+		content = brief(info, content, r.Header.Get("X-Factor-Opening") == "cut short")
 	}
 
 	// A turn that stops to use tools would otherwise be dead air on the line.
@@ -468,13 +468,16 @@ func (b *bridge) firstTurn(info *callInfo) bool {
 // brief prefixes the first turn of a call Factor placed with why it called and
 // what it has already said, so the model goes on from there instead of guessing
 // or saying it again.
-func brief(info *callInfo, content string) string {
+func brief(info *callInfo, content string, cutShort bool) string {
 	if info.Direction != directionOutbound || info.Goal == "" {
 		return content
 	}
 	opened := ""
 	if info.Opening != "" {
 		opened = fmt.Sprintf(". You opened it by saying: %q", info.Opening)
+		if cutShort {
+			opened += ", and they spoke before you had finished, so they may not have heard why you are calling"
+		}
 	}
 	return fmt.Sprintf("[voice call you initiated: %s%s]\n%s", info.Goal, opened, content)
 }

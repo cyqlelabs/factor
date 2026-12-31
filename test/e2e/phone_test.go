@@ -11,7 +11,7 @@ import (
 
 const (
 	greeting  = "soy tu asistente" // to whoever calls in
-	opening   = "Hola, te llamo de parte de Ana."
+	opening   = "Hola, te llamo de parte de Ana por la cena de mañana a la noche."
 	voicemail = "Te vuelvo a llamar más tarde"
 )
 
@@ -92,6 +92,34 @@ func TestSomebodyFactorCallsIsAnswered(t *testing.T) {
 	}
 }
 
+// Whoever picks up says hello before anything else. It cost them the opening
+// line, and five seconds until the model had written another.
+func TestAHelloDoesNotCostTheOpening(t *testing.T) {
+	w := start(t, setting{noVoice: true}, askedToCall(func(a asked) answer {
+		if a.says("a qué hora") {
+			return say("La cena es a las nueve.")
+		}
+		return say("Hola, ¿quién habla?")
+	}))
+	w.telegram.write("llamá a Marta y avisale de la cena")
+	w.telegram.next(t, "Ana", "La estoy llamando")
+	marta := w.phones.rings(martaNumber)
+	marta.speech.hear("¿Hola?")
+	marta.said <- speechClip[:len(speechClip)/2]
+	marta.hears(opening)
+	eventually(t, "Factor going quiet for the hello", func() bool { return marta.cleared.Load() > 0 })
+	before := marta.sounds.Load()
+	eventually(t, "the opening going on", func() bool { return marta.sounds.Load() > before })
+	marta.isQuiet()
+	marta.speech.nothingMore(t, "Marta")
+
+	marta.says("¿Y a qué hora es?")
+	marta.hears("La cena es a las nueve")
+	if asked := w.model.once(t, "a qué hora"); !strings.Contains(asked.told, "¿Hola?") {
+		t.Errorf("the model was not told of the hello: %q", asked.told)
+	}
+}
+
 // Calling the same person again is a new call. Factor answered the hello of the
 // second with a goodbye, because the last thing it had in front of it was the "I
 // have to go" they had hung up on the first with.
@@ -121,7 +149,8 @@ func TestASecondCallStartsAnew(t *testing.T) {
 	w.telegram.write("llamá a Marta de nuevo")
 	w.telegram.next(t, "Ana", "La estoy llamando")
 	marta = w.phones.rings(martaNumber)
-	marta.hears(opening)
+	// The same words, which are not rendered a second time.
+	eventually(t, "the opening of the second call", func() bool { return marta.sounds.Load() > 0 })
 	marta.isQuiet()
 	marta.says("Hola, ¿quién es?")
 	marta.hears("La cena es a las nueve")

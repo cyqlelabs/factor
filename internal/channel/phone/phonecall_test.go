@@ -40,26 +40,27 @@ class Line:
         return sum(map(len, self.sent)) / 32000
 
 class Tts:
-    """Speaks each piece as audio numbered for it, a second long."""
-    broken = ()
+    """Speaks each piece as audio numbered for it, a second long unless told."""
+    broken, seconds = (), 1
     def __init__(self):
         self.pieces, self.closed = [], False
     async def synthesize(self, text):
         self.pieces.append(text)
         if text in self.broken:
             raise RuntimeError("no voice")
-        yield bytes([len(self.pieces)]) * 32000
+        yield bytes([len(self.pieces)]) * int(32000 * self.seconds)
     async def close(self):
         self.closed = True
 
 class Call:
-    def __init__(self, greeting="", texts=(), answers=(), think=0.0, early=True, read_s=0.0):
+    def __init__(self, greeting="", texts=(), answers=(), think=0.0, early=True, read_s=0.0, says_why=False):
         self.hung_up = 0
         self.line, self.tts, self.log, self.said = Line(), Tts(), [], []
         self.texts, self.answers, self.asked, self.voices, self.heard, self.ended = list(texts), list(answers), [], [], [], 0
         self.think, self.read_s = think, read_s
         self.talk = phonecall.Conversation(
-            sender=self.line, voice=self.tts, bytes_per_s=32000, greeting=greeting,
+            sender=self.line, voice=self.tts, bytes_per_s=32000, greeting=greeting, says_why=says_why,
+            picked_up=time.monotonic(),
             apology="Perdón, ¿me lo repetís?", vad=Detector(),
             transcribe=self.transcribe, read_early=early, ask=self.ask, hang_up=self.hang_up, said=self.saw, log=lambda message, **kw: self.log.append((message, kw)))
     async def transcribe(self, pcm):
@@ -239,6 +240,117 @@ async def confirms():
 run(confirms())
 assert not phonecall.is_echo("Hola", "Hola, soy tu asistente"), "a greeting returned is not an echo"
 assert not phonecall.is_echo("Quiero saber el clima", "Hola, soy tu asistente")
+`)
+}
+
+// People say hello as they pick up. That threw away the opening line, which was
+// the answer to it, and they waited five seconds for the model to write another.
+func TestCallOpensOverAHello(t *testing.T) {
+	runCallTest(t, `
+LINE = "Hola, soy Factor, te llamo de parte de Ana por la cena de mañana."
+
+def calling(*texts, read_s=1.0):
+    call = Call(greeting=LINE, texts=texts, says_why=True, read_s=read_s)
+    call.tts.seconds = 8
+    return call
+
+# As it begins: it starts over, before the hello has even been read, and what
+# was said is part of what the model is asked next.
+async def at_once():
+    call = calling("¿Hola? ¿Quién es?", "Ah, sí, decime.")
+    await call.talk.start()
+    await asyncio.sleep(1)
+    await call.hears((SPEECH, 0.6), (QUIET, 0.3), live=True)
+    assert call.line.clears == 1, "it talked over the hello"
+    before = call.line.seconds()
+    await call.hears((QUIET, 0.5), live=True)
+    await until(lambda: call.line.seconds() > before, 0.3)
+    assert call.said == [], "it waited to read what was only a hello"
+    await until(lambda: call.said, 2)
+    assert call.asked == [] and call.said == [("user", "¿Hola? ¿Quién es?")], (call.asked, call.said)
+    await until(lambda: len(call.said) == 2, 12)
+    assert before + 7.9 < call.line.seconds() < before + 8.1, f"{call.line.seconds() - before} s of 8 after the hello"
+    await asyncio.sleep(0.6)
+    await call.hears((SPEECH, 1), (QUIET, 0.7))
+    await until(lambda: call.asked)
+    assert call.asked == ["¿Hola? ¿Quién es? Ah, sí, decime."] and not call.talk.cut_short, call.asked
+    await call.talk.cleanup()
+
+# Said back to it further on, it goes on from the same word.
+async def returned():
+    call = calling("Hola.")
+    await call.talk.start()
+    await asyncio.sleep(2.5)
+    await call.hears((SPEECH, 0.3), (QUIET, 0.7), live=True)
+    await until(lambda: len(call.said) == 2, 12)
+    assert call.asked == [] and 8 <= call.line.seconds() < 8.6, (call.asked, call.line.seconds())
+    await call.talk.cleanup()
+
+# More than a hello, or one well into the line, is answered, and the model is
+# told that they did not hear the line out.
+async def spoke_up(after, spoken, says_why=True):
+    call = calling("No, está equivocado.", read_s=0)
+    call.talk._says_why = says_why
+    await call.talk.start()
+    await asyncio.sleep(after)
+    await call.hears((SPEECH, spoken), (QUIET, 0.7), live=True)
+    await until(lambda: call.asked)
+    assert call.asked == ["No, está equivocado."] and call.talk.cut_short, (after, spoken, call.asked)
+    await call.talk.cleanup()
+
+# So is a yes to its last words.
+async def answers_it():
+    call = calling("Sí, soy yo.", read_s=0)
+    call.tts.seconds = 2
+    await call.talk.start()
+    await asyncio.sleep(1.5)
+    await call.hears((SPEECH, 0.4), (QUIET, 0.7), live=True)
+    await until(lambda: call.asked)
+    assert call.asked == ["Sí, soy yo."] and not call.talk.cut_short, (call.asked, call.talk.cut_short)
+    await call.talk.cleanup()
+
+# A hello does not hide what was said right before it.
+async def hello_after_more():
+    call = calling("No, mirá, está equivocado.", "¿Hola?")
+    call.think = 5
+    await call.talk.start()
+    await call.hears((SPEECH, 2.5), (QUIET, 0.7), (SPEECH, 0.3), (QUIET, 0.7))
+    await until(lambda: call.asked and call.asked[-1].endswith("¿Hola?"))
+    assert call.asked[-1] == "No, mirá, está equivocado. ¿Hola?", call.asked
+    await call.talk.cleanup()
+
+async def all():
+    await asyncio.gather(at_once(), returned(), spoke_up(0.3, 2.5), spoke_up(5.5, 0.4),
+                         spoke_up(0.3, 0.4, says_why=False), answers_it(), hello_after_more())
+run(all())
+`)
+}
+
+// Rendered only once somebody had picked up, the opening line was a second of
+// silence and more on a slow machine.
+func TestCallOpensWithALineRenderedBeforehand(t *testing.T) {
+	runCallTest(t, `
+async def scenario():
+    voice, ready = Tts(), asyncio.get_running_loop().create_future()
+    ready.set_result(bytes([7]) * 32000)
+    rehearsed = phonecall.Rehearsed(voice, " Hola, soy Factor. ", ready)
+    call = Call(greeting=" Hola, soy Factor. ")
+    call.talk._tts = rehearsed
+    await call.talk.start()
+    await until(lambda: call.said)
+    assert voice.pieces == [] and set(b"".join(call.line.sent)) == {7}, "it was rendered twice"
+    (what, took), = call.log
+    assert what == "first word on the line" and took["after_ms"] < 500, call.log
+    assert [a async for a in rehearsed.synthesize("Otra cosa.")] and voice.pieces == ["Otra cosa."]
+    await call.talk.cleanup()
+    assert voice.closed
+
+    # A line that could not be rendered beforehand is rendered in the call.
+    failed = asyncio.get_running_loop().create_future()
+    failed.set_result(b"")
+    rehearsed = phonecall.Rehearsed(voice, "Hola.", failed)
+    assert [a async for a in rehearsed.synthesize("Hola.")] and voice.pieces[-1] == "Hola."
+run(scenario())
 `)
 }
 
@@ -482,21 +594,21 @@ class Client:
         return Reply()
 async def scenario():
     client = Client()
-    words = [w async for w in phonecall.ask_agent(client, "http://b", "tok", "c1", "+15550001111", "¿qué hora es?", "4 5")]
+    words = [w async for w in phonecall.ask_agent(client, "http://b", "tok", "c1", "+15550001111", "¿qué hora es?", "4 5", cut_short=True)]
     assert words == ["Son ", "las seis.", None], words
     Reply.ending = "hang_up"
-    words = [w async for w in phonecall.ask_agent(client, "http://b", "tok", "c1", "+15550001111", "¿qué hora es?", "4 5")]
+    words = [w async for w in phonecall.ask_agent(client, "http://b", "tok", "c1", "+15550001111", "¿qué hora es?", "4 5", cut_short=True)]
     assert words == ["Son ", "las seis.", phonecall.HANG_UP, None], words
     url, headers, body = client.request
     assert url == "http://b/v1/chat/completions" and body["stream"] and headers["X-Factor-Call-Id"] == "c1"
     assert headers["X-Factor-Caller"] == "+15550001111"
-    assert headers["X-Factor-Voices"] == "4 5"
+    assert headers["X-Factor-Voices"] == "4 5" and headers["X-Factor-Opening"] == "cut short", headers
     assert await phonecall.transcribe(client, "http://b", "tok", "c1", b"pcm") == ("hola", "")
     assert client.request[1]["X-Factor-Call-Id"] == "c1"
     assert client.request[0] == "http://b/v1/audio/transcriptions" and client.request[1]["Authorization"] == "Bearer tok"
     Reply.status_code = 403
     try:
-        [w async for w in phonecall.ask_agent(client, "http://b", "tok", "c1", "+15559999999", "hola", "")]
+        [w async for w in phonecall.ask_agent(client, "http://b", "tok", "c1", "+15559999999", "hola", "", cut_short=False)]
     except phonecall.Refused:
         return
     raise AssertionError("a refusal was taken for an answer")
