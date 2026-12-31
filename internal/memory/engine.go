@@ -57,6 +57,9 @@ type RememberRequest struct {
 	Evidence    string   // beliefs only
 	Source      string   // user | agent (empty means user)
 	Space       string   // memory space to write to (empty = engine default)
+	// UnlessStored keeps an episode whose exact text the space already
+	// remembers from being stored, and extracted, a second time.
+	UnlessStored bool
 }
 
 // Scope names the space a call writes to and the overlay a recall reads.

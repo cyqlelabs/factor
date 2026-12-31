@@ -174,6 +174,40 @@ func TestRememberSendsSourceWhenSet(t *testing.T) {
 	}
 }
 
+// "ok" and "y?" come up every day. A turn asks the engine to keep one copy;
+// a memory the agent chose to store is written as asked.
+func TestOnlyTurnsAskNotToBeStoredTwice(t *testing.T) {
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/remember" {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			bodies = append(bodies, body)
+		}
+		_, _ = w.Write([]byte(`{"status":"exists","atom_id":"a1"}`))
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "", "")
+	c.healthy.Store(true)
+
+	NewAmbient(c, 5, 0.3, 5, 500, 500, nil, SpacePolicy{}).StoreExchange("cli", "", "", "ok", "done")
+	if id, err := c.Remember(context.Background(), RememberRequest{Content: "hello"}); err != nil || id != "a1" {
+		t.Fatalf("Remember = %q, %v", id, err)
+	}
+
+	if len(bodies) != 3 {
+		t.Fatalf("sent %d writes, want 3", len(bodies))
+	}
+	for _, turn := range bodies[:2] {
+		if turn["unless_stored"] != true {
+			t.Errorf("turn sent without unless_stored: %+v", turn)
+		}
+	}
+	if _, present := bodies[2]["unless_stored"]; present {
+		t.Errorf("unless_stored sent when unset: %+v", bodies[2])
+	}
+}
+
 func TestStoreExchangeSkipsBlankSides(t *testing.T) {
 	engine := &stubEngine{enabled: true, healthy: true}
 	a := NewAmbient(engine, 5, 0.3, 5, 500, 500, nil, SpacePolicy{})

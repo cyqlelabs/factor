@@ -500,9 +500,10 @@ func (a *Ambient) StoreExchange(channel, audience, speaker, userText, assistantT
 	a.storeExchange(channel, audience, speaker, SourceUser, userText, assistantText)
 }
 
-// StoreAgentExchange is StoreExchange for a request another agent made. Its
-// words are recorded as an agent's, which the engine weighs below a person's
-// and may prune, and attributed to that agent by name.
+// StoreAgentExchange is StoreExchange for a request no person made: another
+// agent's, a job's, a subsystem's. Its words are recorded as an agent's, which
+// the engine weighs below a person's and may prune, and attributed to that
+// agent by name where there is one. A blank request stores the reply alone.
 func (a *Ambient) StoreAgentExchange(channel, audience, agent, request, reply string) {
 	a.storeExchange(channel, audience, agent, SourceAgent, request, reply)
 }
@@ -544,7 +545,9 @@ func (a *Ambient) storeExchange(channel, audience, speaker, requestSource, userT
 		if text == "" || a.ignored(text) {
 			return
 		}
-		if _, err := a.Engine.Remember(ctx, RememberRequest{Content: text, Source: source, Space: writeSpace}); err != nil {
+		if _, err := a.Engine.Remember(ctx, RememberRequest{
+			Content: text, Source: source, Space: writeSpace, UnlessStored: true,
+		}); err != nil {
 			slog.Debug("memory store dropped", "error", err)
 		}
 	}

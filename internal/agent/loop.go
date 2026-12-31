@@ -648,13 +648,18 @@ func (l *Loop) runTurn(ctx context.Context, msg bus.InboundMessage, t *turn, out
 			// The speaker goes to memory as who said it, not as part of what
 			// was said: the graph decides how to record a person, and a tag
 			// meant for the prompt has no business becoming remembered text.
-			if msg.Channel == remoteChannel {
-				// Another agent's words carry none of the standing a
-				// person's do.
+			switch triggerOf(msg) {
+			case "user":
+				l.ambient.StoreExchange(msg.Channel, msg.Audience, msg.Speaker, msg.Content, reply)
+			case "cron":
+				// A scheduled prompt is configuration, the same words every
+				// run. Only what the run found is worth remembering.
+				l.ambient.StoreAgentExchange(msg.Channel, msg.Audience, msg.Speaker, "", reply)
+			default:
+				// Another agent's words, or a subsystem's, carry none of the
+				// standing a person's do: the engine never prunes a person's.
 				l.ambient.StoreAgentExchange(msg.Channel, msg.Audience, msg.Speaker, msg.Content, reply)
-				return
 			}
-			l.ambient.StoreExchange(msg.Channel, msg.Audience, msg.Speaker, msg.Content, reply)
 		}()
 	}
 	return reply, err

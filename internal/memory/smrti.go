@@ -203,6 +203,11 @@ func (c *Client) Remember(ctx context.Context, req RememberRequest) (string, err
 	if req.Source != "" {
 		body["source"] = req.Source
 	}
+	// An engine that predates the field ignores it and stores the repeat, as
+	// it always did.
+	if req.UnlessStored {
+		body["unless_stored"] = true
+	}
 	c.addSpace(body, req.Space)
 	if err := c.do(ctx, http.MethodPost, "/remember", body, &out); err != nil {
 		return "", err
