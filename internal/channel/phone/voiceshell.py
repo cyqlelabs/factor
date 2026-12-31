@@ -35,6 +35,7 @@ import re
 import sys
 import threading
 import time
+import types
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -92,6 +93,7 @@ ALLOW_CALL_TO = CFG.get("allow_call_to") or []
 ANSWER_CALLS = CFG.get("answer_calls", True)
 MAX_CALL_SECONDS = int(CFG.get("max_call_seconds") or 900)
 RING_TIMEOUT = 25
+CLOCK_BEHIND_S = 60  # how slow this machine's clock may be
 
 # ------------------------------------------------------------ bridge callbacks
 
@@ -759,6 +761,16 @@ def take_over(telephony, name: str, replacement) -> None:
     setattr(telephony, name, replacement)
 
 
+def by_a_later_clock(verify):
+    """Patter's own check of a signature, with its clock put CLOCK_BEHIND_S on.
+
+    It refuses a webhook stamped later than this machine's time as forged, and
+    a clock that is a second slow does that to one in twenty genuine ones."""
+    later = types.SimpleNamespace(time=lambda: time.time() + CLOCK_BEHIND_S)
+    return types.FunctionType(verify.__code__, {**verify.__globals__, "time": later}, verify.__name__,
+                              verify.__defaults__, verify.__closure__)
+
+
 def guard_calls() -> None:
     """Put the checks above, and Factor's own conversation, in Patter's way."""
     name = CARRIER.get("name")
@@ -767,7 +779,7 @@ def guard_calls() -> None:
         from getpatter.providers.telnyx_adapter import TelnyxAdapter
         from getpatter.telephony import telnyx
 
-        verify = server._validate_telnyx_signature
+        verify = by_a_later_clock(server._validate_telnyx_signature)
 
         def verified(raw_body, *args, **kwargs) -> bool:
             genuine = verify(raw_body, *args, **kwargs)

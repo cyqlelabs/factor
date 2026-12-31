@@ -28,7 +28,8 @@ type carrier struct {
 	*httptest.Server
 	t       *testing.T
 	key     ed25519.PrivateKey
-	webhook string // where the voice shell listens
+	webhook string        // where the voice shell listens
+	ahead   time.Duration // how far its clock is ahead of this machine's
 	speech  *speech
 
 	mu     sync.Mutex
@@ -134,7 +135,7 @@ func (l *line) event(kind string, more map[string]any) {
 		payload[name] = value
 	}
 	body, _ := json.Marshal(map[string]any{"data": map[string]any{"event_type": kind, "payload": payload}})
-	stamp := strconv.FormatInt(time.Now().Unix(), 10)
+	stamp := strconv.FormatInt(time.Now().Add(l.ahead).Unix(), 10)
 	req, _ := http.NewRequest(http.MethodPost, l.webhook+"/webhooks/telnyx/voice", bytes.NewReader(body))
 	req.Header.Set("Telnyx-Timestamp", stamp)
 	req.Header.Set("Telnyx-Signature-Ed25519",

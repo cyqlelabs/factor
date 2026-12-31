@@ -230,6 +230,19 @@ func TestTheOwnerCallsIn(t *testing.T) {
 	}
 }
 
+// This machine's clock is a little behind the carrier's, which happens to a box
+// that sets its own. Its calls were announced from the future, and turned away.
+func TestAClockBehindTheCarriers(t *testing.T) {
+	w := start(t, setting{noVoice: true}, func(asked) answer { return say("Son las tres.") })
+	w.phones.ahead = 3 * time.Second
+	owner := w.phones.call(ownerNumber)
+	owner.hears(greeting)
+	owner.isQuiet()
+	owner.says("¿Me decís qué hora es?")
+	owner.hears("Son las tres")
+	owner.end()
+}
+
 // Asked on a call to hang up and call somebody else, Factor calls them. The
 // model left their number out, and the user's own phone rang again, with the
 // message meant for the other person and an apology for a wrong number.

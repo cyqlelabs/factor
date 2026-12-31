@@ -301,6 +301,29 @@ for machine in (beep, lambda: twilio("machine_end_beep")):
 `)
 }
 
+// Patter takes a webhook from the future for a forged one, and a clock a second
+// behind Telnyx's turned away one in twenty: a call was answered late, or not
+// until Telnyx sent the news of it again.
+func TestScriptForgivesAClockThatIsBehind(t *testing.T) {
+	runShellTest(t, `
+import time
+def validate(raw_body, signature, timestamp, public_key, tolerance_sec=300):
+    age = time.time() - int(timestamp)
+    return signature == "good" and 0 <= age <= tolerance_sec
+validate.__globals__["time"] = time
+module("getpatter"); module("getpatter.providers"); module("getpatter.telephony")
+server = module("getpatter.server", _validate_telnyx_signature=validate)
+module("getpatter.providers.telnyx_adapter", TelnyxAdapter=type("T", (), {"initiate_call": None}))
+module("getpatter.telephony.telnyx", telnyx_stream_bridge=None, PipelineStreamHandler=object)
+mod.guard_calls()
+def taken(ahead, signature="good"):
+    return server._validate_telnyx_signature(b"{}", signature, str(int(time.time() + ahead)), "key")
+assert taken(0) and taken(3) and taken(-200), "a genuine webhook was refused"
+assert not taken(3, "bad"), "a forged one was let in"
+assert not taken(600) and not taken(-600), "one from another time was let in"
+`)
+}
+
 // The checks only count if Patter runs into them, and its own names are how
 // they are put in its way.
 func TestScriptGuardsBothCarriers(t *testing.T) {
