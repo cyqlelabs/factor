@@ -433,6 +433,23 @@ func TestMemoryPromptAsksWithTheTurnsOwnMessageAndTheTail(t *testing.T) {
 	}
 }
 
+// A bare label is never shown, so it must not hold a place either: the engine
+// had found a phone number, and two labels with that person's name took the
+// places it would have had.
+func TestMemoryPromptGivesNoPlaceToABareLabel(t *testing.T) {
+	current := "report of a call: she asks for Marta to be called next"
+	tail := "earlier\n" + current
+	eng := &recordingEngine{answers: map[string][]Memory{
+		current: {{ID: "r1", Content: "report one"}, {ID: "r2", Content: "report two"}, {ID: "r3", Content: "report three"}},
+		tail:    {{ID: "l1", Label: "Marta"}, {ID: "l2", Label: "call Marta"}, {ID: "n", Content: "Marta: +15550003333"}},
+	}}
+	a := NewAmbient(eng, 4, 0.1, 5, 500, 500, nil, SpacePolicy{})
+	got := a.MemoryPrompt(context.Background(), []provider.Message{{Role: "user", Content: "earlier"}}, current)
+	if !strings.Contains(got, "+15550003333") {
+		t.Errorf("the number was found and not shown: %q", got)
+	}
+}
+
 func TestMemoryPromptAsksOnceWhenThereIsNoHistory(t *testing.T) {
 	eng := &recordingEngine{answers: map[string][]Memory{"hola": {{ID: "x", Content: "x"}}}}
 	a := NewAmbient(eng, 5, 0.1, 5, 500, 500, nil, SpacePolicy{})

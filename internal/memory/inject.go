@@ -461,7 +461,15 @@ func (a *Ambient) recallOne(ctx context.Context, quiet Attender, query string, s
 		slog.Warn("memory recall failed", "error", err)
 		return nil, err
 	}
-	return mems, nil
+	// Dropped before the places are shared out: a bare label is never shown,
+	// and one that held a place cost the turn a memory that would have been.
+	var worth []Memory
+	for _, m := range mems {
+		if shown(m) {
+			worth = append(worth, m)
+		}
+	}
+	return worth, nil
 }
 
 // interleave merges two recalls, taking from the first list first so the
