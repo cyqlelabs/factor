@@ -129,52 +129,89 @@ const maxExact = 1 << 53
 // fit puts one value into the type its schema asks for, or returns it as it is.
 func fit(spec map[string]any, value any) any {
 	want, _ := spec["type"].(string)
-	items, _ := spec["items"].(map[string]any)
-	if list, ok := value.([]any); ok && want == "array" && items != nil {
-		out := make([]any, len(list))
-		for i, item := range list {
-			out[i] = fit(items, item)
-		}
-		return out
+	if list, ok := value.([]any); ok && want == "array" {
+		return fitItems(spec, list)
 	}
 	if want == "" || typeMatches(want, value) {
 		return value
 	}
-	text, isText := value.(string)
-	text = strings.TrimSpace(text)
 	switch want {
 	case "integer", "number":
-		if n, err := strconv.ParseFloat(text, 64); isText && err == nil && !math.IsNaN(n) && !math.IsInf(n, 0) && typeMatches(want, n) {
-			return n
-		}
+		return fitNumber(want, value)
 	case "boolean":
-		switch strings.ToLower(text) {
-		case "true":
-			return true
-		case "false":
-			return false
-		}
+		return fitBoolean(value)
 	case "string":
-		switch v := value.(type) {
-		case bool:
-			return strconv.FormatBool(v)
-		case int:
-			return strconv.Itoa(v)
-		case float64:
-			if math.Abs(v) <= maxExact {
-				return strconv.FormatFloat(v, 'f', -1, 64)
-			}
-		}
+		return fitString(value)
 	case "array", "object":
-		var parsed any
-		if isText && json.Unmarshal([]byte(text), &parsed) == nil && typeMatches(want, parsed) {
-			return fit(spec, parsed)
-		}
-		// Half a list is not a list of one.
-		if kind, _ := items["type"].(string); want == "array" && kind != "" && kind != "array" &&
-			typeMatches(kind, value) && !strings.HasPrefix(text, "[") {
-			return []any{value}
+		return fitStructure(spec, want, value)
+	}
+	return value
+}
+
+// fitItems fits what is in a list, where the schema says what that is.
+func fitItems(spec map[string]any, list []any) []any {
+	items, _ := spec["items"].(map[string]any)
+	if items == nil {
+		return list
+	}
+	out := make([]any, len(list))
+	for i, item := range list {
+		out[i] = fit(items, item)
+	}
+	return out
+}
+
+func fitNumber(want string, value any) any {
+	text, ok := value.(string)
+	if !ok {
+		return value
+	}
+	n, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
+	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || !typeMatches(want, n) {
+		return value
+	}
+	return n
+}
+
+func fitBoolean(value any) any {
+	text, _ := value.(string)
+	switch strings.ToLower(strings.TrimSpace(text)) {
+	case "true":
+		return true
+	case "false":
+		return false
+	}
+	return value
+}
+
+func fitString(value any) any {
+	switch v := value.(type) {
+	case bool:
+		return strconv.FormatBool(v)
+	case int:
+		return strconv.Itoa(v)
+	case float64:
+		if math.Abs(v) <= maxExact {
+			return strconv.FormatFloat(v, 'f', -1, 64)
 		}
 	}
 	return value
+}
+
+// fitStructure reads a list or an object that was written as text, and makes one
+// thing a list of one.
+func fitStructure(spec map[string]any, want string, value any) any {
+	text, isText := value.(string)
+	text = strings.TrimSpace(text)
+	var parsed any
+	if isText && json.Unmarshal([]byte(text), &parsed) == nil && typeMatches(want, parsed) {
+		return fit(spec, parsed)
+	}
+	items, _ := spec["items"].(map[string]any)
+	kind, _ := items["type"].(string)
+	// Half a list is not a list of one.
+	if want != "array" || kind == "" || kind == "array" || !typeMatches(kind, value) || strings.HasPrefix(text, "[") {
+		return value
+	}
+	return []any{value}
 }
