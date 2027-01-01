@@ -363,7 +363,7 @@ func (s *Server) admit(ctx context.Context, lt *liveTask) (ok bool, reason strin
 	}
 	if int(s.waiting.Add(1)) > s.opts.Queue {
 		s.waiting.Add(-1)
-		return false, fmt.Sprintf("this agent is busy: %d task(s) running and %d waiting", s.opts.Concurrent, s.opts.Queue)
+		return false, "this agent is busy with other work; try again in a few minutes"
 	}
 	defer s.waiting.Add(-1)
 	select {

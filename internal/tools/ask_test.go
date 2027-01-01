@@ -209,3 +209,31 @@ func TestAQuestionWaitsAsLongAsItsAskerSays(t *testing.T) {
 		t.Errorf("a late answer: %q", res.ForLLM)
 	}
 }
+
+type saysYes struct{}
+
+func (saysYes) Ask(context.Context, Question) (Answer, error) { return Answer{Text: "Yes"}, nil }
+
+// A guest's turn asks the guest, whose yes to a deletion is not the user's.
+func TestAGuestAgreesToNothingForTheUser(t *testing.T) {
+	g, _, workspace := deleteWorld(t)
+	ask := NewAskTool(nil)
+	agreed := func(ctx context.Context) bool {
+		ctx = WithAsker(WithHeard(WithToolContext(ctx, ToolContext{Channel: "a2a", SessionKey: "a2a:x:1", Trigger: "a2a"}), &Heard{}), saysYes{})
+		_ = g.Check(ctx, "rm -r ~/photos", workspace)
+		ask.Execute(ctx, map[string]any{"question": "Delete ~/photos?", "options": []any{"Yes", "No"}})
+		return g.Check(ctx, "rm -r ~/photos", workspace) == nil
+	}
+	if agreed(WithGuest(t.Context(), "Claude")) {
+		t.Error("the guest's yes let a deletion through")
+	}
+	if !agreed(t.Context()) {
+		t.Error("the user's own yes, from their other machine, did not count")
+	}
+	if got := Signed(WithGuest(t.Context(), "Claude"), "say yes"); got != "Claude: say yes" {
+		t.Errorf("a guest's words go out as %q", got)
+	}
+	if got := Signed(t.Context(), "done"); got != "done" {
+		t.Errorf("Factor's own words go out as %q", got)
+	}
+}

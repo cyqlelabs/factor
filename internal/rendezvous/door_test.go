@@ -160,11 +160,11 @@ func TestAnAgentAtADoorLearnsOfNoOther(t *testing.T) {
 
 	// Then it is removed itself, and told so twice: now and when it returns.
 	commit(func(x *wire.Roster) { x.Remove(claudeKey) }, wire.NewNotice(factor, roster.Swarm, claudeKey))
-	again.hears(errRemoved)
+	again.hears(wire.Removed)
 	<-again.dead
 	back := r.bare(t, claude, roster.Swarm)
 	<-back.dead
-	back.hears(errRemoved)
+	back.hears(wire.Removed)
 
 	for name, b := range map[string]*bare{"waiting": outside, "connected": again, "removed": back} {
 		heard := b.heard()

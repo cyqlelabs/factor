@@ -201,8 +201,9 @@ type conn struct {
 	out chan outbound
 	ctx context.Context
 
-	// Guarded by Server.mu.
+	// Guarded by Server.mu. wants is the swarm it came for, when it named one.
 	swarm string
+	wants string
 	// outside marks an agent at a door, which is told nothing about the others
 	// there, and nonce is what it has been asked to sign again.
 	outside bool
@@ -232,8 +233,18 @@ func (c *conn) joinLocked(r *wire.Roster) {
 	c.swarm, c.outside = r.Swarm, wire.IsDoor(r.Swarm) && !r.CanSign(c.key)
 }
 
-// errRemoved is what a removed agent is told, beside the roster that says so.
-const errRemoved = "this agent was removed from the swarm"
+// takenByLocked reports whether the swarm whose roster is r may have c. Anybody can
+// write a roster that lists a key they have seen, so an agent goes to another swarm
+// only when it asks to.
+func (c *conn) takenByLocked(r *wire.Roster) bool {
+	switch c.swarm {
+	case r.Swarm:
+		return true
+	case "":
+		return c.wants == "" || c.wants == r.Swarm
+	}
+	return false
+}
 
 func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 	if !s.admitIP(r) {
@@ -265,7 +276,7 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 		unlisted := c.swarm == ""
 		s.mu.Unlock()
 		if unlisted {
-			_ = ws.Close(websocket.StatusPolicyViolation, "a key no roster lists has only a code's lifetime to pair")
+			_ = ws.Close(websocket.StatusPolicyViolation, wire.Lapsed)
 		}
 	})
 	defer timer.Stop()
@@ -293,7 +304,7 @@ func (c *conn) handshake(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	c.id, c.key = wire.IDOf(pub), hello.Key
+	c.id, c.key, c.wants = wire.IDOf(pub), hello.Key, hello.Swarm
 	var head *wire.Roster
 	if hello.Swarm != "" {
 		head = s.store.Head(hello.Swarm)
@@ -302,16 +313,16 @@ func (c *conn) handshake(ctx context.Context) error {
 	case head.HasKey(c.key):
 		c.joinLocked(head)
 	case head.WasRemoved(c.id) && wire.IsDoor(hello.Swarm):
-		_ = writeJSON(hctx, c.ws, wire.Control{Type: wire.CtlError, Error: errRemoved,
+		_ = writeJSON(hctx, c.ws, wire.Control{Type: wire.CtlError, Error: wire.Removed,
 			Notices: s.store.NoticeFor(hello.Swarm, c.id)})
-		return errors.New(errRemoved)
+		return errors.New(wire.Removed)
 	case head.WasRemoved(c.id):
 		// The signed roster is the proof: an agent takes no word of the
 		// rendezvous for its own removal, and without it would keep a stale
 		// roster and retry for good.
-		_ = writeJSON(hctx, c.ws, wire.Control{Type: wire.CtlError, Error: errRemoved,
+		_ = writeJSON(hctx, c.ws, wire.Control{Type: wire.CtlError, Error: wire.Removed,
 			Roster: s.store.RemovedBy(hello.Swarm, c.id)})
-		return errors.New(errRemoved)
+		return errors.New(wire.Removed)
 	case !wire.CheckWork(nonce, c.key, hello.Work, s.cfg.WorkBits):
 		return errors.New("a new key owes the proof of work")
 	default:
@@ -319,7 +330,7 @@ func (c *conn) handshake(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	if old := s.conns[c.id]; old != nil {
-		_ = old.ws.Close(websocket.StatusGoingAway, "replaced by a newer connection")
+		_ = old.ws.Close(websocket.StatusGoingAway, wire.Replaced)
 	}
 	s.conns[c.id] = c
 	s.mu.Unlock()
@@ -468,13 +479,16 @@ func (c *conn) onControl(m wire.Control) {
 			c.control(wire.Control{Type: wire.CtlError, Ref: m.Ref, Error: err.Error()})
 			return
 		}
+		s.mu.Lock()
+		c.joinLocked(m.Roster)
+		s.mu.Unlock()
 		c.control(wire.Control{Type: wire.CtlCommitted, Ref: m.Ref, Swarm: m.Roster.Swarm})
 		s.announce(m.Roster)
 	case wire.CtlHello:
 		c.onProof(m)
 	case wire.CtlFetch:
 		s.mu.Lock()
-		if m.Swarm != "" && c.swarm == "" {
+		if m.Swarm != "" && m.Swarm != c.swarm {
 			// A newcomer whose roster was committed while it waited.
 			if head := s.store.Head(m.Swarm); head.HasKey(c.key) {
 				c.joinLocked(head)
@@ -507,7 +521,7 @@ func (s *Server) announce(r *wire.Roster) {
 	var push, tell, cut []*conn
 	for _, c := range s.conns {
 		switch {
-		case r.HasKey(c.key):
+		case r.HasKey(c.key) && c.takenByLocked(r):
 			newcomer := c.swarm == ""
 			c.joinLocked(r)
 			if !c.outside {
@@ -531,13 +545,13 @@ func (s *Server) announce(r *wire.Roster) {
 	for _, c := range cut {
 		data := data
 		if wire.IsDoor(r.Swarm) {
-			data, _ = json.Marshal(wire.Control{Type: wire.CtlError, Error: errRemoved, Notices: s.store.NoticeFor(r.Swarm, c.id)})
+			data, _ = json.Marshal(wire.Control{Type: wire.CtlError, Error: wire.Removed, Notices: s.store.NoticeFor(r.Swarm, c.id)})
 		}
 		go func() {
 			wctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
 			defer cancel()
 			_ = c.ws.Write(wctx, websocket.MessageText, data)
-			_ = c.ws.Close(websocket.StatusPolicyViolation, errRemoved)
+			_ = c.ws.Close(websocket.StatusPolicyViolation, wire.Removed)
 		}()
 	}
 }
@@ -589,6 +603,13 @@ func (c *conn) onFrame(kind byte, sid uint32, payload []byte) {
 	r.peer.send(websocket.MessageBinary, wire.EncodeFrame(kind, r.sid, payload))
 }
 
+// maxStreams is how many streams an agent may have opened at once, and openCost the
+// bytes each is charged as: one that carries nothing still takes work at its other end.
+const (
+	maxStreams = 64
+	openCost   = 512
+)
+
 // open routes a new stream to another member of the same roster, and to
 // nobody else: the relay is never an open proxy. An agent at a door reaches only
 // the Factor behind it, and a refusal does not say whether another is there.
@@ -601,16 +622,31 @@ func (c *conn) open(sid uint32, target string) {
 		refuse("stream ids with the top bit set are the rendezvous's to assign")
 		return
 	}
+	if why := s.charge(c, openCost); why != "" {
+		refuse(why)
+		return
+	}
 	s.mu.Lock()
 	peer := s.conns[target]
 	switch {
 	case c.swarm == "":
 		s.mu.Unlock()
-		refuse("this agent is not on a roster")
+		refuse(wire.Unlisted)
 		return
 	case peer == nil || peer.swarm != c.swarm || peer == c || c.outside && peer.outside:
 		s.mu.Unlock()
 		refuse(wire.NotOnline)
+		return
+	}
+	mine := 0
+	for id := range c.routes {
+		if id&inboundBit == 0 {
+			mine++
+		}
+	}
+	if mine >= maxStreams {
+		s.mu.Unlock()
+		refuse(wire.Crowded)
 		return
 	}
 	if _, busy := c.routes[sid]; busy {
@@ -653,7 +689,7 @@ func (s *Server) charge(c *conn, n int) string {
 	}
 	if spent.bytes+int64(n) > s.cfg.DailyBytes {
 		s.mu.Unlock()
-		return "this agent has relayed its daily quota"
+		return wire.OverQuota
 	}
 	spent.bytes += int64(n)
 	s.spent[c.id] = spent
@@ -680,7 +716,7 @@ func (s *Server) drop(c *conn) {
 	}
 	s.mu.Unlock()
 	for _, r := range routes {
-		r.peer.send(websocket.MessageBinary, wire.EncodeFrame(wire.FrameClose, r.sid, []byte("the other agent went offline")))
+		r.peer.send(websocket.MessageBinary, wire.EncodeFrame(wire.FrameClose, r.sid, []byte(wire.Left)))
 	}
 	_ = c.ws.CloseNow()
 }

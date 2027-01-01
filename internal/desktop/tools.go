@@ -722,7 +722,7 @@ func (t *notifyTool) Execute(ctx context.Context, args map[string]any) *tools.Re
 	if urgency == "" {
 		urgency = "normal"
 	}
-	if err := t.ctl.Notify(ctx, title, tools.StringArg(args, "message"), urgency); err != nil {
+	if err := t.ctl.Notify(ctx, tools.Signed(ctx, title), tools.StringArg(args, "message"), urgency); err != nil {
 		return tools.Errorf("%v", err)
 	}
 	return tools.Textf("Notified: %s", title)

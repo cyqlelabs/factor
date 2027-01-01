@@ -455,7 +455,7 @@ func (s *Service) servePass(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(guest.Pass{Factor: s.opts.Name, Name: a.Name, Access: a.access(), Until: a.Until})
+	_ = json.NewEncoder(w).Encode(guest.Pass{Factor: s.opts.Name, Access: a.access(), Until: a.Until})
 }
 
 // serveLeave lets an agent give up its own access. It is refused from here on,

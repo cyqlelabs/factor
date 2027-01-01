@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math/bits"
+	"slices"
 	"strconv"
 )
 
@@ -57,9 +58,30 @@ const (
 	FrameCredit byte = 4 // payload: uint32 bytes the receiver will take
 )
 
-// NotOnline is why a stream to an agent was refused that is not connected, or that
-// the one asking has no business with.
-const NotOnline = "that agent is not online in this swarm"
+// What a rendezvous gives as the reason for a refusal, where somebody is to hear it.
+const (
+	// NotOnline: the agent is not connected, or none of the business of the one asking.
+	NotOnline = "that agent is not online in this swarm"
+	Removed   = "this agent was removed from the swarm"
+	Unlisted  = "this agent is not on a roster"
+	OverQuota = "this agent has relayed its daily quota"
+	Crowded   = "this agent has too many streams open"
+	Left      = "the other agent went offline"
+	Lapsed    = "a key no roster lists has only a code's lifetime to pair"
+	Replaced  = "replaced by a newer connection"
+)
+
+var reasons = []string{NotOnline, Removed, Unlisted, OverQuota, Crowded, Left, Lapsed, Replaced}
+
+// Reason is a rendezvous's reason as it may be passed on. Errors end up in what a
+// model reads, and a rendezvous is somebody else's machine: only the reasons above go
+// through in its words.
+func Reason(text string) (reason string, known bool) {
+	if slices.Contains(reasons, text) {
+		return text, true
+	}
+	return "the rendezvous refused it, and the log says why", false
+}
 
 // MaxFrame bounds one relayed frame's payload.
 const MaxFrame = 16 << 10

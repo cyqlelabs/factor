@@ -39,7 +39,17 @@ type Tunnel struct {
 	mu      sync.Mutex
 	served  int // connections so far, which numbers them
 	inbound map[string]map[net.Conn]int
+	// unproven are the connections that have not finished their handshake, by where
+	// they say they come from.
+	unproven map[net.Conn]string
 }
+
+// How many connections may be unproven at once, from one place and from all. Whoever
+// opens one has shown nothing yet, and each costs memory until it is given up on.
+const (
+	maxUnproven    = 8
+	maxUnprovenAll = 64
+)
 
 // Limits are what each agent may take of a tunnel it comes in by.
 type Limits struct {
@@ -62,7 +72,7 @@ const keepalive = 15 * time.Second
 // through it. With no handler it reaches them and answers nobody.
 func NewTunnel(id *Identity, link *Link, member func(string) bool, handler http.Handler) *Tunnel {
 	t := &Tunnel{id: id, link: link, member: member, ln: newChanListener(id.ID),
-		inbound: map[string]map[net.Conn]int{}}
+		inbound: map[string]map[net.Conn]int{}, unproven: map[net.Conn]string{}}
 	h2 := &http.HTTP2Config{SendPingTimeout: keepalive, PingTimeout: 10 * time.Second}
 	t.client = &http.Client{Transport: &http.Transport{
 		DialTLSContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
@@ -73,12 +83,12 @@ func NewTunnel(id *Identity, link *Link, member func(string) bool, handler http.
 		IdleConnTimeout:   10 * time.Minute,
 	}}
 	t.server = &http.Server{Handler: handler, HTTP2: h2, ReadHeaderTimeout: 30 * time.Second,
-		ConnState: t.track}
+		ConnState: t.track, ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelDebug)}
 	if handler == nil {
 		return t
 	}
 	if link != nil {
-		link.OnAccept(func(conn net.Conn, _ string) { t.Accept(conn) })
+		link.OnAccept(t.accept)
 	}
 	go func() { _ = t.server.Serve(t.ln) }()
 	return t
@@ -153,7 +163,8 @@ func (t *Tunnel) Serve(ln net.Listener) error {
 		if err != nil {
 			return err
 		}
-		t.Accept(conn)
+		from, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
+		t.accept(conn, from)
 	}
 }
 
@@ -165,14 +176,36 @@ func (t *Tunnel) CloseIdle() {
 	}
 }
 
-// Accept serves one inbound connection from any path: pinned TLS first, then
+// accept serves one inbound connection from any path: pinned TLS first, then
 // HTTP/2 until it ends. A key the roster does not list fails the handshake.
-func (t *Tunnel) Accept(raw net.Conn) {
+func (t *Tunnel) accept(raw net.Conn, from string) {
 	if t.limits.Life > 0 {
 		conn := raw
 		raw = &metered{Conn: conn, spend: t.limits.Spend, end: time.AfterFunc(t.limits.Life, func() { _ = conn.Close() })}
 	}
-	t.ln.push(tls.Server(raw, t.id.ServerTLS(t.member)))
+	conn := tls.Server(raw, t.id.ServerTLS(t.member))
+	t.mu.Lock()
+	same := 0
+	for _, other := range t.unproven {
+		if other == from {
+			same++
+		}
+	}
+	full := same >= maxUnproven || len(t.unproven) >= maxUnprovenAll
+	if !full {
+		t.unproven[conn] = from
+	}
+	t.mu.Unlock()
+	if full || !t.ln.push(conn) {
+		t.proven(conn)
+		_ = raw.Close()
+	}
+}
+
+func (t *Tunnel) proven(c net.Conn) {
+	t.mu.Lock()
+	delete(t.unproven, c)
+	t.mu.Unlock()
 }
 
 // metered is a connection with a date to end at, and its traffic counted once it
@@ -213,6 +246,9 @@ func (t *Tunnel) track(c net.Conn, state http.ConnState) {
 	tc, ok := c.(*tls.Conn)
 	if !ok {
 		return
+	}
+	if state != http.StateNew {
+		t.proven(c)
 	}
 	switch state {
 	case http.StateActive:
@@ -283,15 +319,16 @@ func newChanListener(self string) *chanListener {
 	return &chanListener{addr: swarmAddr(self), conns: make(chan net.Conn, 16), done: make(chan struct{})}
 }
 
-func (l *chanListener) push(c net.Conn) {
+// push hands a connection over, and reports whether it was taken.
+func (l *chanListener) push(c net.Conn) bool {
 	select {
 	case l.conns <- c:
+		return true
 	case <-l.done:
-		_ = c.Close()
 	case <-time.After(10 * time.Second):
 		slog.Warn("swarm: an inbound connection waited too long to be served")
-		_ = c.Close()
 	}
+	return false
 }
 
 func (l *chanListener) Accept() (net.Conn, error) {

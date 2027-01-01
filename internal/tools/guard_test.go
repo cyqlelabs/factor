@@ -99,7 +99,7 @@ func TestATurnLimitedToFolders(t *testing.T) {
 	inside, outside := filepath.Join(reports, "a.txt"), filepath.Join(other, "a.txt")
 	allowed := func(ctx context.Context, path string) bool { _, err := g.CheckRead(ctx, path); return err == nil }
 
-	ctx := WithFolders(context.Background(), []string{folder})
+	ctx := WithFolders(context.Background(), func() []string { return []string{folder} })
 	if !allowed(ctx, inside) || !allowed(ctx, reports) {
 		t.Error("its own folder was refused")
 	}
@@ -115,7 +115,7 @@ func TestATurnLimitedToFolders(t *testing.T) {
 	if _, err := g.CheckWrite(ctx, inside); err == nil {
 		t.Error("it may write in its folder")
 	}
-	none := WithFolders(context.Background(), nil)
+	none := WithFolders(context.Background(), func() []string { return nil })
 	if _, err := g.CheckWrite(none, "notes.md"); allowed(none, "notes.md") || allowed(none, inside) || err == nil {
 		t.Error("a turn with no folders reaches files")
 	}

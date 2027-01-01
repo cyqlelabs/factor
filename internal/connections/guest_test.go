@@ -71,12 +71,16 @@ func TestNewsNobodyWasThereFor(t *testing.T) {
 	c, _ := r.connect("Claude")
 	heard := func(says string) {
 		t.Helper()
+		patience := 400 * time.Millisecond
+		if says != "" {
+			patience = 10 * time.Second
+		}
 		select {
 		case text := <-r.told:
 			if says == "" || !strings.Contains(text, says) || !strings.Contains(text, `"Claude"`) {
 				t.Errorf("the user was told %q, not of %q", text, says)
 			}
-		case <-time.After(400 * time.Millisecond):
+		case <-time.After(patience):
 			if says != "" {
 				t.Errorf("the user was not told of %q", says)
 			}

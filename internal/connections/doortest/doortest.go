@@ -4,6 +4,7 @@ package doortest
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -52,15 +53,21 @@ func (d *Door) Answer(turn Turn) {
 	d.turn = turn
 }
 
-// New opens a door for a Factor called name.
-func New(t *testing.T, name string, pages ...string) *Door {
+// New opens a door for a Factor called name. A page is served beside the rendezvous,
+// at the same address.
+func New(t *testing.T, name string, page ...http.Handler) *Door {
 	t.Helper()
 	srv, err := rendezvous.New(rendezvous.Config{Data: filepath.Join(t.TempDir(), "store"), Create: true, WorkBits: 4,
-		RateBytes: 1 << 30, BurstBytes: 1 << 30, PerIPMinute: 1 << 20, Pages: pages})
+		RateBytes: 1 << 30, BurstBytes: 1 << 30, PerIPMinute: 1 << 20})
 	if err != nil {
 		t.Fatal(err)
 	}
-	hs := httptest.NewServer(srv.Handler())
+	mux := http.NewServeMux()
+	mux.Handle("/v1/", srv.Handler())
+	for _, h := range page {
+		mux.Handle("/", h)
+	}
+	hs := httptest.NewServer(mux)
 	t.Cleanup(hs.Close)
 	return At(t, name, "ws"+strings.TrimPrefix(hs.URL, "http"))
 }

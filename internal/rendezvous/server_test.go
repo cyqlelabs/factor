@@ -266,8 +266,11 @@ func TestCommitRules(t *testing.T) {
 	stale := head.Next(a, func(*wire.Roster) {})
 	stale.Epoch = 9
 	stale.Sign(a)
-	if err := la.Commit(ctx, stale); err == nil || !strings.Contains(err.Error(), "epoch 2") {
-		t.Errorf("a roster that does not follow the head: %v", err)
+	if err := la.Commit(ctx, stale); err == nil {
+		t.Error("committed a roster that does not follow the head")
+	}
+	if now, err := la.Fetch(ctx, head.Swarm); err != nil || now.Epoch != head.Epoch {
+		t.Errorf("the head moved: %+v, %v", now, err)
 	}
 }
 

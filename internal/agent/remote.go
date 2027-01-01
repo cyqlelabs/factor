@@ -88,6 +88,9 @@ func (l *Loop) ProcessRemote(ctx context.Context, rt RemoteTurn) (string, error)
 	ctx = context.WithValue(ctx, remoteKey{}, rt)
 	ctx = tools.WithAsker(ctx, rt.Ask)
 	ctx = tools.WithWithheld(ctx, rt.Allowed)
+	if rt.Guest {
+		ctx = tools.WithGuest(ctx, rt.Name)
+	}
 	return l.processDirect(ctx, false, rt.Content, RemoteSession(rt.Peer, rt.Context), rt.Name, audience, "", nil)
 }
 
