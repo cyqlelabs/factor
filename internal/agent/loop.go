@@ -833,6 +833,14 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 	verified := false
 	// An empty completion is asked again once per turn, not once per call.
 	retriedEmpty := false
+	// Answers that were overtaken by another message, where nothing but the
+	// turn's reply reaches whoever is waiting.
+	var unsent []string
+	defer func() {
+		if err == nil && len(unsent) > 0 {
+			reply = strings.Join(append(unsent, reply), "\n\n")
+		}
+	}()
 
 	budget := l.cfg.Agent.MaxToolIterations
 	checkpointed := 0
@@ -951,6 +959,19 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 					speech.Delivered()
 				}
 				return resp.Content, nil
+			}
+			// The answer is written and stands, whatever came in behind it.
+			// It is in the history as said, so it has to be said: unsent, the
+			// model went on to what came next believing that it had been read.
+			switch {
+			case live != nil:
+				// Said as it was written.
+			case in.notice != nil:
+				in.notice(resp.Content)
+			case t.busDriven && l.channelConverses(in.toolCtx.Channel):
+				l.emit(in.sessionKey, PhaseNotice, resp.Content)
+			default:
+				unsent = append(unsent, resp.Content)
 			}
 			steered += corrects
 			tr.Event(trace.EventSteering, "")
