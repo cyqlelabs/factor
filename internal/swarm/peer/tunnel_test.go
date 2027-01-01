@@ -126,6 +126,16 @@ func TestTunnelLimits(t *testing.T) {
 		}
 		return err
 	}
+	// A client that has not heard yet that its connection is gone fails on it once.
+	again := func(c *Tunnel) (err error) {
+		for range 100 {
+			if err = send(c, "hi"); err == nil {
+				return nil
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return err
+	}
 	first, dials := client()
 	second, _ := client()
 	third, _ := client()
@@ -134,11 +144,11 @@ func TestTunnelLimits(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := send(first, "hi"); err != nil || dials.Load() != 2 {
+	if err := again(first); err != nil || dials.Load() != 2 {
 		t.Errorf("the oldest of three connections was kept: %v, %d dials", err, dials.Load())
 	}
 	door.Drop(b.ID)
-	if err := send(first, "hi"); err != nil || dials.Load() != 3 {
+	if err := again(first); err != nil || dials.Load() != 3 {
 		t.Errorf("a connection outlived its agent: %v, %d dials", err, dials.Load())
 	}
 	if err := send(first, strings.Repeat("x", allowance)); err == nil {

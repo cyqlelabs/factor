@@ -20,6 +20,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/cyqlelabs/factor/internal/connections/guest"
 	"github.com/cyqlelabs/factor/internal/swarm/peer"
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 // Connection is one Factor an agent on this computer was let into, or is waiting to
@@ -93,7 +94,7 @@ func (c *Connection) save() error {
 	if err := os.WriteFile(file+".tmp", data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(file+".tmp", file)
+	return robustio.Rename(file+".tmp", file)
 }
 
 // pick is the connection that goes by to, or whose name holds it, or the only one.
