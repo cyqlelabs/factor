@@ -81,7 +81,7 @@ func (s *Service) makeCode(ctx context.Context, inv Invitation) (*peer.Pairing, 
 // has typed its number, and a code that did not lead there is spent.
 func (s *Service) receive(p *peer.Pairing, inv Invitation) (string, error) {
 	st := s.book.read()
-	theirs, number, err := p.Meet(s.bg, s.id, peer.Envelope{Name: s.opts.Name, Swarm: st.Roster.Swarm, Rendezvous: st.Roster.Home})
+	theirs, number, err := p.Meet(s.bg, s.id, peer.Envelope{Name: s.opts.Name, Swarm: st.Roster.Swarm})
 	if err != nil {
 		return "", p.Fail(err)
 	}
