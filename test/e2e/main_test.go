@@ -1,11 +1,13 @@
 //go:build e2e && linux
 
-// Package e2e holds spoken conversations with a whole Factor: the `factor
-// gateway` binary as a user runs it, its voice shell on the real Patter, and
-// nothing in the test that knows what crosses between its parts. Only the
-// world outside is played by the test — the phone network (carrier_test.go),
-// a room with a microphone and speakers (room_test.go), the speech engines
-// (speech_test.go), Telegram (telegram_test.go) and the model (model_test.go).
+// Package e2e holds conversations with a whole Factor: the `factor gateway`
+// binary as a user runs it, its voice shell on the real Patter, and nothing in
+// the test that knows what crosses between its parts. Only the world outside is
+// played by the test — the phone network (carrier_test.go), a room with a
+// microphone and speakers (room_test.go), the speech engines (speech_test.go),
+// Telegram (telegram_test.go) and the model (model_test.go). Agents made by
+// others come in over a real rendezvous, with the real command and the real page
+// in a browser (connect_test.go).
 //
 // The parts have tests of their own, each against a hand-written other side,
 // and that is what let a call through in which every sentence was refused:

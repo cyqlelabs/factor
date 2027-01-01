@@ -63,8 +63,8 @@ test:
 test-race:
 	CGO_ENABLED=1 go test -race ./...
 
-# Phone calls and conversations in a room, held with the real gateway binary
-# and the real Patter; see test/e2e/main_test.go. Linux only, and outside
+# Phone calls, conversations in a room and agents made by others, with the real
+# gateway binary and the real Patter; see test/e2e/main_test.go. Linux only, and outside
 # `make check` because the first run installs Patter where Factor has not.
 e2e:
 	go test -tags e2e -count=1 ./test/e2e
