@@ -325,12 +325,12 @@ func TestTheMCPServer(t *testing.T) {
 		a, err := rt.Ask.Ask(ctx, tools.Question{Prompt: "which?", Options: []string{"March", "April"}})
 		return "sent " + a.Text, err
 	})
-	id := regexp.MustCompile(`request (\S+):`)
-	request := id.FindStringSubmatch(says("which?\n1. March", "ask", map[string]any{"message": "send it"}))[1]
-	says("which?", "result", map[string]any{"request": request})
-	says("sent April", "answer", map[string]any{"request": request, "text": "2"})
-	request = id.FindStringSubmatch(says("which?", "ask", map[string]any{"message": "send it"}))[1]
-	says("cancelled", "cancel", map[string]any{"request": request})
+	id := regexp.MustCompile(`question (\S+):`)
+	question := id.FindStringSubmatch(says("which?\n1. March", "ask", map[string]any{"message": "send it"}))[1]
+	says("which?", "result", map[string]any{"request": question})
+	says("sent April", "answer", map[string]any{"question": question, "text": "2"})
+	question = id.FindStringSubmatch(says("which?", "ask", map[string]any{"message": "send it"}))[1]
+	says("cancelled", "cancel", map[string]any{"request": question})
 	d.Answer(func(context.Context, agent.RemoteTurn) (string, error) { return "", errors.New("no disk") })
 	if got, failed := call("ask", map[string]any{"message": "x"}); !failed || !strings.Contains(got, "no disk") {
 		t.Errorf("a failure: %q", got)

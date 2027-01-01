@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -146,6 +147,25 @@ func (s *Server) knownPage(r *http.Request) bool {
 	return slices.Contains(s.cfg.Pages, r.Header.Get("Origin"))
 }
 
+// admit turns away what may not open a WebSocket here, and too many of those that may.
+// Only the latter count against their address: any website can have its visitors send
+// the former.
+func (s *Server) admit(w http.ResponseWriter, r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	from, err := url.Parse(origin)
+	switch {
+	case origin != "" && !s.knownPage(r) && (err != nil || !strings.EqualFold(from.Host, r.Host)):
+		http.Error(w, "that page may not connect here", http.StatusForbidden)
+	case !strings.EqualFold(r.Header.Get("Upgrade"), "websocket"):
+		http.Error(w, "this is a WebSocket", http.StatusUpgradeRequired)
+	case !s.admitIP(r):
+		http.Error(w, "too many connections from this address", http.StatusTooManyRequests)
+	default:
+		return true
+	}
+	return false
+}
+
 // admitIP applies the per-address connection limit.
 func (s *Server) admitIP(r *http.Request) bool {
 	ip := s.clientIP(r)
@@ -252,8 +272,7 @@ func (c *conn) takenByLocked(r *wire.Roster) bool {
 }
 
 func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
-	if !s.admitIP(r) {
-		http.Error(w, "too many connections from this address", http.StatusTooManyRequests)
+	if !s.admit(w, r) {
 		return
 	}
 	ws, err := s.accept(w, r)
@@ -436,12 +455,21 @@ func (c *conn) writeLoop(ctx context.Context, cancel context.CancelFunc) {
 	}
 }
 
+// stuckFor is how long an agent may take to make room for one more message. The
+// windows of a dozen streams fit in its queue.
+const stuckFor = 2 * time.Second
+
 // send queues a message, waiting while the queue is full: a slow reader
-// slows its senders down rather than growing a buffer here.
+// slows its senders down rather than growing a buffer here. One that reads
+// nothing is let go, because whoever sends to it has other agents waiting.
 func (c *conn) send(typ websocket.MessageType, data []byte) {
+	stuck := time.NewTimer(stuckFor)
+	defer stuck.Stop()
 	select {
 	case c.out <- outbound{typ: typ, data: data}:
 	case <-c.ctx.Done():
+	case <-stuck.C:
+		_ = c.ws.CloseNow()
 	}
 }
 

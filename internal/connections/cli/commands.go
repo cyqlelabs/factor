@@ -46,7 +46,7 @@ const askUsage = `factor ask — send a request to a Factor this computer is con
 Usage:
   factor ask "How much did we invoice in March?"
   factor ask --chat ID "And in April?"     go on in the same conversation
-  factor ask --answer ID "the second"      answer the question a request has
+  factor ask --answer ID "the second"      answer a question Factor asked
   factor ask --request ID                  the answer to a request sent before
   factor ask --cancel ID                   stop a request
   factor ask -                             read the request from standard input
@@ -95,9 +95,13 @@ func (c *Commands) Run(ctx context.Context, name string, args []string) error {
 	return nil
 }
 
-// offline adds what an agent can do about a network it does not have: many run their
-// commands in a sandbox without one.
+// offline adds what an agent has to know to go on: that a request may have arrived, and
+// what it can do about a network it does not have, as many run their commands in a
+// sandbox without one.
 func offline(err error) error {
+	if errors.As(err, new(guest.Unsure)) {
+		return fmt.Errorf("%w. It may have got the request all the same: sending it again could do it twice", err)
+	}
 	if errors.Is(err, peer.ErrUnreachable) {
 		return fmt.Errorf("%w. Either this computer is offline, or a sandbox keeps this command from the network: then ask your user to allow it", err)
 	}
@@ -153,7 +157,7 @@ func (c *Commands) ask(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("ask", flag.ContinueOnError)
 	to := fs.String("to", "", "which connection, by a part of its name; needed with more than one")
 	chat := fs.String("chat", "", "the conversation the request goes on with")
-	answer := fs.String("answer", "", "the request whose question this answers")
+	answer := fs.String("answer", "", "the question this answers")
 	request := fs.String("request", "", "the request to get the answer of")
 	cancelled := fs.String("cancel", "", "the request to stop")
 	wait := fs.Duration("wait", 100*time.Second, "how long to wait for the answer; the request goes on after that")
@@ -200,7 +204,7 @@ func (c *Commands) ask(ctx context.Context, args []string) error {
 			if !in.Scan() {
 				break
 			}
-			r, err = line.Answer(ctx, r.Request, in.Text())
+			r, err = line.Answer(ctx, r.Question, in.Text())
 		}
 		if r, err = settled(ctx, r, err); err != nil {
 			return err
@@ -239,7 +243,7 @@ func (c *Commands) print(r guest.Reply, to string) error {
 		fmt.Fprintf(c.Err, "To go on in the same conversation: factor ask %s--chat %s \"…\"\n", to, r.Chat)
 	case guest.Asking:
 		fmt.Fprintln(c.Out, "Factor asks: "+questionText(r))
-		fmt.Fprintf(c.Err, "It waits 15 minutes for: factor ask %s--answer %s \"…\"\nUnless you know the answer from your user, ask them.\n", to, r.Request)
+		fmt.Fprintf(c.Err, "It waits 15 minutes for: factor ask %s--answer %s \"…\"\nUnless you know the answer from your user, ask them.\n", to, r.Question)
 	case guest.Working:
 		fmt.Fprintln(c.Out, "Factor is still working on it.")
 		fmt.Fprintf(c.Err, "For the answer: factor ask %s--request %s\n", to, r.Request)

@@ -1,6 +1,7 @@
 package peer
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -185,6 +186,15 @@ func told(text string) error {
 	return errors.New(reason)
 }
 
+// reading is why nothing came from the rendezvous, in words that may go anywhere.
+func reading(err error) error {
+	var ce websocket.CloseError
+	if errors.As(err, &ce) && ce.Reason != "" {
+		return told(ce.Reason)
+	}
+	return err
+}
+
 // connect runs one session to its end.
 func (l *Link) connect(ctx context.Context) error {
 	dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -198,7 +208,7 @@ func (l *Link) connect(ctx context.Context) error {
 	if err := readCtl(dctx, ws, &challenge); err != nil || challenge.Type != wire.CtlChallenge {
 		cancel()
 		_ = ws.CloseNow()
-		return fmt.Errorf("the rendezvous sent no challenge: %v", err)
+		return fmt.Errorf("the rendezvous sent no challenge: %w", cmp.Or(reading(err), errors.New("it sent something else")))
 	}
 	swarmID := l.swarm()
 	hello := wire.Control{Type: wire.CtlHello, Key: wire.EncodeKey(l.id.Public), Sig: l.id.SignHello(challenge.Nonce), Swarm: swarmID}
@@ -223,11 +233,7 @@ func (l *Link) connect(ctx context.Context) error {
 	if err := readCtl(dctx, ws, &welcome); err != nil {
 		cancel()
 		_ = ws.CloseNow()
-		var ce websocket.CloseError
-		if errors.As(err, &ce) && ce.Reason != "" {
-			return told(ce.Reason)
-		}
-		return err
+		return reading(err)
 	}
 	cancel()
 	if welcome.Type != wire.CtlWelcome {
@@ -332,11 +338,7 @@ func (s *session) readLoop() error {
 	for {
 		typ, data, err := s.ws.Read(s.ctx)
 		if err != nil {
-			var ce websocket.CloseError
-			if errors.As(err, &ce) && ce.Reason != "" {
-				return told(ce.Reason)
-			}
-			return err
+			return reading(err)
 		}
 		if typ == websocket.MessageText {
 			var m wire.Control

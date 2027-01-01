@@ -287,16 +287,84 @@ func TestPerIPLimitAndHealth(t *testing.T) {
 	if health["ok"] != true {
 		t.Errorf("health %v", health)
 	}
-	for range 2 {
-		resp, err := http.Get(strings.Replace(r.url, "ws", "http", 1) + "/v1/agent")
-		if err == nil {
-			resp.Body.Close()
+	// What any website can have its visitors send does not use up their connections.
+	for _, header := range []http.Header{
+		{},
+		{"Origin": {"https://elsewhere.example"}, "Connection": {"Upgrade"}, "Upgrade": {"websocket"}},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, strings.Replace(r.url, "ws", "http", 1)+"/v1/agent", nil)
+		req.Header = header
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if err == nil && resp.StatusCode == http.StatusTooManyRequests {
-			return
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUpgradeRequired {
+			t.Errorf("a request with %v gets %d", header, resp.StatusCode)
 		}
 	}
-	t.Error("one address opened more connections than allowed")
+	for i, want := range []int{http.StatusSwitchingProtocols, http.StatusTooManyRequests} {
+		_, resp, _ := websocket.Dial(t.Context(), r.url+"/v1/agent", nil)
+		if resp == nil || resp.StatusCode != want {
+			t.Errorf("connection %d from one address: %v, want %d", i+1, resp, want)
+		}
+	}
+}
+
+// An agent that takes everything it is sent and reads none of it holds up whoever sends
+// to it, and with it the other agents there, for a moment only.
+func TestAnAgentThatReadsNothing(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.srv.cfg.RateBytes, r.srv.cfg.BurstBytes = 1<<30, 1<<30
+	a, _ := peer.NewIdentity()
+	deaf, _ := peer.NewIdentity()
+	g := wire.Genesis(a, wire.NewSwarmID(), r.url)
+	for _, roster := range []*wire.Roster{g, g.Next(a, func(x *wire.Roster) { x.Add(wire.EncodeKey(deaf.Public), wire.RoleMember) })} {
+		if err := r.srv.store.Commit(roster); err != nil {
+			t.Fatal(err)
+		}
+	}
+	la := r.online(t, a, g.Swarm)
+
+	ws, _, err := websocket.Dial(t.Context(), r.url+"/v1/agent", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var challenge wire.Control
+	_, data, _ := ws.Read(t.Context())
+	_ = json.Unmarshal(data, &challenge)
+	hello, _ := json.Marshal(wire.Control{Type: wire.CtlHello, Key: wire.EncodeKey(deaf.Public), Sig: deaf.SignHello(challenge.Nonce), Swarm: g.Swarm})
+	_ = ws.Write(t.Context(), websocket.MessageText, hello)
+	if _, _, err := ws.Read(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			typ, data, err := ws.Read(t.Context())
+			if err != nil {
+				return
+			}
+			if kind, sid, _, err := wire.DecodeFrame(data); typ == websocket.MessageBinary && err == nil && kind == wire.FrameOpen {
+				_ = ws.Write(t.Context(), websocket.MessageBinary, wire.EncodeFrame(wire.FrameCredit, sid, []byte{0x40, 0, 0, 0}))
+				return
+			}
+		}
+	}()
+	conn, err := la.Dial(t.Context(), deaf.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	if _, err := conn.Write(make([]byte, 64<<20)); err == nil {
+		t.Error("it was sent 64 MB that it never read")
+	}
+	if took := time.Since(began); took > 15*time.Second {
+		t.Errorf("it held its sender up for %s", took)
+	}
+	if _, err := la.Presence(t.Context()); err != nil {
+		t.Errorf("its sender lost the connection: %v", err)
+	}
 }
 
 func TestClientIPAndBucket(t *testing.T) {

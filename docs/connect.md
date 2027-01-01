@@ -109,9 +109,10 @@ https://go.fctr.app/#k3v9q2m7xd/How%20much%20did%20we%20invoice%20in%20March%3F
                      └ the connection's tag
 ```
 
-- **Opening a link never sends anything.** Any website or email could hold a link
+- **Opening a link never sends the request.** Any website or email could hold a link
   like this one, so the page waits for you to press Send. Connecting waits for a
-  press too.
+  press too. Opening a link with the tag of a connection you have does ask your Factor
+  what that connection may do, so that the page can show it.
 - **The page says whose access it uses.** Beside Send it shows the whole request,
   the Factor it is for, the agent and what that agent may do: "To Office, as Claude,
   who may read reports".
@@ -120,8 +121,8 @@ https://go.fctr.app/#k3v9q2m7xd/How%20much%20did%20we%20invoice%20in%20March%3F
   access. An unknown tag is refused.
 - **The server behind the page never receives the request,** because a browser keeps
   everything after the `#` to itself. The AI app that wrote the link sees it, and so
-  do your browser's history, until the page clears it on loading, and any link
-  scanner.
+  does any link scanner. The page clears it from the address bar on loading, but a
+  page cannot delete it from your browser's history.
 - **Long requests go by paste.** A link stops being reliable at some length, which
   task 1 measures. Past it, the app writes the request as text, and the page has a
   box for it.
@@ -258,8 +259,8 @@ review of the door comes before Phase 3.
 |---|---|---|---|---|---|
 | 16 | **The commands:** `factor connect CODE`, `factor ask`, `factor connections`, and a skill file that teaches agents to use them | Claude Code, Codex, Gemini CLI and Qwen Code each connect, ask, answer a question, collect a slow answer and disconnect. Where a sandbox blocks the network, as Codex's does by default, the skill tells the agent to ask you to allow the command. None of it starts a Factor agent on that computer | M | 12, 13, 15 | Built. Claude Code and Codex did it live; Gemini CLI and Qwen Code still have to |
 | 17 | **A local MCP server,** `factor ask --mcp`: the same actions for agents whose sandbox blocks the network, and for desktop apps with no terminal. It runs on your computer, so no provider has to approve it | Codex sends a request with its default sandbox on. Claude Desktop and Cursor each connect, ask and disconnect | S | 16 | Built. Codex did it live, with its default sandbox on; Claude Desktop and Cursor still have to |
-| 18 | **The page,** over the relay | A link connects, sends and copies an answer in Chrome, Safari and Firefox. Beside Send, it names the Factor, the agent and its access. An unknown tag is refused, and a second Factor with a name already in use is marked as new. A browser that cannot keep the key from being exported is refused. It opens without a download the second time | M | 1, 7, 12, 13, 15 | Built. Chrome, Firefox 162 and WebKit 27, Safari's engine, did it; an iPhone still has to |
-| 19 | **Harden the page** | What is sent is exactly what was on the screen, hidden characters included. Send does nothing for a second after the page appears, regains focus or its request changes. Requests and answers are drawn as text, never as HTML. The request leaves the address bar on loading. It refuses to run in a frame, and loads nothing from any other site | M | 18 | Built |
+| 18 | **The page,** over the relay | A link connects, sends and copies an answer in Chrome, Safari and Firefox. Beside Send, it names the Factor, the agent and its access. An unknown tag is refused, and a second Factor is marked as another one, whatever it is called. A browser that cannot keep the key from being exported is refused. It opens without a download the second time | M | 1, 7, 12, 13, 15 | Built. Chrome, Firefox 162 and WebKit 27, Safari's engine, did it; an iPhone still has to |
+| 19 | **Harden the page** | What is sent is exactly what was on the screen, hidden characters included. Send does nothing for a second after the page appears, regains focus, is tapped or its request changes, nor before the start of the request has been on screen. An answer goes to the question it was given to, even when it is sent twice. Requests and answers are drawn as text, never as HTML. The request leaves the address bar on loading. It refuses to run in a frame, and loads nothing from any other site | M | 18 | Built |
 | 20 | **The direct path:** WebRTC in `internal/swarm/peer`, with addresses traded inside the tunnel, and a STUN answer from the rendezvous so each end can learn its own | Behind two separate NATs, the second request goes direct. With UDP blocked, nothing fails and nothing waits. With `connections.direct` off, no address is offered. Factor offers a LAN address only to an agent on the same LAN, and never sends to loopback, or to a private address otherwise. Each agent gets one direct connection. STUN is limited per address | M | 16, 18 | Built. Two NATs, blocked UDP, Chrome, Firefox and WebKit tried in containers; real networks still have to be |
 | 21 | **A whole conversation in `test/e2e`:** the real gateway and rendezvous, the command, and the page in headless Chrome, with a scripted model | Connect, approve, ask, be asked back, redact, expire and remove all pass in CI, direct and relayed | M | 17, 19, 20 | Not built |
 | 22 | **Put it online:** the page at `go.fctr.app`, and the live rendezvous with tasks 7 and 20 | The page has an address of its own, so nothing else on fctr.app can reach its keys. Its host sends the headers that stop framing and foreign scripts, which GitHub Pages cannot; a test reads them from the live address. Two machines building one version get the same bytes, and a daily job compares the live page with them. The rendezvous also answers on port 443, for networks that allow nothing else. Existing swarms stay connected through the update | M | 21 | Not built |

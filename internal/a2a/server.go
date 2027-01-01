@@ -190,13 +190,18 @@ type event struct {
 	kind    eventKind
 	text    string
 	options []string
+	number  int // of a question, counted from one
 }
 
 // message is what the event says to the agent that asked for the work.
 func (ev event) message(info a2a.TaskInfoProvider) *a2a.Message {
 	msg := agentText(info, ev.text)
-	if len(ev.options) > 0 {
-		msg.SetMeta(ExtensionURI, map[string]any{"options": ev.options})
+	if ev.kind == evQuestion {
+		meta := map[string]any{"question": ev.number}
+		if len(ev.options) > 0 {
+			meta["options"] = ev.options
+		}
+		msg.SetMeta(ExtensionURI, meta)
 	}
 	return msg
 }
@@ -218,6 +223,7 @@ type liveTask struct {
 	mu        sync.Mutex
 	attached  bool
 	asking    bool
+	question  event // the last it asked
 	cancelled bool
 	failure   string
 }
@@ -426,14 +432,20 @@ func (s *Server) resume(ctx context.Context, ec *a2asrv.ExecutorContext, peer st
 			agentText(ec, "this task is no longer running here: the agent restarted or the task already ended")), nil)
 		return
 	}
+	meta, _ := MetaOf(ec.Message)
 	lt.mu.Lock()
-	asking := lt.asking
-	if asking {
+	asking, question := lt.asking, lt.question
+	again := meta.Question != 0 && meta.Question != question.number
+	if asking && !again {
 		lt.attached = true
 	}
 	lt.mu.Unlock()
-	if !asking {
+	switch {
+	case !asking:
 		yield(nil, fmt.Errorf("%w: the task is not waiting for an answer", a2a.ErrInvalidRequest))
+		return
+	case again: // what came of that answer is the question waiting now
+		yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateInputRequired, question.message(ec)), nil)
 		return
 	}
 	select {
@@ -496,13 +508,15 @@ func (s *Server) ask(ctx context.Context, lt *liveTask, question string, options
 		return "", errors.New("a question is already waiting for an answer")
 	}
 	lt.asking = true
+	lt.question = event{kind: evQuestion, text: question, options: options, number: lt.question.number + 1}
+	asked := lt.question
 	lt.mu.Unlock()
 	defer func() {
 		lt.mu.Lock()
 		lt.asking = false
 		lt.mu.Unlock()
 	}()
-	s.emit(lt, event{kind: evQuestion, text: question, options: options})
+	s.emit(lt, asked)
 	started := time.Now()
 	// Somebody thinking about an answer keeps nobody else's work waiting.
 	lt.letGo()

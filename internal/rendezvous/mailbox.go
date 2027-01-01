@@ -196,8 +196,7 @@ type mailIn struct {
 }
 
 func (m *mailboxes) serve(w http.ResponseWriter, r *http.Request) {
-	if !m.s.admitIP(r) {
-		http.Error(w, "too many connections from this address", http.StatusTooManyRequests)
+	if !m.s.admit(w, r) {
 		return
 	}
 	if !m.spend(r.URL.Query().Get("work")) {

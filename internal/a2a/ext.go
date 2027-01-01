@@ -37,6 +37,10 @@ type Meta struct {
 	// in order, starting with the one a person asked.
 	Chain []string `json:"chain,omitempty"`
 	Hops  int      `json:"hops"`
+	// Question is which of a task's questions a message asks or answers, counted from
+	// one, so that an answer sent again after a lost connection is not taken for the
+	// answer to the next. Zero answers whichever is waiting.
+	Question int `json:"question,omitempty"`
 }
 
 // Private reports whether the caller vouched that its user is alone.

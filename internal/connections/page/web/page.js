@@ -13,8 +13,12 @@ const client = new Promise((ok, no) => {
 client.catch(() => {});
 
 let current; // the connection in use: {rec, line}
-let draft = null; // a request that came in while another was running
 let turn = 0; // which view is up: what an old one was waiting for is dropped
+let waiting = null; // the connection whose news the view is waiting for
+
+// The request being read, kept for as long as it has not been sent.
+const draft = () => JSON.parse(sessionStorage.getItem("draft") ?? "null");
+const dropDraft = () => sessionStorage.removeItem("draft");
 
 // ---- drawing: text goes in as text, never as HTML ----
 
@@ -26,6 +30,10 @@ function el(tag, props, ...inside) {
 
 function show(title, ...inside) {
   main.replaceChildren(el("h1", {}, title), ...inside.filter(Boolean));
+  waiting = null;
+  fromTop = false;
+  heading.disconnect();
+  scrollTo(0, 0);
   arm();
   return ++turn;
 }
@@ -35,29 +43,47 @@ const quote = (text) => el("div", { className: "text", dir: "auto" }, text);
 const problem = (text) => el("p", { className: "problem", role: "alert" }, text);
 
 // A button that sends something does nothing for a second after the page appears, is
-// gone back to or changes, so that a tap meant for something else sends nothing.
+// gone back to, changes or is tapped, so that a tap meant for something else sends
+// nothing.
 const ARMING = 1000;
 let ready = Infinity;
 let timer;
 
 function arm() {
   clearTimeout(timer);
-  const sending = main.querySelectorAll("button.send");
-  for (const b of sending) {
+  for (const b of sending()) {
     b.disabled = true;
     b.classList.remove("arming");
     void b.offsetWidth; // starts the animation over
     b.classList.add("arming");
   }
   ready = performance.now() + ARMING;
-  timer = setTimeout(() => sending.forEach((b) => (b.disabled = b.dataset.blocked === "yes")), ARMING);
+  timer = setTimeout(() => (fromTop ? enable() : heading.observe(main.firstChild)), ARMING);
 }
 for (const event of ["focus", "pageshow", "resize"]) addEventListener(event, arm);
+addEventListener("pointerdown", () => performance.now() < ready && arm(), true);
+
+const sending = () => main.querySelectorAll("button.send");
+const enable = () => sending().forEach((b) => (b.disabled = b.dataset.blocked === "yes"));
+
+// Nor does it before the top of the view has been in sight: a link can have the browser
+// open it further down, past what it asks for.
+let fromTop = false;
+const heading = new IntersectionObserver((entries) => {
+  main.querySelector(".unread")?.remove();
+  if (!entries.at(-1).isIntersecting) {
+    sending()[0]?.after(p("Scroll up and read it from the top first.", "unread"));
+    return;
+  }
+  fromTop = true;
+  heading.disconnect();
+  if (performance.now() >= ready) enable();
+});
 
 function button(label, act, className = "") {
   const b = el("button", { type: "button", className }, label);
   b.addEventListener("click", async (e) => {
-    if (className.includes("send") && (!e.isTrusted || document.hidden || performance.now() < ready)) return;
+    if (className.includes("send") && (!e.isTrusted || document.hidden || !fromTop || performance.now() < ready)) return;
     b.disabled = true;
     try {
       await act(b);
@@ -82,15 +108,20 @@ function copyButton(label, text) {
 
 const day = (ms) => new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
 
-// lookalike calls out a Factor that goes by the name of one already here, for as long
-// as both are. Names prove nothing.
-async function lookalike(rec) {
+// another tells a Factor from the ones that were here before it, for as long as both
+// are. Names prove nothing, and can be made to look alike in many ways.
+async function another(rec) {
   const named = (r) => r.factor.name.normalize("NFKC").toLowerCase();
-  const first = (await all()).find((r) => r.factor.key !== rec.factor.key && named(r) === named(rec) && r.since < rec.since);
-  return first ? problem(`This is not the ${rec.factor.name} you connected on ${day(first.since)}. It is another Factor with the same name.`) : null;
+  const others = (await all()).filter((r) => r.factor.key !== rec.factor.key && r.since < rec.since);
+  const twin = others.find((r) => named(r) === named(rec));
+  if (twin) return problem(`This is not the ${rec.factor.name} you connected on ${day(twin.since)}. It is another Factor with the same name.`);
+  return others.length ? p(`This is not ${others[0].factor.name}, which you connected on ${day(others[0].since)}, but another Factor.`) : null;
 }
 
 const may = (rec) => p(`It ${rec.access}, until ${day(rec.until)}.`);
+
+const left = (hidden, what) =>
+  hidden ? problem(`Left out ${hidden} hidden ${hidden === 1 ? "character" : "characters"} that ${what} had and you could not have seen.`) : null;
 
 // who says whose access a request uses.
 async function who(rec) {
@@ -98,16 +129,19 @@ async function who(rec) {
     el("p", { className: "who" }, "To ", el("strong", {}, rec.factor.name), ", as ", el("strong", {}, rec.name),
       rec.access ? `, who ${rec.access}.` : "."),
     p(`Connected on ${day(rec.since)}` + (rec.until ? `, until ${day(rec.until)}.` : "."), "small"),
-    await lookalike(rec),
+    await another(rec),
   ];
 }
 
 // ---- the line to a Factor ----
 
 // Two tabs on one connection would take it from each other: the last one opened has it.
+// What one of them gives up is given up in all.
 const tabs = new BroadcastChannel("factor");
-tabs.onmessage = (e) => {
-  if (current?.rec.tag === e.data) hangUp();
+tabs.onmessage = ({ data: { tag, over } }) => {
+  if (current?.rec.tag !== tag) return;
+  hangUp();
+  if (over) home(`${current.rec.name} was disconnected in another tab.`);
 };
 
 function hangUp() {
@@ -124,7 +158,7 @@ async function lineTo(rec) {
   if (!current.line) {
     const { open } = await client;
     current.line ??= await open(rec.keys, rec.factor);
-    tabs.postMessage(rec.tag);
+    tabs.postMessage({ tag: rec.tag });
   }
   return current.line;
 }
@@ -133,29 +167,37 @@ async function lineTo(rec) {
 // that it has been let in.
 async function learn(rec) {
   const pass = await (await lineTo(rec)).pass();
-  Object.assign(rec, { access: pass.access, until: pass.until, number: undefined });
+  Object.assign(rec, { access: clean(pass.access).text, until: pass.until, number: undefined });
   await save(rec);
 }
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-// gone drops a connection its Factor ended. A key that was let go never comes back.
-async function gone(rec) {
+// drop lets a connection go here, with what was still to be sent over it.
+async function drop(rec) {
   hangUp();
+  current = undefined;
+  if (draft()?.tag === rec.tag) dropDraft();
   await forget(rec);
+  tabs.postMessage({ tag: rec.tag, over: true });
+}
+
+// gone is a connection its Factor ended. A key that was let go never comes back.
+async function gone(rec) {
+  await drop(rec);
   show(`${rec.factor.name} disconnected ${rec.name}`,
     p("To connect again, ask your Factor for a new code."), button("See your connections", home));
 }
 
 // A phone stops a page that is not in front, and the connection with it.
-let left = 0;
+let since = 0;
 document.addEventListener("visibilitychange", () => {
   arm();
   if (document.hidden) {
-    left = performance.now();
-  } else if (current && performance.now() - left > 15000) {
+    since = performance.now();
+  } else if (performance.now() - since > 15000) {
     hangUp();
-    resume(current.rec);
+    if (waiting) resume(waiting);
   }
 });
 
@@ -169,10 +211,12 @@ async function resume(rec) {
 
 async function home(note) {
   const list = await all();
+  const others = await Promise.all(list.map(another));
   show(list.length ? "Your connections" : "Connect an app to your Factor",
     typeof note === "string" ? problem(note) : null,
-    ...list.map((rec) => el("section", {},
+    ...list.map((rec, i) => el("section", {},
       el("h2", {}, `${rec.factor.name}, as ${rec.name}`),
+      others[i],
       rec.number ? p("Waiting for you to type its number.") : may(rec),
       el("div", { className: "row" },
         rec.number ? button("Show the number", () => awaitNumber(rec)) : button("Write a request", () => compose(rec)),
@@ -191,7 +235,8 @@ function connectForm(link) {
   return el("div", { className: "form" },
     el("label", {}, "The app", name),
     el("label", {}, "The code", code),
-    sendButton("Connect", () => connect(link.tag, code.value, clean(name.value).text || "An app")));
+    // The tag goes with the code it came with: whoever wrote the link knows it.
+    sendButton("Connect", () => connect(code.value === link.code ? link.tag : newTag(), code.value, label(name.value) || "An app")));
 }
 
 async function connect(tag, code, name) {
@@ -199,11 +244,12 @@ async function connect(tag, code, name) {
   const { enter } = await client;
   navigator.storage?.persist?.();
   const knock = await enter(rendezvous, code, name, keys);
-  const rec = { tag, name, keys, factor: knock.factor, number: knock.number, since: Date.now() };
-  await save(rec);
+  const factor = { ...knock.factor, name: label(knock.factor.name) || "Your Factor" };
+  const rec = { tag, name, keys, factor, number: knock.number, since: Date.now() };
+  await add(rec);
   hangUp();
   current = { rec, line: null };
-  const view = await numberView(rec);
+  const view = numberView(rec);
   try {
     const line = await knock.wait();
     if (view !== turn) return line.close();
@@ -217,15 +263,17 @@ async function connect(tag, code, name) {
   }
 }
 
-async function numberView(rec) {
-  return show("Type this number into your Factor",
+function numberView(rec) {
+  const view = show("Type this number into your Factor",
     el("p", { className: "number" }, rec.number),
     p(`${rec.factor.name} asks for it in the chat where you got the code. Then come back to this page.`));
+  waiting = rec;
+  return view;
 }
 
 // awaitNumber waits for a number shown before this page was left or closed.
 async function awaitNumber(rec) {
-  const view = await numberView(rec);
+  const view = numberView(rec);
   while (view === turn && !document.hidden) {
     try {
       await learn(rec);
@@ -243,7 +291,7 @@ async function awaitNumber(rec) {
 }
 
 async function connected(rec) {
-  show(`${rec.name} is connected to ${rec.factor.name}`, may(rec), await lookalike(rec),
+  show(`${rec.name} is connected to ${rec.factor.name}`, may(rec), await another(rec),
     p(`Go back to ${rec.name}, paste it this note, and ask for something from your Factor.`),
     copyButton(`Copy the note for ${rec.name}`, howTo(rec.tag, rec.factor.name)),
     button("Write a request here", () => compose(rec), "quiet"));
@@ -265,11 +313,11 @@ async function ask(rec, { text, hidden }) {
   const send = sendButton("Send", () => submit(rec, shown.textContent));
   if (busy) send.dataset.blocked = "yes";
   const view = show(`Send this to ${rec.factor.name}?`, shown,
-    hidden ? problem(`Left out ${hidden} hidden ${hidden === 1 ? "character" : "characters"} that the link had and you could not have seen.`) : null,
+    left(hidden, "the link"),
     ...(await who(rec)),
     busy ? problem("Your last request is not finished. This one can go after it.") : null,
     send,
-    busy ? button("Go to the last request", () => { draft = { text, hidden }; follow(rec); }) : null,
+    busy ? button("Go to the last request", () => follow(rec)) : null,
     button("Change it", () => compose(rec, text), "quiet"));
   const before = rec.access;
   try {
@@ -282,19 +330,24 @@ async function ask(rec, { text, hidden }) {
 
 const HOUR = 3600 * 1000;
 
+// told is what a Factor says of a request, with nothing in it that cannot be seen.
+function told(r) {
+  const { text, hidden } = clean(r.text);
+  return { id: r.id, chat: r.chat, state: r.state, reply: text, hidden, options: r.options.map((o) => clean(o).text), question: r.question };
+}
+
 async function submit(rec, text) {
-  const line = await lineTo(rec);
   const last = rec.request;
-  const request = { text, chat: last && Date.now() - last.at < HOUR ? last.chat : "", state: "working", reply: "", options: [], at: Date.now() };
+  const request = { text, chat: last && Date.now() - last.at < HOUR ? last.chat : "", at: Date.now() };
   const keep = (r) => {
-    Object.assign(request, { id: r.id, chat: r.chat, state: r.state, reply: r.text, options: r.options });
-    rec.request = request;
-    sessionStorage.removeItem("draft");
+    rec.request = Object.assign(request, told(r));
+    dropDraft();
     return save(rec);
   };
-  draft = null;
   let view = show(`Sending to ${rec.factor.name}…`, quote(text));
   try {
+    const line = await lineTo(rec);
+    if (view !== turn) return; // taken back while the page was still loading
     await keep(await line.ask(text, request.chat, (r) => {
       if (view === turn) view = (keep(r), working(Object.assign(rec, { request })));
     }));
@@ -302,17 +355,20 @@ async function submit(rec, text) {
     if (view !== turn) return;
     if (err.kind === "gone") return gone(rec);
     if (request.id) return follow(rec);
-    const sent = ["away", "offline"].includes(err.kind) ? "It was not sent." : `${rec.factor.name} did not say whether it got this. Sending it again could do it twice.`;
-    show("That did not go through", problem(`${err.message}. ${sent}`), quote(text), button("Back to the request", () => ask(rec, clean(text))));
+    const again = err.unsure ? "Sending it again could do it twice." : "It was not sent.";
+    show(err.unsure ? "That may not have gone through" : "That did not go through",
+      problem(`${err.message}. ${again}`), quote(text), button("Back to the request", () => ask(rec, clean(text))));
     return;
   }
   if (view === turn) settled(rec);
 }
 
 function working(rec, trouble) {
-  return show(`${rec.factor.name} is working on it`, quote(rec.request.text), trouble ? problem(trouble) : null,
+  const view = show(`${rec.factor.name} is working on it`, quote(rec.request.text), trouble ? problem(trouble) : null,
     p("You can leave this page. The answer is here when you open it again."),
     button("Stop the request", () => stop(rec), "quiet"));
+  waiting = rec;
+  return view;
 }
 
 async function stop(rec) {
@@ -323,14 +379,14 @@ async function stop(rec) {
 // settle runs one step of a request and keeps where it got to.
 async function settle(rec, step) {
   const r = await step(await lineTo(rec));
-  Object.assign(rec.request, { chat: r.chat, state: r.state, reply: r.text, options: r.options, at: Date.now() });
+  Object.assign(rec.request, told(r), { at: Date.now() });
   await save(rec);
 }
 
 // follow waits for a request sent before, for as long as its page is in front.
-async function follow(rec) {
+async function follow(rec, trouble) {
   if (rec.request.state !== "working") return settled(rec);
-  let view = working(rec);
+  let view = working(rec, trouble);
   while (view === turn && !document.hidden) {
     try {
       await settle(rec, (line) => line.collect(rec.request.id));
@@ -351,9 +407,10 @@ async function follow(rec) {
 }
 
 function settled(rec) {
-  const { state, reply, options, text, id } = rec.request;
-  const next = draft
-    ? button("Go to your new request", () => ask(rec, draft))
+  const { state, reply, hidden, options, text, question } = rec.request;
+  const unsent = draft();
+  const next = unsent?.tag === rec.tag
+    ? button("Go to your new request", () => ask(rec, unsent))
     : button("Ask something else", () => compose(rec), "quiet");
   if (state === "working") return follow(rec);
   if (state === "asking") {
@@ -364,25 +421,23 @@ function settled(rec) {
       rec.request.state = "working";
       const view = working(rec);
       try {
-        await settle(rec, (line) => line.answer(id, answer));
+        await settle(rec, (line) => line.answer(question, answer));
       } catch (err) {
-        if (err.kind === "gone") return gone(rec);
-        rec.request.state = "asking";
-        if (view === turn) settled(rec).append(problem(err.message));
-        return;
+        if (view !== turn) return;
+        // It may have arrived, and brought up another question: only the Factor knows.
+        return err.kind === "gone" ? gone(rec) : follow(rec, `${err.message}. Checking whether your answer arrived…`);
       }
       if (view === turn) settled(rec);
     };
-    show(`${rec.factor.name} has a question`, quote(reply),
+    show(`${rec.factor.name} has a question`, quote(reply), left(hidden, "the question"),
       ...options.map((o) => sendButton(o, () => say(o))), box, sendButton("Send this answer", () => say(clean(box.value).text)),
       p("It waits 15 minutes for an answer.", "small"), button("Stop the request", () => stop(rec), "quiet"));
-    return main;
+    return;
   }
   const title = { answered: `${rec.factor.name} answered`, cancelled: "You stopped this request" }[state] ?? `${rec.factor.name} could not do it`;
-  show(title, reply ? quote(reply) : null,
+  show(title, reply ? quote(reply) : null, left(hidden, "the answer"),
     state === "cancelled" ? null : copyButton(`Copy for ${rec.name}`, `${reply}\n\n${howTo(rec.tag, rec.factor.name)}`),
     next, el("details", {}, el("summary", {}, "What was asked"), quote(text)));
-  return main;
 }
 
 async function disconnect(rec, b) {
@@ -399,9 +454,7 @@ async function disconnect(rec, b) {
       note = `The key is deleted from this browser, but ${rec.factor.name} could not be told. Say “Disconnect ${rec.name}” to it as well.`;
     }
   }
-  hangUp();
-  current = undefined;
-  await forget(rec);
+  await drop(rec);
   home(note);
 }
 
@@ -410,13 +463,13 @@ async function disconnect(rec, b) {
 async function route() {
   const link = readLink(location.hash);
   const given = location.hash.length > 1;
-  // Out of the address bar, so that it is not in a screenshot, a bookmark or the
-  // browser's history.
+  // Out of the address bar, so that it is not in a screenshot or a bookmark. The
+  // browser's history may keep the address it was given.
   history.replaceState(null, "", location.pathname);
   const list = await all();
   const rec = link && list.find((r) => r.tag === link.tag);
   if (link?.code && !rec) {
-    show(`Connect ${link.name || "an app"} to your Factor?`,
+    show("Connect an app to your Factor?",
       p("It will be able to ask your Factor questions. You approve it in Factor, by typing the number you see next."), connectForm(link));
     return;
   }
@@ -430,9 +483,9 @@ async function route() {
     return;
   }
   if (given) return home("That link is not complete. Ask the app to write it again.");
-  const kept = JSON.parse(sessionStorage.getItem("draft") ?? "null");
-  const from = kept && list.find((r) => r.tag === kept.tag);
-  if (from) return ask(from, kept);
+  const unsent = draft();
+  const from = unsent && list.find((r) => r.tag === unsent.tag);
+  if (from) return ask(from, unsent);
   const open = list.find((r) => r.number || ["working", "asking"].includes(r.request?.state));
   return open ? resume(open) : home();
 }
@@ -440,8 +493,7 @@ async function route() {
 if (window.top === window.self) {
   document.querySelector("header a").addEventListener("click", (e) => {
     e.preventDefault();
-    sessionStorage.removeItem("draft");
-    draft = null;
+    dropDraft();
     home();
   });
   addEventListener("hashchange", () => location.hash.length > 1 && route());

@@ -3,12 +3,18 @@
 package page
 
 import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Named holds what marks a file named after what is in it, which therefore never
@@ -42,12 +48,13 @@ func Handler(dir string) (http.Handler, error) {
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Permissions-Policy", "camera=(), geolocation=(), microphone=(), payment=(), usb=()")
 		h.Set("Strict-Transport-Security", "max-age=31536000")
-		name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-		if name == "" {
-			name = "index.html"
-		}
+		// A link may not choose what part of the page opens in front of the user.
+		h.Set("Document-Policy", "force-load-at-top")
+		// Any other way to write a path to the same file would end up in the links the
+		// page hands out.
+		name := cmp.Or(strings.TrimPrefix(r.URL.EscapedPath(), "/"), "index.html")
 		kind := types[path.Ext(name)]
-		if kind == "" || r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if kind == "" || strings.Contains(name, "/") || r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.NotFound(w, r)
 			return
 		}
@@ -66,12 +73,17 @@ func Handler(dir string) (http.Handler, error) {
 		if strings.HasSuffix(f.Name(), ".gz") {
 			h.Set("Content-Encoding", "gzip")
 		}
-		info, err := f.Stat()
-		if err != nil {
-			http.NotFound(w, r)
-			return
+		// By its bytes and not its date, which a build that is the same every time sets to
+		// the same for every version.
+		if !Named.MatchString(name) {
+			sum := sha256.New()
+			if _, err := io.Copy(sum, f); err != nil {
+				http.Error(w, "the page cannot be read", http.StatusInternalServerError)
+				return
+			}
+			h.Set("ETag", fmt.Sprintf("%q", hex.EncodeToString(sum.Sum(nil)[:16])))
 		}
-		http.ServeContent(w, r, "", info.ModTime(), f)
+		http.ServeContent(w, r, "", time.Time{}, f)
 	}), nil
 }
 

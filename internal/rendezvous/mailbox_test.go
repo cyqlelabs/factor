@@ -121,11 +121,10 @@ func (c *mailClient) reply() map[string]any {
 
 func TestMailboxProtocol(t *testing.T) {
 	r := newRig(t)
-	if resp, err := http.Get(strings.Replace(r.url, "ws", "http", 1) + "/v1/mailbox"); err == nil {
-		if resp.StatusCode != http.StatusForbidden {
-			t.Errorf("no proof of work: %d", resp.StatusCode)
+	if _, resp, err := websocket.Dial(t.Context(), r.url+"/v1/mailbox", nil); err != nil {
+		if resp == nil || resp.StatusCode != http.StatusForbidden {
+			t.Errorf("no proof of work: %v", resp)
 		}
-		resp.Body.Close()
 	}
 
 	a := r.mailbox(t)

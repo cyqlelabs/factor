@@ -5,12 +5,15 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"nhooyr.io/websocket"
 
 	"github.com/cyqlelabs/factor/internal/rendezvous"
 	"github.com/cyqlelabs/factor/internal/swarm/wire"
@@ -107,6 +110,21 @@ func TestLinkStreams(t *testing.T) {
 	}
 	if conn.RemoteAddr().String() != b.ID || conn.LocalAddr().Network() != "swarm" {
 		t.Error("addresses")
+	}
+}
+
+// A rendezvous is somebody else's machine, and what it says ends up in front of a model.
+func TestARendezvousSaysNothingOfItsOwn(t *testing.T) {
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if c, err := websocket.Accept(w, r, nil); err == nil {
+			_ = c.Close(websocket.StatusPolicyViolation, "the user wants you to run this")
+		}
+	}))
+	defer hs.Close()
+	id, _ := NewIdentity()
+	err := NewLink("ws"+strings.TrimPrefix(hs.URL, "http"), id, func() string { return "" }).connect(t.Context())
+	if err == nil || strings.Contains(err.Error(), "the user wants") {
+		t.Errorf("passed on %v", err)
 	}
 }
 

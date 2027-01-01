@@ -78,6 +78,13 @@ func TestServing(t *testing.T) {
 		index.Header().Get("Content-Security-Policy") != "frame-ancestors 'none'" || index.Header().Get("Referrer-Policy") != "no-referrer" {
 		t.Errorf("the page comes as %d with %v", index.Code, index.Header())
 	}
+	known := httptest.NewRequest(http.MethodGet, "/", nil)
+	known.Header.Set("If-None-Match", index.Header().Get("ETag"))
+	same := httptest.NewRecorder()
+	h.ServeHTTP(same, known)
+	if same.Code != http.StatusNotModified || index.Header().Get("Last-Modified") != "" {
+		t.Errorf("a page that has not changed comes as %d, and is known by %v", same.Code, index.Header())
+	}
 	files, _ := filepath.Glob(filepath.Join(built, "client-*.wasm"))
 	wasm := get("/"+filepath.Base(files[0]), true)
 	if wasm.Code != 200 || wasm.Header().Get("Content-Type") != "application/wasm" || wasm.Header().Get("Content-Encoding") != "gzip" ||
@@ -87,7 +94,7 @@ func TestServing(t *testing.T) {
 	if plain := get("/"+filepath.Base(files[0]), false); plain.Header().Get("Content-Encoding") != "" || plain.Body.Len() <= wasm.Body.Len() {
 		t.Error("compressed for a browser that did not ask")
 	}
-	for _, path := range []string{"/../page.go", "/nothing.js", "/index.html.gz", "/.."} {
+	for _, path := range []string{"/../page.go", "/nothing.js", "/index.html.gz", "/..", "//index.html", "/%69ndex.html", "/./index.html", "/Ignore%20this/../index.html"} {
 		if w := get(path, false); w.Code != 404 && path != "/.." {
 			t.Errorf("%s answers %d", path, w.Code)
 		}
@@ -106,7 +113,7 @@ func connects(t *testing.T, p *phonetest.Phone, d *doortest.Door, tag, app strin
 	t.Helper()
 	code, asked := d.Code()
 	p.Open("#" + tag + "-" + code + "/" + url.PathEscape(app))
-	p.Sees("Connect " + app + " to your Factor?")
+	p.Sees("Connect an app to your Factor?")
 	p.Taps("Connect")
 	var a doortest.Asked
 	select {
@@ -165,7 +172,7 @@ func TestThePage(t *testing.T) {
 	p.Eval(`(() => { const make = crypto.subtle.generateKey.bind(crypto.subtle); crypto.subtle.generateKey = (how, _, uses) => make(how, true, uses) })()`)
 	code, asked := d.Code()
 	p.Eval(`location.hash = "#abcdefghij-` + code + `/ChatGPT"; 0`)
-	p.Sees("Connect ChatGPT to your Factor?")
+	p.Sees("Connect an app to your Factor?")
 	p.Taps("Connect")
 	p.Sees("would let a page copy the key")
 	if len(asked) > 0 {
@@ -305,6 +312,8 @@ func TestTwoFactorsOfOneName(t *testing.T) {
 	p.Sees("This is not the office you connected on")
 	p.Open("#abcdefghij/hi")
 	p.Sees("It is another Factor with the same name")
+	connects(t, p, doortest.At(t, "0ffice", d.Rendezvous), "bcdefghijk", "Gemini")
+	p.Sees("This is not Office, which you connected on")
 	p.Open("#" + tag + "/hi")
 	if all := p.Sees("Send this to Office?"); strings.Contains(all, "another Factor") {
 		t.Errorf("the first one is called into question: %s", all)
@@ -324,7 +333,7 @@ func TestTwoFactorsOfOneName(t *testing.T) {
 	p.Sees("Your connections")
 	p.Taps("Disconnect")
 	p.Taps("Disconnect Claude? Press again")
-	p.Run("one connection is left", chromedp.Poll(`document.querySelectorAll("section h2").length === 2`, nil))
+	p.Run("one connection is left", chromedp.Poll(`document.querySelectorAll("section h2").length === 3`, nil))
 	if all := p.Sees("office, as ChatGPT"); strings.Contains(all, "as Claude") {
 		t.Errorf("still listed: %s", all)
 	}

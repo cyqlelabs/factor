@@ -39,9 +39,9 @@ type (
 		To      string `json:"to,omitempty" jsonschema:"which connection, by a part of its name; needed with more than one"`
 	}
 	answerIn struct {
-		Request string `json:"request" jsonschema:"the request whose question this answers"`
-		Text    string `json:"text" jsonschema:"the answer: the text or the number of one of its options, or your own words"`
-		To      string `json:"to,omitempty" jsonschema:"which connection, by a part of its name; needed with more than one"`
+		Question string `json:"question" jsonschema:"the question this answers, as given with it"`
+		Text     string `json:"text" jsonschema:"the answer: the text or the number of one of its options, or your own words"`
+		To       string `json:"to,omitempty" jsonschema:"which connection, by a part of its name; needed with more than one"`
 	}
 	requestIn struct {
 		Request string `json:"request" jsonschema:"the request"`
@@ -77,10 +77,10 @@ func (c *Commands) server() *mcp.Server {
 				return line.Ask(ctx, in.Message, in.Chat, nil)
 			})
 		})
-	add(s, "factor_answer", "Answer the question a request has. Unless you know the answer from the user, ask them.", act,
+	add(s, "factor_answer", "Answer a question Factor asked. Unless you know the answer from the user, ask them.", act,
 		func(ctx context.Context, in answerIn) (string, error) {
 			return c.reply(ctx, in.To, func(ctx context.Context, line *guest.Client) (guest.Reply, error) {
-				return line.Answer(ctx, in.Request, in.Text)
+				return line.Answer(ctx, in.Question, in.Text)
 			})
 		})
 	add(s, "factor_result", "Get the answer to a request that was still being worked on.", look,
@@ -138,8 +138,8 @@ func (c *Commands) reply(ctx context.Context, to string, do func(context.Context
 		case guest.Answered:
 			text = fmt.Sprintf("%s\n\n(chat %s: pass it to factor_ask to go on from here)", r.Text, r.Chat)
 		case guest.Asking:
-			text = fmt.Sprintf("Factor asks: %s\n\n(request %s: it waits 15 minutes for factor_answer. Unless you know the answer from the user, ask them.)",
-				questionText(r), r.Request)
+			text = fmt.Sprintf("Factor asks: %s\n\n(question %s: it waits 15 minutes for factor_answer. Unless you know the answer from the user, ask them.)",
+				questionText(r), r.Question)
 		case guest.Working:
 			text = fmt.Sprintf("Factor is still working on it. Call factor_result with request %s for the answer.", r.Request)
 		case guest.Cancelled:
