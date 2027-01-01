@@ -314,8 +314,43 @@ func TestCamofoxServerErrorsReachTheModel(t *testing.T) {
 	run(t, suite["browser_navigate"], map[string]any{"url": "https://example.com"})
 	f.failWith["/click"] = `{"error":"Unknown ref: e9 (valid refs: e1-e2). Refs reset after navigation - call snapshot first.","code":"stale_refs"}`
 	res := run(t, suite["browser_click"], map[string]any{"target": "e9"})
-	if !res.IsError || !strings.Contains(res.ForLLM, "Unknown ref: e9") {
+	if !res.IsError || !strings.Contains(res.ForLLM, "Unknown ref: e9") || strings.Contains(res.ForLLM, "gone through") {
 		t.Errorf("click = %+v", res)
+	}
+}
+
+// A click that opens a page takes its own button away, and the server calls
+// that a failure. Passed on as one, it is an invitation to click again.
+func TestCamofoxErrorAfterAnActionIsNotProofItFailed(t *testing.T) {
+	f, srv := newFakeCamofox(t)
+	suite, _ := camofoxSuite(t, srv)
+	run(t, suite["browser_navigate"], map[string]any{"url": "https://example.com/cart"})
+	f.failWith["/click"] = `{"error":"Element not actionable: no bounding box within 3000ms"}`
+
+	res := run(t, suite["browser_click"], map[string]any{"target": "e1"})
+	if !res.IsError || !strings.Contains(res.ForLLM, "may have gone through") || !strings.Contains(res.ForLLM, "Hello") {
+		t.Errorf("same page after the error = %+v, want a warning and the page", res)
+	}
+
+	f.mu.Lock()
+	f.tabs["tab-1"] = "https://example.com/paid"
+	f.mu.Unlock()
+	res = run(t, suite["browser_click"], map[string]any{"target": "e1"})
+	if res.IsError || !strings.Contains(res.ForLLM, "moved on from https://example.com/cart since") || !strings.Contains(res.ForLLM, "Hello") {
+		t.Errorf("another page after the error = %+v, want it taken as done", res)
+	}
+
+	f.failWith["/snapshot"] = `{"error":"Browser session expired"}`
+	res = run(t, suite["browser_click"], map[string]any{"target": "e1"})
+	if !res.IsError || !strings.Contains(res.ForLLM, "may have gone through") || !strings.Contains(res.ForLLM, "session expired") {
+		t.Errorf("no page after the error = %+v, want both causes and a warning", res)
+	}
+
+	// The address last read is no longer known, so nothing says the page moved.
+	delete(f.failWith, "/snapshot")
+	res = run(t, suite["browser_click"], map[string]any{"target": "e1"})
+	if !res.IsError || !strings.Contains(res.ForLLM, "may have gone through") {
+		t.Errorf("an error after a read that failed = %+v, want it left open", res)
 	}
 }
 

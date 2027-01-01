@@ -51,6 +51,7 @@ type camofox struct {
 	mu           sync.Mutex
 	cmd          *exec.Cmd
 	tab          string // the tab the tools act on; "" until the first navigation
+	url          string // where the page was when last read; "" if that read failed
 	installTried bool
 }
 
@@ -288,6 +289,7 @@ func (c *camofox) Close() {
 type camofoxError struct {
 	Message string `json:"error"`
 	Code    string `json:"code"`
+	status  int
 }
 
 func (e *camofoxError) Error() string { return e.Message }
@@ -321,6 +323,7 @@ func (c *camofox) call(ctx context.Context, method, path string, body any, out a
 	if resp.StatusCode >= 300 {
 		var ce camofoxError
 		if json.Unmarshal(data, &ce) == nil && ce.Message != "" {
+			ce.status = resp.StatusCode
 			return &ce
 		}
 		return fmt.Errorf("camofox answered %s: %s", resp.Status, firstLine(string(data)))
@@ -361,6 +364,14 @@ func lostTab(err error) bool {
 		return false
 	}
 	return ce.Code == "tab_not_found" || strings.Contains(strings.ToLower(ce.Message), "tab not found")
+}
+
+// refused reports whether the server turned an action down before it touched
+// the page: a ref it does not know, a request it cannot read, a tab that is
+// gone. After any other error the action may have gone through.
+func refused(err error) bool {
+	var ce *camofoxError
+	return errors.As(err, &ce) && (ce.Code == "stale_refs" || ce.status == http.StatusBadRequest || lostTab(err))
 }
 
 var refPattern = regexp.MustCompile(`^e\d+$`)
@@ -429,6 +440,7 @@ func (c *camofox) snapshot(ctx context.Context, filter string, limit, offset int
 	if offset > 0 {
 		path += "&offset=" + strconv.Itoa(offset)
 	}
+	c.setURL("")
 	var snap camofoxSnapshot
 	if err := c.call(ctx, http.MethodGet, path, nil, &snap); err != nil {
 		if lostTab(err) {
@@ -439,6 +451,7 @@ func (c *camofox) snapshot(ctx context.Context, filter string, limit, offset int
 		}
 		return tools.Errorf("read failed: %v", err)
 	}
+	c.setURL(snap.URL)
 	title := c.title(ctx, tab)
 	return tools.Text(formatSnapshot(title, snap, filter, limit, offset))
 }
@@ -557,9 +570,40 @@ func (c *camofox) act(ctx context.Context, what, path string, fields map[string]
 		return tools.Errorf("%v", err)
 	}
 	if err := c.call(ctx, http.MethodPost, "/tabs/"+tab+path, withUser(fields), nil); err != nil {
-		return tools.Errorf("%s failed: %v", what, err)
+		if refused(err) {
+			return tools.Errorf("%s failed: %v", what, err)
+		}
+		return c.unconfirmed(ctx, what, err)
 	}
 	return c.snapshot(ctx, "", 0, 0)
+}
+
+// unconfirmed reads the page after an action the server gave an error for. The
+// click that opens a page is the usual one: the server looks for the button
+// again, finds it gone and calls that a failure, and a model told only that it
+// failed presses "Buy" a second time.
+func (c *camofox) unconfirmed(ctx context.Context, what string, err error) *tools.Result {
+	before := c.lastURL()
+	page := c.snapshot(ctx, "", 0, 0)
+	if page.IsError {
+		return tools.Errorf("%s failed: %v\nIt may have gone through all the same, and the page cannot be read now (%s). Open it again and look before you repeat this.", what, err, page.ForLLM)
+	}
+	if before != "" && c.lastURL() != before {
+		return tools.Text(fmt.Sprintf("(the browser gave an error for the %s, but the page has moved on from %s since, so it most likely went through)\n\n%s", what, before, page.ForLLM))
+	}
+	return tools.Errorf("%s failed: %v\nIt may have gone through all the same. Look at the page as it is now before you repeat this:\n\n%s", what, err, page.ForLLM)
+}
+
+func (c *camofox) lastURL() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.url
+}
+
+func (c *camofox) setURL(url string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.url = url
 }
 
 func (c *camofox) eval(ctx context.Context, expression string) *tools.Result {
