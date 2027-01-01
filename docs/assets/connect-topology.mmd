@@ -1,0 +1,19 @@
+flowchart LR
+    AI["Claude, ChatGPT, Gemini<br/>or any other AI app"]
+    CLI["Claude Code, Codex,<br/>Gemini CLI, Qwen Code"]
+    PAGE["Factor page<br/>in your phone's browser"]
+    RV[["rendezvous<br/>relays bytes it cannot read"]]
+    CMD["factor ask<br/>on the same computer"]
+    subgraph F["your Factor"]
+        direction TB
+        DOOR["connections<br/>outside agents, one by one"]
+        HOME["swarm<br/>your own machines"]
+    end
+    AI -->|"a link you tap"| PAGE
+    CLI -->|"runs"| CMD
+    PAGE <-->|"A2A, direct"| DOOR
+    PAGE <-.-> RV
+    RV <-.->|"A2A, relayed"| DOOR
+    CMD <-.-> RV
+    CMD <-->|"A2A, direct"| DOOR
+    DOOR ~~~ HOME
