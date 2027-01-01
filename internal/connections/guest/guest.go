@@ -167,6 +167,14 @@ func (c *Client) Close() {
 	c.tunnel.Close()
 }
 
+// Done lets go of the code without waiting, for an agent that comes back later to
+// see whether it was let in.
+func (k *Knock) Done() { k.pairing.Done() }
+
+// ErrAway is a Factor that is not connected, or one that has not let this agent in:
+// the rendezvous does not tell a stranger which.
+var ErrAway = errors.New("that Factor is not connected right now; its computer may be off or asleep")
+
 // ErrGone is a Factor that no longer lets this agent in.
 var ErrGone = errors.New("the Factor disconnected this agent; it takes a new code to come back")
 
@@ -183,7 +191,7 @@ func (c *Client) online(ctx context.Context) error {
 	case err := <-up:
 		if err != nil {
 			state, _ := c.link.Status()
-			return fmt.Errorf("the rendezvous is not reachable: %s", state)
+			return fmt.Errorf("%w: %s", peer.ErrUnreachable, state)
 		}
 		return nil
 	}
@@ -251,6 +259,9 @@ type plain struct{ http.RoundTripper }
 
 func (p plain) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := p.RoundTripper.RoundTrip(req)
+	if err != nil && strings.Contains(err.Error(), wire.NotOnline) {
+		return nil, ErrAway
+	}
 	if err != nil || resp.StatusCode == http.StatusOK {
 		return resp, err
 	}

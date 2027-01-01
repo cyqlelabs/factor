@@ -310,7 +310,7 @@ func (s *Service) send(tc tools.ToolContext, text string) error {
 // which reads English whatever language its user speaks.
 func (s *Service) noteFor(code string) string {
 	return fmt.Sprintf("Connect to my Factor, %q, with the code %s. It works once, for %d minutes.\n\n"+
-		"Run: factor connect %s\n"+
+		"Run: factor connect %s --as \"<your name, like Claude Code>\"\n"+
 		"Tell me the number it shows, and I will type it into my Factor. After that, `factor ask \"…\"` sends it a request.",
 		s.opts.Name, peer.WrittenCode(code), int(peer.CodeTTL.Minutes()), code)
 }

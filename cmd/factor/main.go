@@ -47,6 +47,9 @@ Usage:
   factor talk            push-to-talk: arm the PC voice channel's microphone
   factor status          show daemon, provider, memory, channel, and desktop status
   factor upgrade         install the newest release
+  factor connect CODE    connect this computer's agents to a Factor elsewhere
+  factor ask "REQUEST"   send that Factor a request (factor ask -h)
+  factor connections     list and remove such connections
   factor rendezvous      serve a swarm rendezvous (factor rendezvous -h)
   factor version         print version
 
@@ -85,6 +88,15 @@ func main() {
 	if cmd == "rendezvous" {
 		// A server with flags of its own, and nothing of an agent's to load.
 		if err := runRendezvous(args); err != nil {
+			fmt.Fprintf(os.Stderr, "factor: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	switch cmd {
+	case "connect", "ask", "connections":
+		// An agent's way to somebody's Factor elsewhere, which needs none here.
+		if err := runConnected(cmd, args); err != nil {
 			fmt.Fprintf(os.Stderr, "factor: %v\n", err)
 			os.Exit(1)
 		}
