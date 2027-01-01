@@ -46,9 +46,9 @@ build-all: clean
 	GOOS=windows GOARCH=amd64             go build -trimpath -ldflags "$(LDFLAGS)" -o dist/$(BINARY)-windows-amd64.exe ./cmd/factor
 	rm -f $(WINRES_SYSO)
 
-# Smallest binary: browser suite stripped.
+# Smallest binary: no browser suite, and no direct path for outside agents.
 build-tiny:
-	GOAMD64=v1 go build -trimpath -tags nobrowser -ldflags "$(LDFLAGS)" -o $(BINARY)-tiny ./cmd/factor
+	GOAMD64=v1 go build -trimpath -tags nobrowser,nowebrtc -ldflags "$(LDFLAGS)" -o $(BINARY)-tiny ./cmd/factor
 
 install: build
 	install -m 0755 $(BINARY) $(HOME)/.local/bin/$(BINARY)

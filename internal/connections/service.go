@@ -96,6 +96,7 @@ type Service struct {
 	data int64
 
 	used   usage
+	paths  paths
 	unseen unseen
 
 	mu     sync.Mutex
@@ -417,6 +418,7 @@ func (s *Service) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /"+guest.PassPath, s.servePass)
 	mux.HandleFunc("POST /"+guest.LeavePath, s.serveLeave)
+	mux.HandleFunc("POST /"+guest.DirectPath, s.serveDirect)
 	mux.HandleFunc("POST /"+guest.SeenPath, func(_ http.ResponseWriter, r *http.Request) {
 		id, _ := s.caller(r)
 		s.unseen.seen(id, r.URL.Query().Get("task"))
@@ -513,6 +515,7 @@ func (s *Service) drop(id string) {
 	if tunnel != nil {
 		tunnel.Drop(id)
 	}
+	s.paths.end(id)
 }
 
 // note adds something that happened to an agent to the record.

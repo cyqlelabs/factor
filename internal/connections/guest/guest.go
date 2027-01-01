@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -26,9 +28,10 @@ const AppID = "fctr.app/connect/pair/v1"
 
 // Where a Factor answers what is not A2A.
 const (
-	PassPath  = "connections/v1/pass"
-	LeavePath = "connections/v1/leave"
-	SeenPath  = "connections/v1/seen"
+	PassPath   = "connections/v1/pass"
+	LeavePath  = "connections/v1/leave"
+	SeenPath   = "connections/v1/seen"
+	DirectPath = "connections/v1/direct"
 )
 
 // Factor is what an agent keeps of a Factor that let it in. Key is the pin: the
@@ -118,12 +121,18 @@ type Client struct {
 	peer   string // the Factor's id
 	link   *peer.Link
 	tunnel *peer.Tunnel
+	ctx    context.Context
 	stop   context.CancelFunc
 	let    chan struct{}
 	gone   chan struct{}
 
 	mu    sync.Mutex
 	fresh time.Time // since when the connections in use may date
+	// path is the direct path, if one opened, used once it carries the connection.
+	// looked is when this agent last tried for one.
+	path   *peer.Path
+	used   bool
+	looked time.Time
 }
 
 // Open reaches a Factor this agent was let into before. It returns at once, and
@@ -144,8 +153,9 @@ func Open(id *peer.Identity, f Factor) (*Client, error) {
 	// It asks and never answers: no other agent gets anything out of it, whatever
 	// a rendezvous lets through.
 	c.tunnel = peer.NewTunnel(id, c.link, func(other string) bool { return other == c.peer }, nil)
+	c.tunnel.SetDirect(c.takePath)
 	ctx, cancel := context.WithCancel(context.Background())
-	c.stop = cancel
+	c.ctx, c.stop = ctx, cancel
 	go c.link.Run(ctx)
 	return c, nil
 }
@@ -161,6 +171,11 @@ func signal(ch chan struct{}) {
 func (c *Client) Close() {
 	c.stop()
 	c.tunnel.Close()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.path != nil {
+		_ = c.path.Close()
+	}
 }
 
 // Done lets go of the code without waiting, for an agent that comes back later to
@@ -196,27 +211,31 @@ func (c *Client) online(ctx context.Context) error {
 // Pass asks the Factor what this agent may do.
 func (c *Client) Pass(ctx context.Context) (Pass, error) {
 	var p Pass
-	body, err := c.call(ctx, http.MethodGet, PassPath)
+	body, err := c.call(ctx, http.MethodGet, PassPath, "")
 	if err == nil {
 		err = json.Unmarshal(body, &p)
 	}
 	return p, err
 }
 
-// Leave gives the connection up: the Factor refuses this agent from then on.
+// Leave gives the connection up: the Factor refuses this agent from then on. The
+// rendezvous may hear of it, and hang up, before the Factor's answer is through.
 func (c *Client) Leave(ctx context.Context) error {
-	_, err := c.call(ctx, http.MethodPost, LeavePath)
+	_, err := c.call(ctx, http.MethodPost, LeavePath, "")
+	if errors.Is(err, ErrGone) || err != nil && strings.Contains(err.Error(), wire.Removed) {
+		return nil
+	}
 	return err
 }
 
-func (c *Client) call(ctx context.Context, method, path string) ([]byte, error) {
+func (c *Client) call(ctx context.Context, method, path, send string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	hc, base, err := c.reach(ctx)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, method, base+path, nil)
+	req, err := http.NewRequestWithContext(ctx, method, base+path, strings.NewReader(send))
 	if err != nil {
 		return nil, err
 	}
@@ -232,13 +251,16 @@ func (c *Client) call(ctx context.Context, method, path string) ([]byte, error) 
 // each at fifteen minutes, and a request on its way then is lost.
 const freshFor = 10 * time.Minute
 
-// reach is the way to the Factor, once the rendezvous is there.
+// reach is the way to the Factor, once the rendezvous is there. A direct path does
+// without it.
 func (c *Client) reach(ctx context.Context) (*http.Client, string, error) {
-	if err := c.online(ctx); err != nil {
-		return nil, "", err
+	if !c.Direct() {
+		if err := c.online(ctx); err != nil {
+			return nil, "", err
+		}
 	}
 	c.mu.Lock()
-	if time.Since(c.fresh) > freshFor {
+	if time.Since(c.fresh) > freshFor || c.waitingLocked() {
 		c.tunnel.CloseIdle()
 		c.fresh = time.Now()
 	}
@@ -247,19 +269,88 @@ func (c *Client) reach(ctx context.Context) (*http.Client, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	return &http.Client{Transport: plain{hc.Transport}}, base, nil
+	return &http.Client{Transport: plain{hc.Transport, c.lookForPath}}, base, nil
 }
 
-// plain turns a refusal into the sentence the Factor gives for it.
-type plain struct{ http.RoundTripper }
+// lookAgain is how long an agent keeps to the relay after trying for a direct path.
+const lookAgain = 5 * time.Minute
+
+// Direct reports whether there is a path that does not go through the rendezvous.
+func (c *Client) Direct() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.path != nil && c.path.Alive()
+}
+
+func (c *Client) waitingLocked() bool { return c.path != nil && !c.used && c.path.Alive() }
+
+// takePath gives the tunnel the direct path, which carries one connection.
+func (c *Client) takePath(context.Context, string) (net.Conn, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.waitingLocked() {
+		return nil, peer.ErrNoPath
+	}
+	c.used = true
+	return c.path, nil
+}
+
+// lookForPath tries for a direct path beside the requests, which go through the relay
+// until there is one. Where a network allows none, nobody hears of it.
+func (c *Client) lookForPath() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.path != nil && c.path.Alive() || time.Since(c.looked) < lookAgain {
+		return
+	}
+	c.looked = time.Now()
+	go func() {
+		path, err := c.openPath()
+		if err != nil {
+			slog.Debug("connections: no direct path", "error", err)
+			return
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.ctx.Err() != nil {
+			_ = path.Close()
+			return
+		}
+		c.path, c.used = path, false
+	}()
+}
+
+func (c *Client) openPath() (*peer.Path, error) {
+	offering, err := peer.OfferPath(c.ctx, c.link.STUN())
+	if err != nil {
+		return nil, err
+	}
+	answer, err := c.call(c.ctx, http.MethodPost, DirectPath, offering.Offer)
+	if err != nil {
+		offering.Close()
+		return nil, err
+	}
+	return offering.Open(c.ctx, string(answer))
+}
+
+// plain turns a refusal into the sentence the Factor gives for it, and says when a
+// request went through.
+type plain struct {
+	http.RoundTripper
+	through func()
+}
 
 func (p plain) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := p.RoundTripper.RoundTrip(req)
 	if err != nil && (strings.Contains(err.Error(), wire.NotOnline) || strings.Contains(err.Error(), wire.Left)) {
 		return nil, ErrAway
 	}
-	if err != nil || resp.StatusCode == http.StatusOK {
-		return resp, err
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusOK {
+		p.through()
+		return resp, nil
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<10))

@@ -82,7 +82,7 @@ func newRig(t *testing.T, edit ...func(*rendezvous.Config)) *rig {
 // start brings the Factor up on what its directory holds.
 func (r *rig) start() {
 	r.t.Helper()
-	svc, err := New(config.ConnectionsConfig{Enabled: true, MaxDays: 30, DailyUSD: 1, Redact: true}, r.dir, r.opts)
+	svc, err := New(config.ConnectionsConfig{Enabled: true, MaxDays: 30, DailyUSD: 1, Redact: true, Direct: true}, r.dir, r.opts)
 	if err != nil {
 		r.t.Fatal(err)
 	}

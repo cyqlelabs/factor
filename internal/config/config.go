@@ -528,6 +528,9 @@ type ConnectionsConfig struct {
 	// LogDays is how long the record of what other agents did here is kept,
 	// those of the swarm included.
 	LogDays int `json:"log_days"`
+	// Direct lets an agent reach this machine without the relay, which tells it this
+	// machine's address on the internet.
+	Direct bool `json:"direct"`
 	// Page is the address of the web page an AI app's links open, for an agent that can
 	// run nothing on the user's computer. Blank, only agents with a terminal connect.
 	Page string `json:"page,omitempty"`
@@ -834,7 +837,7 @@ func Default() *Config {
 			CacheEntries:  512,
 		},
 		Swarm:       SwarmConfig{Enabled: true, RemoteTasks: 1, RemoteQueue: 1, MemberDailyUSD: 1},
-		Connections: ConnectionsConfig{Enabled: true, MaxDays: 30, DailyUSD: 1, Redact: true, LogDays: 90},
+		Connections: ConnectionsConfig{Enabled: true, MaxDays: 30, DailyUSD: 1, Redact: true, LogDays: 90, Direct: true},
 	}
 }
 

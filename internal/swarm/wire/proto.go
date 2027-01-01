@@ -34,7 +34,10 @@ type Control struct {
 	// Notices say who a commit removes from a door, or tell one agent that it
 	// was it.
 	Notices []Notice `json:"notices,omitempty"`
-	Error   string   `json:"error,omitempty"`
+	// STUN is the UDP port where the rendezvous tells whoever asks which address it
+	// sees them at, if it does.
+	STUN  int    `json:"stun,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 // Control types.
@@ -49,6 +52,10 @@ const (
 	CtlPresence  = "presence"  // agent asks, server answers: who is online
 	CtlError     = "error"
 )
+
+// Near follows the agent's id where a stream to a door is opened from the network the
+// Factor behind it is on. An agent in a swarm is never sent it.
+const Near = " near"
 
 // Frame types on the relay.
 const (

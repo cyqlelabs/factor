@@ -14,6 +14,9 @@ import (
 	"time"
 )
 
+// ErrNoPath is two agents that found no way to each other but the relay.
+var ErrNoPath = errors.New("no direct path opened")
+
 // Tunnel is how this agent and the others reach each other: mutual TLS 1.3
 // with each side's key pinned, and HTTP/2 inside, over whatever path there
 // is — a stream relayed through the rendezvous, or a direct connection when
@@ -83,12 +86,12 @@ func NewTunnel(id *Identity, link *Link, member func(string) bool, handler http.
 		IdleConnTimeout:   10 * time.Minute,
 	}}
 	t.server = &http.Server{Handler: handler, HTTP2: h2, ReadHeaderTimeout: 30 * time.Second,
-		ConnState: t.track, ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelDebug)}
+		ConnState: t.track, ConnContext: nearby, ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelDebug)}
 	if handler == nil {
 		return t
 	}
 	if link != nil {
-		link.OnAccept(t.accept)
+		link.OnAccept(t.Accept)
 	}
 	go func() { _ = t.server.Serve(t.ln) }()
 	return t
@@ -129,24 +132,29 @@ func (t *Tunnel) dialTLS(ctx context.Context, addr string) (net.Conn, error) {
 		return nil, fmt.Errorf("%s is not a member of this swarm", host)
 	}
 	// A direct path is tried only where one already answered, so a call to
-	// a member never waits on a route that may not exist.
-	var raw net.Conn
+	// a member never waits on a route that may not exist. One that has stopped
+	// answering since leaves the relay.
 	if t.direct != nil {
 		dctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		raw, err = t.direct(dctx, peer)
-		cancel()
-		if err != nil {
-			raw = nil
+		defer cancel()
+		if raw, err := t.direct(dctx, peer); err == nil {
+			if conn, err := t.secure(dctx, raw, peer); err == nil {
+				return conn, nil
+			}
 		}
 	}
-	if raw == nil {
-		if t.link == nil {
-			return nil, ErrOffline
-		}
-		if raw, err = t.link.Dial(ctx, peer); err != nil {
-			return nil, err
-		}
+	if t.link == nil {
+		return nil, ErrOffline
 	}
+	raw, err := t.link.Dial(ctx, peer)
+	if err != nil {
+		return nil, err
+	}
+	return t.secure(ctx, raw, peer)
+}
+
+// secure proves both ends of raw to each other, or closes it.
+func (t *Tunnel) secure(ctx context.Context, raw net.Conn, peer string) (net.Conn, error) {
 	conn := tls.Client(raw, t.id.ClientTLS(peer))
 	if err := conn.HandshakeContext(ctx); err != nil {
 		_ = raw.Close()
@@ -164,7 +172,7 @@ func (t *Tunnel) Serve(ln net.Listener) error {
 			return err
 		}
 		from, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
-		t.accept(conn, from)
+		t.Accept(conn, from)
 	}
 }
 
@@ -176,9 +184,9 @@ func (t *Tunnel) CloseIdle() {
 	}
 }
 
-// accept serves one inbound connection from any path: pinned TLS first, then
+// Accept serves one inbound connection from any path: pinned TLS first, then
 // HTTP/2 until it ends. A key the roster does not list fails the handshake.
-func (t *Tunnel) accept(raw net.Conn, from string) {
+func (t *Tunnel) Accept(raw net.Conn, from string) {
 	if t.limits.Life > 0 {
 		conn := raw
 		raw = &metered{Conn: conn, spend: t.limits.Spend, end: time.AfterFunc(t.limits.Life, func() { _ = conn.Close() })}
@@ -200,6 +208,25 @@ func (t *Tunnel) accept(raw net.Conn, from string) {
 		t.proven(conn)
 		_ = raw.Close()
 	}
+}
+
+type nearKey struct{}
+
+// Near reports whether a request came from an agent on this one's own network, which is
+// what the rendezvous says of whoever it relays.
+func Near(ctx context.Context) bool { return ctx.Value(nearKey{}) != nil }
+
+func nearby(ctx context.Context, c net.Conn) context.Context {
+	if tc, ok := c.(*tls.Conn); ok {
+		raw := tc.NetConn()
+		if m, ok := raw.(*metered); ok {
+			raw = m.Conn
+		}
+		if st, ok := raw.(*stream); ok && st.near {
+			return context.WithValue(ctx, nearKey{}, true)
+		}
+	}
+	return ctx
 }
 
 func (t *Tunnel) proven(c net.Conn) {
