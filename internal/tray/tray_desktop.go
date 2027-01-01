@@ -78,7 +78,9 @@ func Run(version string, status func() []string, onQuit func()) {
 			onQuit()
 		}()
 		go refreshOverview(rows, status, stop)
-	}, func() { close(stop) })
+		// On Windows systray can end twice at once, from Quit and from its own
+		// window closing.
+	}, sync.OnceFunc(func() { close(stop) }))
 }
 
 // identify gives the tray item the mark it is known by and the tooltip that
