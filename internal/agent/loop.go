@@ -47,7 +47,14 @@ const claimRetry = 200 * time.Millisecond
 // next turn reads this line as fact — and a bare "context canceled" reads as
 // the tool being broken when all that happened is that the user spoke again.
 const interruptedTool = "This tool call was cut short: the turn was interrupted before it finished. " +
-	"That says nothing about whether the tool works — do not report it as a failure."
+	"That says nothing about whether the tool works — do not report it as a failure. " +
+	"Where it sends or changes something, check whether it already has before doing it again."
+
+// cutShort follows the answer of a tool that had finished when its turn was
+// cancelled. People talk over a turn while it works, and what it had done by
+// then stays done: with the answer thrown away, the next turn sent the same
+// message a second time.
+const cutShort = "\n\n[The turn was interrupted just as this call finished, so nobody has been told of it.]"
 
 // turn tracks one in-flight session turn; extra inbound messages for the
 // same session land in the steering queue and are injected between
@@ -998,23 +1005,26 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 				return "", err
 			}
 			messages = append(messages, toolMsg)
-
-			// A tool result carrying images (screen_view's annotated
-			// screenshot) rides a follow-up user message — the one placement
-			// every vision dialect accepts. Only the placeholder is persisted:
-			// session files stay small, replay stays valid on any model, and
-			// a stale frame is worthless next turn anyway.
-			if len(outcomes[i].images) > 0 {
-				if err := record(provider.Message{Role: "user", Content: imagePruned(call.Name)}); err != nil {
-					return "", err
-				}
-				messages = append(messages, provider.Message{
-					Role:    "user",
-					Content: fmt.Sprintf("[Attached: image output of the %s tool. This is tool output, not a message from the user.]", call.Name),
-					Images:  outcomes[i].images,
-				})
-				pruneImages(messages)
+		}
+		// A tool result carrying images (screen_view's annotated screenshot)
+		// rides a follow-up user message — the one placement every vision
+		// dialect accepts, and only once the whole batch has been answered,
+		// since none accepts anything between two results. Only the
+		// placeholder is persisted: session files stay small, replay stays
+		// valid on any model, and a stale frame is worthless next turn anyway.
+		for i, call := range resp.ToolCalls {
+			if len(outcomes[i].images) == 0 {
+				continue
 			}
+			if err := record(provider.Message{Role: "user", Content: imagePruned(call.Name)}); err != nil {
+				return "", err
+			}
+			messages = append(messages, provider.Message{
+				Role:    "user",
+				Content: fmt.Sprintf("[Attached: image output of the %s tool. This is tool output, not a message from the user.]", call.Name),
+				Images:  outcomes[i].images,
+			})
+			pruneImages(messages)
 		}
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -1194,9 +1204,13 @@ func (l *Loop) runTools(ctx context.Context, sessionKey string, tr *trace.Turn, 
 		}
 		tr.Tool(call.Name, call.Args, time.Since(started), len(content), result.IsError, result.ForLLM)
 		if ctx.Err() != nil {
-			// Cancelled while the tool was running: whatever it returned is
-			// the cancellation, not a verdict on the tool.
+			// Cancelled while the tool was running: an error is then the
+			// cancellation, not a verdict on the tool. Anything else is what
+			// it did.
 			outcomes[i] = toolOutcome{content: interruptedTool}
+			if !result.IsError {
+				outcomes[i].content = content + cutShort
+			}
 			return
 		}
 		outcomes[i] = toolOutcome{content: content, images: result.Images,
@@ -1402,6 +1416,7 @@ func pruneImages(messages []provider.Message) {
 // user actually said.
 func (l *Loop) assemble(systemPrompt, turnContext, sessionKey string, ephemeral bool,
 	prior, current []provider.Message) []provider.Message {
+	prior, current = settleCalls(prior), settleCalls(current)
 	// Masked over both halves at once: how recent a tool result is depends on
 	// the whole request, not on which side of the block it fell.
 	masked := maskOldToolResults(append(append(make([]provider.Message, 0, len(prior)+len(current)), prior...), current...))

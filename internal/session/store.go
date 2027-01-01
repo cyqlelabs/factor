@@ -96,15 +96,34 @@ func (s *Store) Append(key string, msg provider.Message) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(s.historyPath(key), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(s.historyPath(key), os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if _, err := f.Write(append(data, '\n')); err != nil {
+	line := append(data, '\n')
+	if endsMidLine(f) {
+		line = append([]byte{'\n'}, line...)
+	}
+	if _, err := f.Write(line); err != nil {
 		return err
 	}
 	return f.Sync()
+}
+
+// endsMidLine reports whether the last write to a log was cut off, by a power
+// cut or a full disk. The torn line is lost either way; written straight
+// behind it, the next message would be lost with it.
+func endsMidLine(f *os.File) bool {
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return false
+	}
+	last := make([]byte, 1)
+	if _, err := f.ReadAt(last, info.Size()-1); err != nil {
+		return false
+	}
+	return last[0] != '\n'
 }
 
 func (s *Store) readMeta(key string) meta {
