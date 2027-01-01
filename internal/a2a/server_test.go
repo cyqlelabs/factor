@@ -3,6 +3,7 @@ package a2a
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
+	"github.com/a2aproject/a2a-go/v2/a2asrv"
 )
 
 // runnerFunc adapts a function to Runner.
@@ -510,4 +512,43 @@ func TestOneRequestEach(t *testing.T) {
 	says(send(t, codex, text("x")), a2a.TaskStateCompleted, "done")
 	says(send(t, claude, a2a.NewMessageForTask(a2a.MessageRoleUser, asked[0], a2a.NewTextPart("b"))), a2a.TaskStateCompleted, "b")
 	says(send(t, claude, text("x")), a2a.TaskStateCompleted, "done")
+}
+
+// One agent's finished tasks are kept up to a number, and those of the others with them.
+func TestTasksKeptPerAgent(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenStore(dir, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := func(who string) context.Context {
+		ctx, cc := a2asrv.NewCallContext(t.Context(), nil)
+		cc.User = a2asrv.NewAuthenticatedUser(who, nil)
+		return ctx
+	}
+	make := func(who, id string, state a2a.TaskState) {
+		t.Helper()
+		if _, err := s.Create(as(who), &a2a.Task{ID: a2a.TaskID(id), ContextID: "c", Status: a2a.TaskStatus{State: state}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	make("quiet", "theirs", a2a.TaskStateCompleted)
+	make("busy", "running", a2a.TaskStateWorking)
+	for i := range keepEach + 5 {
+		make("busy", fmt.Sprintf("t%d", i), a2a.TaskStateRejected)
+	}
+	for name, s := range map[string]*Store{"this process": s, "the next one": {dir: dir, keep: time.Hour, now: time.Now}} {
+		all, err := s.List(as("busy"), &a2a.ListTasksRequest{})
+		if err != nil || len(all.Tasks) != keepEach+1 {
+			t.Errorf("%s keeps %d of the busy agent's tasks, %v", name, len(all.Tasks), err)
+		}
+		for id, kept := range map[string]bool{"t0": false, "t4": false, "t5": true, "running": true} {
+			if _, err := s.Get(as("busy"), a2a.TaskID(id)); (err == nil) != kept {
+				t.Errorf("%s: %s is kept: %v", name, id, err == nil)
+			}
+		}
+		if _, err := s.Get(as("quiet"), "theirs"); err != nil {
+			t.Errorf("%s lost the other agent's: %v", name, err)
+		}
+	}
 }

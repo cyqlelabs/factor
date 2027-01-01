@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -562,5 +563,42 @@ func TestPlayUnderADuckStartsQuiet(t *testing.T) {
 	p.Duck(false)
 	if got := strings.Join(mpvLog(t), " "); !strings.HasSuffix(got, "volume=70") {
 		t.Errorf("mpv saw %q; want the level back", got)
+	}
+}
+
+// An address is no way around the folders a turn may read, nor a way to what else the
+// player opens.
+func TestAddressesOfFiles(t *testing.T) {
+	folder, other := t.TempDir(), t.TempDir()
+	mine, secret := filepath.Join(folder, "a song.wav"), filepath.Join(other, "voicemail.wav")
+	for _, f := range []string{mine, secret} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	guard := tools.NewPathGuard(t.TempDir(), true, false, nil)
+	folder, err := guard.Folder(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := NewTool(nil, guard)
+	ctx := tools.WithFolders(t.Context(), func() []string { return []string{folder} })
+	address := func(path string) string {
+		path = filepath.ToSlash(path)
+		if !strings.HasPrefix(path, "/") {
+			path = "/" + path
+		}
+		return (&url.URL{Scheme: "file", Path: path}).String()
+	}
+	if got, err := tool.resolve(ctx, address(mine)); err != nil || filepath.Base(got) != "a song.wav" {
+		t.Errorf("a file it may read: %q, %v", got, err)
+	}
+	for _, source := range []string{secret, address(secret), "FILE://" + secret, "edl://" + secret, "av://pulse:default", "file://%zz"} {
+		if got, err := tool.resolve(ctx, source); err == nil {
+			t.Errorf("%s would play %s", source, got)
+		}
+	}
+	if got, err := tool.resolve(ctx, "https://radio.example/live"); err != nil || got != "https://radio.example/live" {
+		t.Errorf("a stream: %q, %v", got, err)
 	}
 }

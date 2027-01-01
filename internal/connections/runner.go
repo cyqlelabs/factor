@@ -23,7 +23,13 @@ func (s *Service) Run(ctx context.Context, t fa2a.Turn) (string, error) {
 	if !a.live(s.now()) {
 		return "", errors.New("this agent's access has ended")
 	}
-	reply, err := s.opts.Record.Run(tools.WithFolders(ctx, a.Folders), agent.RemoteTurn{
+	folders := func() []string {
+		if a := s.book.read().Agents[t.Peer]; a.live(s.now()) {
+			return a.Folders
+		}
+		return nil
+	}
+	reply, err := s.opts.Record.Run(tools.WithFolders(ctx, folders), agent.RemoteTurn{
 		Peer:    t.Peer,
 		Name:    a.Name,
 		Context: t.Context,

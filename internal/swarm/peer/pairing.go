@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math/big"
 	"net/http"
@@ -124,9 +125,16 @@ func openMailbox(ctx context.Context, base, app string) (rc *rendezvous.Client, 
 	}
 	if err != nil {
 		stop()
-		return nil, "", nil, fmt.Errorf("could not open a pairing mailbox: %w", err)
+		return nil, "", nil, unopened("could not open a pairing mailbox", err)
 	}
 	return rc, side, stop, nil
+}
+
+// unopened is a mailbox that could not be had. Why is in the log alone, as it may hold
+// whatever the rendezvous chose to say.
+func unopened(what string, err error) error {
+	slog.Warn("swarm: "+what, "error", err)
+	return errors.New(what)
 }
 
 // newPassword is the secret half of a code: eight random digits, one guess
@@ -151,7 +159,7 @@ func MakeCode(ctx context.Context, base, app string) (*Pairing, error) {
 	nameplate, err := rc.CreateMailbox(ctx)
 	if err != nil {
 		stop()
-		return nil, fmt.Errorf("could not allocate a pairing code: %w", err)
+		return nil, unopened("could not allocate a pairing code", err)
 	}
 	p := &Pairing{rc: rc, stop: stop, app: app, side: side, Code: nameplate + "-" + newPassword()}
 	p.msgs = rc.MsgChan(context.Background())
@@ -177,11 +185,18 @@ func TakeCode(ctx context.Context, base, app, code string) (*Pairing, error) {
 	defer cancel()
 	if err := rc.AttachMailbox(actx, nameplate); err != nil {
 		stop()
-		return nil, fmt.Errorf("no pairing is waiting under that code: %w", err)
+		return nil, unopened("no pairing is waiting under that code", err)
 	}
 	p := &Pairing{rc: rc, stop: stop, app: app, side: side, Code: nameplate + "-" + password}
 	p.msgs = rc.MsgChan(context.Background())
 	return p, nil
+}
+
+func (p *Pairing) post(ctx context.Context, phase, body string) error {
+	if err := p.rc.AddMessage(ctx, phase, body); err != nil {
+		return unopened("the pairing mailbox took no message", err)
+	}
+	return nil
 }
 
 // next waits for the other side's message in a phase.
@@ -193,7 +208,7 @@ func (p *Pairing) next(ctx context.Context, phase string) (string, error) {
 				return "", errors.New("the pairing mailbox closed")
 			}
 			if ev.Error != nil {
-				return "", ev.Error
+				return "", unopened("the pairing mailbox failed", ev.Error)
 			}
 			if ev.Side != p.side && ev.Phase == phase {
 				p.other = ev.Side
@@ -236,7 +251,7 @@ func (p *Pairing) Exchange(ctx context.Context, id *Identity, mine Envelope) (En
 	ctx, cancel := context.WithTimeout(ctx, CodeTTL)
 	defer cancel()
 	spake := gospake2.SPAKE2Symmetric(gospake2.NewPassword(p.Code), gospake2.NewIdentityS(p.app))
-	if err := p.rc.AddMessage(ctx, "pake", hex.EncodeToString(spake.Start())); err != nil {
+	if err := p.post(ctx, "pake", hex.EncodeToString(spake.Start())); err != nil {
 		return Envelope{}, err
 	}
 	body, err := p.next(ctx, "pake")
@@ -258,7 +273,7 @@ func (p *Pairing) Exchange(ctx context.Context, id *Identity, mine Envelope) (En
 	if err != nil {
 		return Envelope{}, err
 	}
-	if err := p.rc.AddMessage(ctx, "envelope", sealed); err != nil {
+	if err := p.post(ctx, "envelope", sealed); err != nil {
 		return Envelope{}, err
 	}
 	if body, err = p.next(ctx, "envelope"); err != nil {
@@ -343,7 +358,7 @@ func (p *Pairing) send(ctx context.Context, phase string, v any) error {
 	if err != nil {
 		return err
 	}
-	return p.rc.AddMessage(ctx, phase, sealed)
+	return p.post(ctx, phase, sealed)
 }
 
 func (p *Pairing) receive(ctx context.Context, phase string, v any) error {

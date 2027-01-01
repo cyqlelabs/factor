@@ -2,6 +2,10 @@ package media
 
 import (
 	"context"
+	"fmt"
+	"net/url"
+	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/cyqlelabs/factor/internal/tools"
@@ -130,8 +134,22 @@ func (t *Tool) resolve(ctx context.Context, source string) (string, error) {
 	if q, ok := strings.CutPrefix(source, "ytsearch:"); ok {
 		return "ytdl://ytsearch1:" + strings.TrimSpace(q), nil
 	}
-	if strings.Contains(source, "://") {
-		return source, nil
+	if scheme, _, ok := strings.Cut(source, "://"); ok {
+		switch scheme = strings.ToLower(scheme); {
+		case slices.Contains(streamed, scheme):
+			return source, nil
+		case scheme != "file":
+			return "", fmt.Errorf("%s:// addresses are not played; give an http or https one, or a file path", scheme)
+		}
+		u, err := url.Parse(source)
+		if err != nil {
+			return "", fmt.Errorf("%s is not an address: %w", source, err)
+		}
+		// file:///C:/x leaves a slash in front of the drive.
+		source = u.Path
+		if runtime.GOOS == "windows" && len(source) > 2 && source[2] == ':' {
+			source = source[1:]
+		}
 	}
 	if t.guard == nil {
 		return source, nil
@@ -142,6 +160,10 @@ func (t *Tool) resolve(ctx context.Context, source string) (string, error) {
 	}
 	return path, nil
 }
+
+// streamed are the kinds of address handed to the player as they are. It takes more,
+// and some of those open files on this machine.
+var streamed = []string{"http", "https", "rtmp", "rtmps", "rtsp", "rtsps", "mms", "ytdl"}
 
 var errSource = errString("source is required: a URL, a file path, or ytsearch:<query>")
 

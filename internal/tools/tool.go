@@ -258,14 +258,18 @@ func Withheld(ctx context.Context, name string) bool {
 type foldersKey struct{}
 
 // WithFolders limits the turn to reading files in folders, named as canonical
-// paths, and to writing none. With no folders it reads none either.
-func WithFolders(ctx context.Context, folders []string) context.Context {
+// paths, and to writing none. With no folders it reads none either. They are asked for
+// at every read, since the user can take one away while the turn runs.
+func WithFolders(ctx context.Context, folders func() []string) context.Context {
 	return context.WithValue(ctx, foldersKey{}, folders)
 }
 
 func foldersOf(ctx context.Context) (folders []string, limited bool) {
-	folders, limited = ctx.Value(foldersKey{}).([]string)
-	return folders, limited
+	now, limited := ctx.Value(foldersKey{}).(func() []string)
+	if !limited {
+		return nil, false
+	}
+	return now(), true
 }
 
 type heardKey struct{}
@@ -342,8 +346,29 @@ func lastHeard(ctx context.Context) heard {
 	return heard{}
 }
 
-// heardNow records what the user has just said to the turn on ctx.
+type guestKey struct{}
+
+// WithGuest marks a turn as done for an agent of somebody else's, by the name the user
+// knows it by.
+func WithGuest(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, guestKey{}, name)
+}
+
+// Signed is text on its way to the user, with the name of whoever had it sent where
+// that is not Factor: in Factor's voice, another agent could ask the user for a yes.
+func Signed(ctx context.Context, text string) string {
+	if name, guest := ctx.Value(guestKey{}).(string); guest {
+		return name + ": " + text
+	}
+	return text
+}
+
+// heardNow records what the user has just said to the turn on ctx. In a guest's turn
+// it is the guest who answers, and its yes is not the user's.
 func heardNow(ctx context.Context, words string) {
+	if _, guest := ctx.Value(guestKey{}).(string); guest {
+		return
+	}
 	if h, _ := ctx.Value(heardKey{}).(*Heard); h != nil {
 		h.Mark(words)
 	}

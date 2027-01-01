@@ -43,7 +43,7 @@ func (s state) name(raw string) string {
 		}
 		return r
 	}, raw))
-	if name == "" {
+	if name == "" || strings.EqualFold(name, "Factor") {
 		name = "An agent"
 	}
 	taken := func(name string) bool {

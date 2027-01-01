@@ -75,7 +75,7 @@ func (t *sayTool) Execute(ctx context.Context, args map[string]any) *tools.Resul
 	if t.voice.runCtx == nil || t.voice.runCtx.Err() != nil {
 		return tools.Errorf("the voice channel is not running, so nothing was said aloud")
 	}
-	if err := t.voice.speakWhenIdle(ctx, message); err != nil {
+	if err := t.voice.speakWhenIdle(ctx, tools.Signed(ctx, message)); err != nil {
 		return tools.Errorf("it was not said aloud in full: %v", err)
 	}
 	return tools.Textf("Said aloud on this machine's speakers.")

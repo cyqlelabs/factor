@@ -43,7 +43,6 @@ type Factor struct {
 // Pass is what an agent is let in as, and until when.
 type Pass struct {
 	Factor string    `json:"factor"`
-	Name   string    `json:"name"`
 	Access string    `json:"access"`
 	Until  time.Time `json:"until"`
 }
@@ -97,9 +96,6 @@ func (k *Knock) Wait(ctx context.Context) (*Client, error) {
 			if errors.Is(err, peer.ErrRefused) {
 				c.Close()
 				return nil, err
-			}
-			if err != nil {
-				continue
 			}
 		case <-c.let:
 		case <-again:
@@ -259,7 +255,7 @@ type plain struct{ http.RoundTripper }
 
 func (p plain) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := p.RoundTripper.RoundTrip(req)
-	if err != nil && strings.Contains(err.Error(), wire.NotOnline) {
+	if err != nil && (strings.Contains(err.Error(), wire.NotOnline) || strings.Contains(err.Error(), wire.Left)) {
 		return nil, ErrAway
 	}
 	if err != nil || resp.StatusCode == http.StatusOK {

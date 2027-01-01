@@ -76,12 +76,13 @@ var (
 		"room", "voice_speakers", "phone_hang_up", "forget", "reflect",
 	}
 	// named are granted by name, with nothing more to say about them.
-	named = []string{"message_user", "voice_say", "notify", "media", "usage", "memory_status", "desktop_info"}
+	named = []string{"message_user", "voice_say", "notify", "usage", "memory_status", "desktop_info"}
 	// warned reach past what an agent is held to, each in its own way, so the user
 	// hears how before agreeing to one.
 	warned = map[string]string{
 		"exec":      "runs any command on this computer as you, and through it reaches everything you can, your other machines included",
-		"web_fetch": "opens any address this computer can, services inside your network included",
+		"web_fetch": anyAddress,
+		"media":     "plays on this computer's speakers, and " + anyAddress,
 
 		"browser_run": asYou, "browser_navigate": asYou, "browser_read": asYou, "browser_click": asYou, "browser_fill": asYou,
 		"browser_keys": asYou, "browser_eval": asYou, "browser_scroll": asYou, "browser_back": asYou, "browser_tabs": asYou,
@@ -96,6 +97,8 @@ var (
 )
 
 const (
+	anyAddress = "opens any address this computer can, services inside your network included"
+
 	asYou    = "uses the web in your browser, as you, on every site you are logged in to"
 	onScreen = "sees your screen and uses your mouse and keyboard, as you, in every program you have open"
 	byPhone  = "calls and texts anybody, in your name and at your cost"

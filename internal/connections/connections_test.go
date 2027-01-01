@@ -243,7 +243,7 @@ func TestAnAgentIsLetIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, err := pass(t, c)
-	if err != nil || p.Factor != "Office" || p.Name != q.name || !strings.HasPrefix(p.Access, "may ask") ||
+	if err != nil || p.Factor != "Office" || !strings.HasPrefix(p.Access, "may ask") ||
 		time.Until(p.Until).Round(24*time.Hour) != 30*24*time.Hour {
 		t.Errorf("it was let in as %+v, %v", p, err)
 	}

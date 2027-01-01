@@ -165,6 +165,15 @@ func jitter(d time.Duration) time.Duration {
 	return d + time.Duration(binary.BigEndian.Uint16(b[:]))%(d/2+1)
 }
 
+// told is a refusal by the rendezvous, in words that may go anywhere an error does.
+func told(text string) error {
+	reason, known := wire.Reason(text)
+	if !known {
+		slog.Warn("swarm: refused by the rendezvous", "reason", text)
+	}
+	return errors.New(reason)
+}
+
 // connect runs one session to its end.
 func (l *Link) connect(ctx context.Context) error {
 	dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -205,7 +214,7 @@ func (l *Link) connect(ctx context.Context) error {
 		_ = ws.CloseNow()
 		var ce websocket.CloseError
 		if errors.As(err, &ce) && ce.Reason != "" {
-			return errors.New(ce.Reason)
+			return told(ce.Reason)
 		}
 		return err
 	}
@@ -218,7 +227,7 @@ func (l *Link) connect(ctx context.Context) error {
 			l.onRoster(welcome.Roster)
 		}
 		l.takeNotices(welcome.Notices)
-		return fmt.Errorf("the rendezvous refused this agent: %s", welcome.Error)
+		return fmt.Errorf("the rendezvous refused this agent: %w", told(welcome.Error))
 	}
 	sctx, scancel := context.WithCancel(ctx)
 	s := &session{l: l, ws: ws, ctx: sctx, cancel: scancel, out: make(chan []byte, 64),
@@ -308,7 +317,7 @@ func (s *session) readLoop() error {
 		if err != nil {
 			var ce websocket.CloseError
 			if errors.As(err, &ce) && ce.Reason != "" {
-				return errors.New(ce.Reason)
+				return told(ce.Reason)
 			}
 			return err
 		}
@@ -419,7 +428,7 @@ func (s *session) onFrame(kind byte, sid uint32, payload []byte) {
 		if len(payload) == 0 {
 			st.fail(io.EOF)
 		} else {
-			st.fail(errors.New(string(payload)))
+			st.fail(told(string(payload)))
 		}
 	}
 }
@@ -476,7 +485,7 @@ func (l *Link) Request(ctx context.Context, m wire.Control) (wire.Control, error
 			return wire.Control{}, ErrOffline
 		}
 		if r.Type == wire.CtlError {
-			return r, errors.New(r.Error)
+			return r, told(r.Error)
 		}
 		return r, nil
 	case <-ctx.Done():

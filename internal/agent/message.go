@@ -77,7 +77,7 @@ func (t *messageTool) Execute(ctx context.Context, args map[string]any) *tools.R
 		return tools.Errorf("somebody else can read %s right now and this turn may hold private details, so "+
 			"nothing was sent", to.Channel)
 	}
-	if !t.loop.bus.PublishOutbound(bus.OutboundMessage{Channel: to.Channel, ChatID: to.ChatID, Content: message}) {
+	if !t.loop.bus.PublishOutbound(bus.OutboundMessage{Channel: to.Channel, ChatID: to.ChatID, Content: tools.Signed(ctx, message)}) {
 		return tools.Errorf("the outbound queue is full — try again in a moment")
 	}
 	if t.spoken(tc) {

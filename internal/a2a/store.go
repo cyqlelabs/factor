@@ -37,7 +37,19 @@ type Store struct {
 
 	mu     sync.Mutex
 	closed bool
+	index  map[a2a.TaskID]entry // built at the first use that needs it
 }
+
+// entry is what is known of a stored task without opening its file, which one agent's
+// tasks would otherwise cost every other agent's requests.
+type entry struct {
+	owner   string
+	updated time.Time
+	done    bool
+}
+
+// keepEach is how many finished tasks of one agent are kept. Past it the oldest goes.
+const keepEach = 200
 
 // errClosed is a write to a store whose process has shut it.
 var errClosed = errors.New("the task store is closed")
@@ -80,7 +92,7 @@ func OpenStore(dir string, keep time.Duration) (*Store, error) {
 func (s *Store) FailRunning() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, rec := range s.allLocked() {
+	for _, rec := range s.tasksLocked("") {
 		if Terminal(rec.Task.Status.State) || rec.Task.Status.State == a2a.TaskStateUnspecified {
 			continue
 		}
@@ -152,22 +164,75 @@ func (s *Store) writeLocked(rec *stored) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return robustio.Rename(tmp, path)
+	if err := robustio.Rename(tmp, path); err != nil {
+		return err
+	}
+	s.indexLocked()[rec.Task.ID] = entryOf(rec)
+	return nil
 }
 
-func (s *Store) allLocked() []*stored {
+func entryOf(rec *stored) entry {
+	return entry{owner: rec.Owner, updated: rec.Updated, done: Terminal(rec.Task.Status.State)}
+}
+
+func (s *Store) indexLocked() map[a2a.TaskID]entry {
+	if s.index != nil {
+		return s.index
+	}
+	s.index = map[a2a.TaskID]entry{}
 	entries, _ := os.ReadDir(s.dir)
-	var out []*stored
 	for _, e := range entries {
 		id, ok := strings.CutSuffix(e.Name(), ".json")
 		if !ok {
 			continue
 		}
 		if rec, err := s.readLocked(a2a.TaskID(id)); err == nil {
+			s.index[a2a.TaskID(id)] = entryOf(rec)
+		}
+	}
+	return s.index
+}
+
+// tasksLocked are the stored tasks of owner, or everybody's when it is blank.
+func (s *Store) tasksLocked(owner string) []*stored {
+	var out []*stored
+	for id, e := range s.indexLocked() {
+		if owner != "" && e.owner != owner {
+			continue
+		}
+		if rec, err := s.readLocked(id); err == nil {
 			out = append(out, rec)
 		}
 	}
 	return out
+}
+
+func (s *Store) removeLocked(id a2a.TaskID) {
+	if path, ok := s.path(id); ok {
+		_ = os.Remove(path)
+	}
+	delete(s.index, id)
+}
+
+// makeRoomLocked forgets what is too old to keep, and the oldest finished task of owner
+// where it has as many as are kept.
+func (s *Store) makeRoomLocked(owner string) {
+	cutoff := s.now().Add(-s.keep)
+	var oldest a2a.TaskID
+	done := 0
+	for id, e := range s.indexLocked() {
+		switch {
+		case e.updated.Before(cutoff):
+			s.removeLocked(id)
+		case e.done && e.owner == owner:
+			if done++; oldest == "" || e.updated.Before(s.index[oldest].updated) {
+				oldest = id
+			}
+		}
+	}
+	if done >= keepEach {
+		s.removeLocked(oldest)
+	}
 }
 
 func (s *Store) pruneLocked() {
@@ -188,8 +253,8 @@ func (s *Store) Create(ctx context.Context, task *a2a.Task) (taskstore.TaskVersi
 	if _, err := s.readLocked(task.ID); err == nil {
 		return taskstore.TaskVersionMissing, taskstore.ErrTaskAlreadyExists
 	}
-	s.pruneLocked()
 	rec := &stored{Task: task, Version: 1, Owner: requester(ctx)}
+	s.makeRoomLocked(rec.Owner)
 	if err := s.writeLocked(rec); err != nil {
 		return taskstore.TaskVersionMissing, err
 	}
@@ -238,10 +303,7 @@ func (s *Store) List(ctx context.Context, req *a2a.ListTasksRequest) (*a2a.ListT
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var recs []*stored
-	for _, rec := range s.allLocked() {
-		if !visible(ctx, rec) {
-			continue
-		}
+	for _, rec := range s.tasksLocked(requester(ctx)) {
 		if req.ContextID != "" && rec.Task.ContextID != req.ContextID {
 			continue
 		}

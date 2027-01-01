@@ -40,7 +40,7 @@ func TestAConnection(t *testing.T) {
 	}
 	defer c.Close()
 	p, err := c.Pass(t.Context())
-	if err != nil || p.Factor != "Office" || p.Name != "Claude" || time.Until(p.Until) < 29*24*time.Hour {
+	if err != nil || p.Factor != "Office" || time.Until(p.Until) < 29*24*time.Hour {
 		t.Errorf("let in as %+v, %v", p, err)
 	}
 
