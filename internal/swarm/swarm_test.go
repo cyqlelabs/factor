@@ -471,6 +471,18 @@ func TestAdminTool(t *testing.T) {
 	if g := desk.svc.book.Read().Peer(home.svc.ID()).Grant; !g.Forward || len(g.Tools) != 1 {
 		t.Errorf("grant saved as %+v", g)
 	}
+	if res := admin.Execute(ctx, map[string]any{"action": "grant", "agent": "nas", "forward": false}); res.IsError ||
+		!strings.Contains(res.ForLLM, "only: read_file") {
+		t.Errorf("a grant that named no tools changed them: %q", res.ForLLM)
+	}
+	if res := admin.Execute(ctx, map[string]any{"action": "grant", "agent": "nas",
+		"tools": []any{"default", "exec"}}); !res.IsError {
+		t.Errorf("default beside a tool: %q", res.ForLLM)
+	}
+	if res := admin.Execute(ctx, map[string]any{"action": "grant", "agent": "nas",
+		"tools": []any{"default"}}); res.IsError || !strings.Contains(res.ForLLM, "every tool") {
+		t.Errorf("lifting the limit: %q", res.ForLLM)
+	}
 	job := telegram
 	job.Trigger = "job"
 	for _, action := range []string{"grant", "invite", "join", "remove"} {

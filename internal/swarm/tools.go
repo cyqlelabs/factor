@@ -138,6 +138,9 @@ func spoken(tc tools.ToolContext) bool {
 
 type adminTool struct{ s *Service }
 
+// defaultTools, in place of tool names, takes a grant's limit off.
+const defaultTools = "default"
+
 func (t *adminTool) Name() string { return AdminToolName }
 
 func (t *adminTool) Description() string {
@@ -162,7 +165,8 @@ func (t *adminTool) Parameters() map[string]any {
 			"role": map[string]any{"type": "string", "enum": []any{"member", "guest"},
 				"description": "For invite and join: member (the default) for the user's own machines, guest for somebody else's agent"},
 			"tools": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
-				"description": "For grant: the only tools the member's tasks may use here. Leave out for all of them"},
+				"description": "For grant: the only tools the member's tasks may use here. Leave out to keep what it has; " +
+					"[\"" + defaultTools + "\"] goes back to what its role starts with, which for a member is every tool"},
 			"forward":  map[string]any{"type": "boolean", "description": "For grant: whether the member's tasks may pass work on to a third agent"},
 			"question": map[string]any{"type": "string", "description": "For join: the question that asks the user for the code, in their language. Their answer goes to the pairing, not to you"},
 		},
@@ -225,27 +229,47 @@ func (t *adminTool) grant(args map[string]any) *tools.Result {
 	if err != nil {
 		return tools.Errorf("%v", err)
 	}
-	var list []string
-	if raw, ok := args["tools"].([]any); ok {
-		for _, v := range raw {
-			if name, ok := v.(string); ok && strings.TrimSpace(name) != "" {
-				list = append(list, strings.TrimSpace(name))
-			}
-		}
+	list := namedTools(args)
+	// A limit is lifted only by asking for it: a request that says nothing
+	// about tools used to hand a limited member the shell.
+	g := Grant{Tools: m.Grant.Tools, Forward: tools.BoolArg(args, "forward", m.Grant.Forward)}
+	switch {
+	case slices.Equal(list, []string{defaultTools}):
+		g.Tools = nil
+	case slices.Contains(list, defaultTools):
+		return tools.Errorf("%q goes alone, without the names of tools", defaultTools)
+	case len(list) > 0:
+		g.Tools = list
 	}
-	forward := tools.BoolArg(args, "forward", m.Grant.Forward)
 	if err := s.book.Update(func(st *State) error {
-		st.peer(m.ID).Grant = Grant{Tools: list, Forward: forward}
+		st.peer(m.ID).Grant = g
 		return nil
 	}); err != nil {
 		return tools.Errorf("%v", err)
 	}
-	return tools.Text(grantText(m.Name, Grant{Tools: list, Forward: forward}))
+	return tools.Text(grantText(m.Name, m.Role, g))
+}
+
+func namedTools(args map[string]any) []string {
+	raw, _ := args["tools"].([]any)
+	var list []string
+	for _, v := range raw {
+		if name, ok := v.(string); ok && strings.TrimSpace(name) != "" {
+			list = append(list, strings.TrimSpace(name))
+		}
+	}
+	return list
 }
 
 // grantText says what a member may do here, the way the user should hear it
 // before trusting a machine with it.
-func grantText(name string, g Grant) string {
+func grantText(name, role string, g Grant) string {
+	if role == RoleGuest {
+		if len(g.Tools) == 0 {
+			g.Tools = guestTools
+		}
+		g.Forward = false
+	}
 	var b strings.Builder
 	if len(g.Tools) == 0 {
 		fmt.Fprintf(&b, "%s's tasks may use every tool here, including the shell — on a machine where Factor runs as root, that is the whole machine", name)
