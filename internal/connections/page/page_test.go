@@ -1,7 +1,10 @@
 package page
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -74,10 +77,7 @@ func TestServing(t *testing.T) {
 		return w
 	}
 	index := get("/", false)
-	if index.Code != 200 || index.Header().Get("Cache-Control") != "no-cache" ||
-		index.Header().Get("Content-Security-Policy") != "frame-ancestors 'none'" || index.Header().Get("Referrer-Policy") != "no-referrer" {
-		t.Errorf("the page comes as %d with %v", index.Code, index.Header())
-	}
+	guarded(t, index.Result())
 	known := httptest.NewRequest(http.MethodGet, "/", nil)
 	known.Header.Set("If-None-Match", index.Header().Get("ETag"))
 	same := httptest.NewRecorder()
@@ -103,6 +103,71 @@ func TestServing(t *testing.T) {
 	h.ServeHTTP(post, httptest.NewRequest(http.MethodPost, "/", nil))
 	if post.Code != 404 {
 		t.Errorf("a POST answers %d", post.Code)
+	}
+}
+
+// guarded checks the headers that keep other sites out of the page, and an old page
+// from staying after a new one is out.
+func guarded(t *testing.T, r *http.Response) {
+	t.Helper()
+	for name, want := range map[string]string{
+		"Cache-Control": "no-cache", "Content-Security-Policy": "frame-ancestors 'none'", "X-Frame-Options": "DENY",
+		"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cross-Origin-Opener-Policy": "same-origin",
+		"Document-Policy": "force-load-at-top", "Content-Type": "text/html; charset=utf-8",
+	} {
+		if got := r.Header.Get(name); got != want {
+			t.Errorf("the page comes with %s %q, want %q", name, got, want)
+		}
+	}
+	if !strings.Contains(r.Header.Get("Strict-Transport-Security"), "max-age=") || r.Header.Get("ETag") == "" {
+		t.Errorf("the page comes with %v", r.Header)
+	}
+}
+
+// The page that is online is the one built from this tree, byte for byte, whether or not
+// a browser takes it compressed.
+func TestTheLivePage(t *testing.T) {
+	at := os.Getenv("FACTOR_LIVE_PAGE")
+	if at == "" {
+		t.Skip("FACTOR_LIVE_PAGE names no page, like https://go.fctr.app")
+	}
+	site(t)
+	plain := &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, DisableCompression: true}}
+	get := func(client *http.Client, name string) (*http.Response, []byte) {
+		resp, err := client.Get(strings.TrimSuffix(at, "/") + "/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp, body
+	}
+	index, _ := get(plain, "")
+	guarded(t, index)
+	files, err := os.ReadDir(built)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		name := f.Name()
+		if strings.HasSuffix(name, ".gz") {
+			continue
+		}
+		if name == "index.html" {
+			name = ""
+		}
+		want, err := os.ReadFile(filepath.Join(built, cmp.Or(name, "index.html")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, client := range []*http.Client{plain, http.DefaultClient} {
+			if resp, got := get(client, name); !bytes.Equal(got, want) {
+				t.Errorf("/%s is not what this tree builds: %s, %d bytes where %d are due, compressed: %v", name, resp.Status, len(got), len(want), resp.Uncompressed)
+			}
+		}
 	}
 }
 
