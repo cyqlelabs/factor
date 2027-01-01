@@ -514,6 +514,7 @@ func TestAutoFallsBackWhenCamofoxCannotStart(t *testing.T) {
 }
 
 func TestCamofoxEnvKeepsEverythingUnderFactor(t *testing.T) {
+	t.Setenv("WAYLAND_DISPLAY", "wayland-0")
 	cfg := config.BrowserConfig{UserDataDir: "/data/browser", Camofox: config.CamofoxConfig{Port: 9377}}
 	c := newCamofox(cfg, "/home/x/.factor", "/ws", nil)
 	env := strings.Join(c.env("/opt/node/bin/node"), "\n")
@@ -526,6 +527,9 @@ func TestCamofoxEnvKeepsEverythingUnderFactor(t *testing.T) {
 		if !strings.Contains(env, want) {
 			t.Errorf("env lacks %s", want)
 		}
+	}
+	if strings.Contains(env, "WAYLAND_DISPLAY") {
+		t.Error("the browser was handed the user's desktop to open its windows on")
 	}
 }
 
