@@ -296,6 +296,10 @@ func TestGuestRole(t *testing.T) {
 	if !got.Guest || got.Allowed("exec") || got.Allowed(SendToolName) || !got.Allowed("web_search") || got.Allowed("web_fetch") || !got.Allowed(tools.AskToolName) {
 		t.Errorf("guest turn %+v", got)
 	}
+	if list := desk.listText(); strings.Contains(list, "shell") || strings.Contains(list, "and may pass work") ||
+		!strings.Contains(list, "only: ask_user, recall, remember, web_search") {
+		t.Errorf("a guest is listed as %q", list)
+	}
 	if err := desk.Admit(ctx, EncodeKey(visitor.Identity().Public), "", "admin"); err == nil {
 		t.Error("admitted with an unknown role")
 	}

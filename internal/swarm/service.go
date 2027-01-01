@@ -266,7 +266,7 @@ func (s *Service) listText() string {
 		b.WriteString("It has no other members yet.\n")
 	}
 	for _, m := range members {
-		fmt.Fprintf(&b, "- %s (id %s, %s): %s\n", m.Name, m.ID, m.Role, grantText("its", m.Grant))
+		fmt.Fprintf(&b, "- %s (id %s, %s): %s\n", m.Name, m.ID, m.Role, grantText("its", m.Role, m.Grant))
 	}
 	for _, line := range s.externalNames() {
 		fmt.Fprintf(&b, "- %s\n", line)
