@@ -229,6 +229,23 @@ func firstLine(s string) string {
 	return strings.TrimSpace(s)
 }
 
+// errorLine finds the line that says what went wrong in the output of a
+// program that reports its progress first, and redraws it in place.
+func errorLine(s string) string {
+	lines := strings.FieldsFunc(s, func(r rune) bool { return r == '\n' || r == '\r' })
+	last := ""
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if strings.Contains(line, "Error") {
+			return line
+		}
+		if line != "" {
+			last = line
+		}
+	}
+	return last
+}
+
 func download(ctx context.Context, url, dest string, size int64, progress Progress) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {

@@ -531,7 +531,7 @@ func TestCamofoxEnvKeepsEverythingUnderFactor(t *testing.T) {
 
 // The whole path for real: Factor's own installer puts the engine down, the
 // session starts it, and a page is read and clicked through it. It costs a
-// 600 MB download the first time, so it only runs when asked for by name,
+// download of over 1 GB the first time, so it only runs when asked for by name,
 // into the home it is pointed at (the developer's own by default, so the
 // download happens once).
 func TestLiveCamofoxReadsARealPage(t *testing.T) {

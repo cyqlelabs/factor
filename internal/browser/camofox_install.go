@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -26,14 +27,19 @@ import (
 	"github.com/cyqlelabs/factor/internal/childproc"
 	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/rogpeppe/go-internal/robustio"
+	"golang.org/x/mod/semver"
 )
 
 // The headless engine is an npm package and a Firefox build it downloads on
-// install. Both versions are pinned: a browser that changes under a running
-// install is how a page that read yesterday stops reading today.
+// install. The package is pinned, and so is the driver it talks to the browser
+// with: the package takes any newer one, and from 1.65 the driver speaks a
+// protocol no Camoufox build answers, so every page read back blank. The
+// Firefox build is the newest there is, because the fetcher takes no version.
 const (
 	camofoxPackage = "@askjo/camofox-browser"
 	camofoxVersion = "1.14.0"
+	driverPackage  = "playwright-core"
+	driverVersion  = "1.64.1"
 
 	// nodeVersion is the Node the package is run on when the machine has
 	// none new enough. The package itself wants 22; the floor is where
@@ -119,7 +125,7 @@ func EnsureCamofox(ctx context.Context, home string, progress Progress) (string,
 	}
 	dir := CamofoxDir(home)
 	server := camofoxServer(dir)
-	if _, err := os.Stat(server); err == nil && camoufoxFetched(dir) {
+	if _, err := os.Stat(server); err == nil && camoufoxFetched(dir) && driverFits(dir) {
 		return server, false, nil
 	}
 	node, err := ensureNode(ctx, home, progress)
@@ -129,7 +135,7 @@ func EnsureCamofox(ctx context.Context, home string, progress Progress) (string,
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", false, err
 	}
-	progress("installing Camofox %s (a 300 MB Firefox build downloads with it)", camofoxVersion)
+	progress("installing Camofox %s (its Firefox build is a download of over 1 GB)", camofoxVersion)
 	// Scripts are off. better-sqlite3 ships its bindings prebuilt for every
 	// platform, but it carries a binding.gyp, so npm runs node-gyp on it
 	// anyway — and node-gyp demands a compiler before it finds there is
@@ -137,7 +143,7 @@ func EnsureCamofox(ctx context.Context, home string, progress Progress) (string,
 	// machine without Visual Studio. The one other script is the package's
 	// postinstall, which fetches the browser; that is done below.
 	argv := []string{npmFor(node), "install", "--prefix", dir, "--no-fund", "--no-audit", "--loglevel=error",
-		"--ignore-scripts", camofoxPackage + "@" + camofoxVersion}
+		"--ignore-scripts", camofoxPackage + "@" + camofoxVersion, driverPackage + "@" + driverVersion}
 	env := withNode(append(childproc.Quiet(os.Environ()),
 		"CAMOUFOX_INSTALL_DIR="+camoufoxDir(dir),
 		"npm_config_update_notifier=false",
@@ -157,12 +163,29 @@ func EnsureCamofox(ctx context.Context, home string, progress Progress) (string,
 		// runs after the stand-ins above so it loads wherever impit does not.
 		progress("fetching the Camoufox browser build")
 		fetch := []string{node, filepath.Join(dir, "node_modules", "camoufox-js", "dist", "__main__.js"), "fetch"}
-		if out, err := runCmdEnv(ctx, fetch, env, dir); err != nil || !camoufoxFetched(dir) {
-			return "", false, fmt.Errorf("fetching the Camoufox build failed: %v: %s", err, firstLine(out))
+		out, err := fetchStaged(ctx, fetch, env, dir)
+		if err != nil || !camoufoxFetched(dir) {
+			return "", false, fmt.Errorf("fetching the Camoufox build failed: %v: %s", err, errorLine(out))
 		}
 	}
 	progress("installed Camofox %s", camofoxVersion)
 	return server, true, nil
+}
+
+// fetchStaged runs the fetcher with its temporary files in a folder of
+// Factor's own. The fetcher deletes what it downloaded as it ends, which it
+// does not get to do when Factor stops or reloads halfway, and each fetch cut
+// short left over a gigabyte in the system's temporary folder.
+func fetchStaged(ctx context.Context, argv, env []string, dir string) (string, error) {
+	staging := filepath.Join(dir, "fetch")
+	if err := os.RemoveAll(staging); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(staging, 0o755); err != nil {
+		return "", err
+	}
+	defer func() { _ = os.RemoveAll(staging) }()
+	return runCmdEnv(ctx, argv, append(env, "TMPDIR="+staging, "TMP="+staging, "TEMP="+staging), dir)
 }
 
 // A stand-in replaces a native module the machine cannot load with a pure
@@ -256,6 +279,20 @@ func standIns(ctx context.Context, node, dir string, progress Progress) error {
 func camoufoxFetched(dir string) bool {
 	_, err := os.Stat(filepath.Join(camoufoxDir(dir), "version.json"))
 	return err == nil
+}
+
+// driverFits reports whether the driver installed is one the browser answers.
+// An install from before the driver was pinned has whichever was newest that
+// day; an older one than the pin works and is left alone.
+func driverFits(dir string) bool {
+	data, err := os.ReadFile(filepath.Join(dir, "node_modules", driverPackage, "package.json"))
+	if err != nil {
+		return false
+	}
+	var pkg struct {
+		Version string `json:"version"`
+	}
+	return json.Unmarshal(data, &pkg) == nil && semver.Compare("v"+pkg.Version, "v"+driverVersion) <= 0
 }
 
 // npmFor is the npm that ships beside a node binary. A node found on PATH
