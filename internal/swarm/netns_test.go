@@ -16,6 +16,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/agent"
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/config"
+	"github.com/cyqlelabs/factor/internal/swarm/peer"
 )
 
 // TestNetnsAgent is one agent of the network-namespace checkpoint, run by
@@ -35,7 +36,7 @@ func TestNetnsAgent(t *testing.T) {
 	}
 	// A first call across a delayed network outlasts the waits the other tests
 	// shorten these to.
-	spokenWait, writtenWait, pollEvery, attachWait = shipped.spoken, shipped.written, shipped.poll, shipped.attach
+	spokenWait, writtenWait, pollEvery, peer.AttachWait = shipped.spoken, shipped.written, shipped.poll, shipped.attach
 	svc, err := New(config.SwarmConfig{Enabled: true, Name: role, Rendezvous: os.Getenv("NETNS_RENDEZVOUS"),
 		RemoteTasks: 2, RemoteQueue: 2, LAN: true},
 		t.TempDir(), "netns", replyTurns{reply: func(rt agent.RemoteTurn) string { return role + " saw: " + rt.Content }}, bus.New())
@@ -59,7 +60,7 @@ func TestNetnsAgent(t *testing.T) {
 
 // shipped holds the waits as the product ships them: package variables are
 // set before any init runs, including the one that shortens them for tests.
-var shipped = struct{ spoken, written, poll, attach time.Duration }{spokenWait, writtenWait, pollEvery, attachWait}
+var shipped = struct{ spoken, written, poll, attach time.Duration }{spokenWait, writtenWait, pollEvery, peer.AttachWait}
 
 type netnsRun struct {
 	t   *testing.T
@@ -165,7 +166,7 @@ func (n *netnsRun) timeCalls(peer, name string) timing {
 	// rides that connection and is not cold.
 	n.until("the address fetch from "+name, 30*time.Second, func() bool { return len(n.svc.Book().Read().Peer(peer).Addrs) > 0 })
 	_, _, tunnel := n.svc.net()
-	tunnel.closeIdle()
+	tunnel.CloseIdle()
 	out := timing{Path: "relay", Cold: call("cold").String()}
 	if addr := n.direct(peer); addr != "" {
 		out.Path = "direct " + addr

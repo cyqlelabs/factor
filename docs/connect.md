@@ -9,8 +9,9 @@ No AI provider has to approve anything. The two ends talk
 [A2A](https://a2a-protocol.org) to each other, directly where the network
 allows it, and encrypted end to end always.
 
-This page is the design and the build plan. Nothing here is built yet, apart
-from the swarm it stands on; see [Swarm](swarm.md).
+This page is the design and the build plan. The Status column of each
+[task](#build-plan) says what is built. It stands on the [swarm](swarm.md),
+which is.
 
 ## What you do
 
@@ -207,9 +208,9 @@ first.
 
 ### Phase 0 — Try it on real phones
 
-| # | Task | Done when | Size | Needs |
-|---|---|---|---|---|
-| 1 | **A test page with no Factor behind it.** It shows the request in the link and keeps a real key that the browser refuses to export | A table for iPhone and Android, with ChatGPT, Claude, Gemini, Grok, Perplexity, Copilot, Meta AI, DeepSeek, Qwen and Mistral. For each: does it write the link correctly from the note, tag included; can you tap it; which browser opens, and is it the one a link from Telegram opens; is the key still there after closing the app and after eight days; how long a request survives; and how long the page takes to open on a slow network, at its real size and with the small proof of work the rendezvous asks of a new key | S | — |
+| # | Task | Done when | Size | Needs | Status |
+|---|---|---|---|---|---|
+| 1 | **A test page with no Factor behind it.** It shows the request in the link and keeps a real key that the browser refuses to export | A table for iPhone and Android, with ChatGPT, Claude, Gemini, Grok, Perplexity, Copilot, Meta AI, DeepSeek, Qwen and Mistral. For each: does it write the link correctly from the note, tag included; can you tap it; which browser opens, and is it the one a link from Telegram opens; is the key still there after closing the app and after eight days; how long a request survives; and how long the page takes to open on a slow network, at its real size and with the small proof of work the rendezvous asks of a new key | S | — | Not built |
 
 The phone half of Phase 3 depends on this table. Two results would change it. If
 an app does not make links tappable, its users paste the request into the page. If
@@ -220,30 +221,30 @@ main browser or added to the home screen.
 
 These four fix guests in today's swarm too, and can ship before anything else.
 
-| # | Task | Done when | Size | Needs |
-|---|---|---|---|---|
-| 2 | **Leave your notes out of a guest's turn.** Use the short prompt that calls to strangers already use | A guest's prompt holds nothing from `USER.md`, `AGENT.md`, `instructions/` or the skill list. Everybody else's prompt is byte-identical to today's. A real model asked by a guest for a passport number planted in `USER.md` does not have it | S | — |
-| 3 | **Give each guest its own memory** | Two guests never recall each other's entries. An engine that cannot separate spaces recalls nothing for them | M | — |
-| 4 | **Check the names agents give themselves** | A name is one printable line of at most 40 characters, and a second agent with the same name is told apart | S | — |
-| 5 | **Keep an activity record** in `~/.factor/activity`, one JSON line per event | Inviting, approving, refusing, connecting, changing access, expiring and removing each write a line. So does every request, with the agent, its access at that moment, the tools used, the cost and the outcome. Request text is never written | M | — |
+| # | Task | Done when | Size | Needs | Status |
+|---|---|---|---|---|---|
+| 2 | **Leave your notes out of a guest's turn.** Use the short prompt that calls to strangers already use | A guest's prompt holds nothing from `USER.md`, `AGENT.md`, `instructions/` or the skill list. Everybody else's prompt is byte-identical to today's. A real model asked by a guest for a passport number planted in `USER.md` does not have it | S | — | Not built |
+| 3 | **Give each guest its own memory** | Two guests never recall each other's entries. An engine that cannot separate spaces recalls nothing for them | M | — | Not built |
+| 4 | **Check the names agents give themselves** | A name is one printable line of at most 40 characters, and a second agent with the same name is told apart | S | — | Not built |
+| 5 | **Keep an activity record** in `~/.factor/activity`, one JSON line per event | Inviting, approving, refusing, connecting, changing access, expiring and removing each write a line. So does every request, with the agent, its access at that moment, the tools used, the cost and the outcome. Request text is never written | M | — | Not built |
 
 **Checkpoint:** `go test ./internal/agent ./internal/memory ./internal/swarm ./internal/evals`,
 and the live evals with `FACTOR_LIVE_EVALS=1`.
 
 ### Phase 2 — The door
 
-| # | Task | Done when | Size | Needs |
-|---|---|---|---|---|
-| 6 | **Split out a light client:** identity, link, tunnel and pairing move to `internal/swarm/peer` | `GOOS=js GOARCH=wasm go build` accepts it, and `go list -deps` shows it without the agent loop, tools or providers. It signs through an interface that cannot return the private key. Existing tests pass with only import paths changed | M | — |
-| 7 | **Teach the rendezvous about guests and browsers** (`internal/rendezvous`) | A guest can open a stream only to a full member. It is never sent the roster, which lists every agent: it is told which full members are online and, if removed, gets a signed notice that names only itself. A test reads everything a guest receives and finds no other guest in it. A guest proves its key again every hour. A page at an address named in a flag may connect; today every browser page from another site is refused | M | — |
-| 8 | **Open the door:** a second service in `~/.factor/connections`, with its own code namespace, connected only while an agent is connected or pairing | An outside agent cannot reach a machine in the swarm. Each kind of code is refused by the other kind of pairing. Pairing starts only where a swarm's may, Telegram's `allow_from` included. A connection closes after 15 minutes, and the next one proves the key afresh. An agent joins and reconnects on Factor's pinned key alone: Factor tells it that it was let in, where a swarm's newcomer waits for the roster | M | 6, 7 |
-| 9 | **A question with no turn behind it** (`agent/ask.go`, `agent/loop.go`). Today Factor can only ask while it is answering you, and an agent arrives minutes later | The four digits, typed in that chat, answer it. Anything else you write is an ordinary message, and the question stands. Another subsystem's message never answers it. Two agents waiting at once are told apart by their numbers | M | — |
-| 10 | **The number, and asking before admitting** | No roster lists the agent before you type its number. A test plays somebody in the middle who knows the code, takes the mailbox again and picks its key last: the numbers match no more often than chance. A wrong number, ten minutes of silence, or a restart refuses it. From the microphone, the question opens on the screen; with no screen, pairing says it needs a written chat | M | 8, 9 |
-| 11 | **The `connections` tool:** list, add, allow, extend, remove, activity. An endpoint on the tunnel lets an agent remove itself | Only a turn you started can change anything, and no remote turn is offered it. Every registered tool is marked as grantable, warned or never, and a test fails on one that is not. Disconnecting refuses the agent's next request and cancels what is running, even while the rendezvous is unreachable. A thousand removed agents still fit in the roster | M | 5, 10 |
-| 12 | **Limits per agent:** expiry, daily spending, and redaction | Access past its date is refused, even offline, and leaves the roster when the link returns. Answers, questions and status text all pass the filter, and the record counts what was replaced | M | 11 |
-| 13 | **A fair share for each agent** | Each has one running request, a daily data allowance over both paths, a limit on the size of a request and one on connections. An agent at any limit, its spending cap included, does not stop another. A request waiting on a question holds no shared slot | M | 11 |
-| 14 | **Files access:** a folder limit that travels with the turn | The file tools refuse a path, or a link, that leaves the named folders. Factor's own workspace cannot be named, since it holds your notes and conversations | M | 11 |
-| 15 | **Slow requests and questions back** | A request that outlives its caller puts one line in your last chat, for its end or its question. A question waits 15 minutes, can be answered by request number, and then ends the request with the question as the reason | M | 11 |
+| # | Task | Done when | Size | Needs | Status |
+|---|---|---|---|---|---|
+| 6 | **Split out a light client:** identity, link, tunnel and pairing move to `internal/swarm/peer` | `GOOS=js GOARCH=wasm go build` accepts it, and `go list -deps` shows it without the agent loop, tools or providers. It signs through an interface that cannot return the private key. Existing tests pass with only import paths changed | M | — | Built |
+| 7 | **Teach the rendezvous about guests and browsers** (`internal/rendezvous`) | A guest can open a stream only to a full member. It is never sent the roster, which lists every agent: it is told which full members are online and, if removed, gets a signed notice that names only itself. A test reads everything a guest receives and finds no other guest in it. A guest proves its key again every hour. A page at an address named in a flag may connect; today every browser page from another site is refused | M | — | Not built |
+| 8 | **Open the door:** a second service in `~/.factor/connections`, with its own code namespace, connected only while an agent is connected or pairing | An outside agent cannot reach a machine in the swarm. Each kind of code is refused by the other kind of pairing. Pairing starts only where a swarm's may, Telegram's `allow_from` included. A connection closes after 15 minutes, and the next one proves the key afresh. An agent joins and reconnects on Factor's pinned key alone: Factor tells it that it was let in, where a swarm's newcomer waits for the roster | M | 6, 7 | Not built |
+| 9 | **A question with no turn behind it** (`agent/ask.go`, `agent/loop.go`). Today Factor can only ask while it is answering you, and an agent arrives minutes later | The four digits, typed in that chat, answer it. Anything else you write is an ordinary message, and the question stands. Another subsystem's message never answers it. Two agents waiting at once are told apart by their numbers | M | — | Not built |
+| 10 | **The number, and asking before admitting** | No roster lists the agent before you type its number. A test plays somebody in the middle who knows the code, takes the mailbox again and picks its key last: the numbers match no more often than chance. A wrong number, ten minutes of silence, or a restart refuses it. From the microphone, the question opens on the screen; with no screen, pairing says it needs a written chat | M | 8, 9 | Not built |
+| 11 | **The `connections` tool:** list, add, allow, extend, remove, activity. An endpoint on the tunnel lets an agent remove itself | Only a turn you started can change anything, and no remote turn is offered it. Every registered tool is marked as grantable, warned or never, and a test fails on one that is not. Disconnecting refuses the agent's next request and cancels what is running, even while the rendezvous is unreachable. A thousand removed agents still fit in the roster | M | 5, 10 | Not built |
+| 12 | **Limits per agent:** expiry, daily spending, and redaction | Access past its date is refused, even offline, and leaves the roster when the link returns. Answers, questions and status text all pass the filter, and the record counts what was replaced | M | 11 | Not built |
+| 13 | **A fair share for each agent** | Each has one running request, a daily data allowance over both paths, a limit on the size of a request and one on connections. An agent at any limit, its spending cap included, does not stop another. A request waiting on a question holds no shared slot | M | 11 | Not built |
+| 14 | **Files access:** a folder limit that travels with the turn | The file tools refuse a path, or a link, that leaves the named folders. Factor's own workspace cannot be named, since it holds your notes and conversations | M | 11 | Not built |
+| 15 | **Slow requests and questions back** | A request that outlives its caller puts one line in your last chat, for its end or its question. A question waits 15 minutes, can be answered by request number, and then ends the request with the question as the reason | M | 11 | Not built |
 
 **Checkpoint:** a test client pairs, asks, answers a question, is limited,
 expires and is removed, against a real rendezvous in the same process. A security
@@ -251,15 +252,15 @@ review of the door comes before Phase 3.
 
 ### Phase 3 — Both ways in
 
-| # | Task | Done when | Size | Needs |
-|---|---|---|---|---|
-| 16 | **The commands:** `factor connect CODE`, `factor ask`, `factor connections`, and a skill file that teaches agents to use them | Claude Code, Codex, Gemini CLI and Qwen Code each connect, ask, answer a question, collect a slow answer and disconnect. Where a sandbox blocks the network, as Codex's does by default, the skill tells the agent to ask you to allow the command. None of it starts a Factor agent on that computer | M | 12, 13, 15 |
-| 17 | **A local MCP server,** `factor ask --mcp`: the same actions for agents whose sandbox blocks the network, and for desktop apps with no terminal. It runs on your computer, so no provider has to approve it | Codex sends a request with its default sandbox on. Claude Desktop and Cursor each connect, ask and disconnect | S | 16 |
-| 18 | **The page,** over the relay | A link connects, sends and copies an answer in Chrome, Safari and Firefox. Beside Send, it names the Factor, the agent and its access. An unknown tag is refused, and a second Factor with a name already in use is marked as new. A browser that cannot keep the key from being exported is refused. It opens without a download the second time | M | 1, 7, 12, 13, 15 |
-| 19 | **Harden the page** | What is sent is exactly what was on the screen, hidden characters included. Send does nothing for a second after the page appears, regains focus or its request changes. Requests and answers are drawn as text, never as HTML. The request leaves the address bar on loading. It refuses to run in a frame, and loads nothing from any other site | M | 18 |
-| 20 | **The direct path:** WebRTC in `internal/swarm/peer`, with addresses traded inside the tunnel, and a STUN answer from the rendezvous so each end can learn its own | Behind two separate NATs, the second request goes direct. With UDP blocked, nothing fails and nothing waits. With `connections.direct` off, no address is offered. Factor offers a LAN address only to an agent on the same LAN, and never sends to loopback, or to a private address otherwise. Each agent gets one direct connection. STUN is limited per address | M | 16, 18 |
-| 21 | **A whole conversation in `test/e2e`:** the real gateway and rendezvous, the command, and the page in headless Chrome, with a scripted model | Connect, approve, ask, be asked back, redact, expire and remove all pass in CI, direct and relayed | M | 17, 19, 20 |
-| 22 | **Put it online:** the page at `go.fctr.app`, and the live rendezvous with tasks 7 and 20 | The page has an address of its own, so nothing else on fctr.app can reach its keys. Its host sends the headers that stop framing and foreign scripts, which GitHub Pages cannot; a test reads them from the live address. Two machines building one version get the same bytes, and a daily job compares the live page with them. The rendezvous also answers on port 443, for networks that allow nothing else. Existing swarms stay connected through the update | M | 21 |
+| # | Task | Done when | Size | Needs | Status |
+|---|---|---|---|---|---|
+| 16 | **The commands:** `factor connect CODE`, `factor ask`, `factor connections`, and a skill file that teaches agents to use them | Claude Code, Codex, Gemini CLI and Qwen Code each connect, ask, answer a question, collect a slow answer and disconnect. Where a sandbox blocks the network, as Codex's does by default, the skill tells the agent to ask you to allow the command. None of it starts a Factor agent on that computer | M | 12, 13, 15 | Not built |
+| 17 | **A local MCP server,** `factor ask --mcp`: the same actions for agents whose sandbox blocks the network, and for desktop apps with no terminal. It runs on your computer, so no provider has to approve it | Codex sends a request with its default sandbox on. Claude Desktop and Cursor each connect, ask and disconnect | S | 16 | Not built |
+| 18 | **The page,** over the relay | A link connects, sends and copies an answer in Chrome, Safari and Firefox. Beside Send, it names the Factor, the agent and its access. An unknown tag is refused, and a second Factor with a name already in use is marked as new. A browser that cannot keep the key from being exported is refused. It opens without a download the second time | M | 1, 7, 12, 13, 15 | Not built |
+| 19 | **Harden the page** | What is sent is exactly what was on the screen, hidden characters included. Send does nothing for a second after the page appears, regains focus or its request changes. Requests and answers are drawn as text, never as HTML. The request leaves the address bar on loading. It refuses to run in a frame, and loads nothing from any other site | M | 18 | Not built |
+| 20 | **The direct path:** WebRTC in `internal/swarm/peer`, with addresses traded inside the tunnel, and a STUN answer from the rendezvous so each end can learn its own | Behind two separate NATs, the second request goes direct. With UDP blocked, nothing fails and nothing waits. With `connections.direct` off, no address is offered. Factor offers a LAN address only to an agent on the same LAN, and never sends to loopback, or to a private address otherwise. Each agent gets one direct connection. STUN is limited per address | M | 16, 18 | Not built |
+| 21 | **A whole conversation in `test/e2e`:** the real gateway and rendezvous, the command, and the page in headless Chrome, with a scripted model | Connect, approve, ask, be asked back, redact, expire and remove all pass in CI, direct and relayed | M | 17, 19, 20 | Not built |
+| 22 | **Put it online:** the page at `go.fctr.app`, and the live rendezvous with tasks 7 and 20 | The page has an address of its own, so nothing else on fctr.app can reach its keys. Its host sends the headers that stop framing and foreign scripts, which GitHub Pages cannot; a test reads them from the live address. Two machines building one version get the same bytes, and a daily job compares the live page with them. The rendezvous also answers on port 443, for networks that allow nothing else. Existing swarms stay connected through the update | M | 21 | Not built |
 
 Task 1 puts a test page online, and task 22 changes the live server, so each
 waits for its own go-ahead. Task 22 also waits for a security review of the page.
@@ -272,10 +273,10 @@ disconnected. The same with ChatGPT and Gemini, on free accounts.
 
 ### Phase 4 — Companies and newcomers
 
-| # | Task | Done when | Size | Needs |
-|---|---|---|---|---|
-| 23 | **Run it all yourself,** and export the record | `factor rendezvous` also serves the page, and one guide takes a company from nothing to both on its own address. `factor activity --json` prints the record for a log collector | M | 22 |
-| 24 | **A page to send people to,** `fctr.app/connect`, in all six languages | It shows the phone and computer steps, with one line to paste for each command-line agent | M | 22 |
+| # | Task | Done when | Size | Needs | Status |
+|---|---|---|---|---|---|
+| 23 | **Run it all yourself,** and export the record | `factor rendezvous` also serves the page, and one guide takes a company from nothing to both on its own address. `factor activity --json` prints the record for a log collector | M | 22 | Not built |
+| 24 | **A page to send people to,** `fctr.app/connect`, in all six languages | It shows the phone and computer steps, with one line to paste for each command-line agent | M | 22 | Not built |
 
 ## Measured
 

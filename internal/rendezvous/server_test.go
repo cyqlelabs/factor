@@ -16,7 +16,8 @@ import (
 
 	"nhooyr.io/websocket"
 
-	"github.com/cyqlelabs/factor/internal/swarm"
+	"github.com/cyqlelabs/factor/internal/swarm/peer"
+	"github.com/cyqlelabs/factor/internal/swarm/wire"
 )
 
 // online starts a link for id in swarm (or none) and waits for it.
@@ -37,9 +38,9 @@ func newRig(t *testing.T) *rig {
 	return &rig{t: t, srv: srv, url: "ws" + strings.TrimPrefix(hs.URL, "http")}
 }
 
-func (r *rig) online(t *testing.T, id *swarm.Identity, swarmID string) *swarm.Link {
+func (r *rig) online(t *testing.T, id *peer.Identity, swarmID string) *peer.Link {
 	t.Helper()
-	l := swarm.NewLink(r.url, id, func() string { return swarmID })
+	l := peer.NewLink(r.url, id, func() string { return swarmID })
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go l.Run(ctx)
@@ -53,12 +54,12 @@ func (r *rig) online(t *testing.T, id *swarm.Identity, swarmID string) *swarm.Li
 }
 
 // pairOf commits a roster holding a and b, and brings both online on it.
-func pairOf(t *testing.T, r *rig) (a, b *swarm.Identity, la, lb *swarm.Link) {
+func pairOf(t *testing.T, r *rig) (a, b *peer.Identity, la, lb *peer.Link) {
 	t.Helper()
-	a, _ = swarm.NewIdentity()
-	b, _ = swarm.NewIdentity()
-	g := swarm.Genesis(a, swarm.NewSwarmID(), r.url)
-	two := g.Next(a, func(x *swarm.Roster) { x.Add(swarm.EncodeKey(b.Public), swarm.RoleMember) })
+	a, _ = peer.NewIdentity()
+	b, _ = peer.NewIdentity()
+	g := wire.Genesis(a, wire.NewSwarmID(), r.url)
+	two := g.Next(a, func(x *wire.Roster) { x.Add(wire.EncodeKey(b.Public), wire.RoleMember) })
 	if err := r.srv.store.Commit(g); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +136,7 @@ func TestStreamDeadlinesAndRemoteClose(t *testing.T) {
 func TestRelayRefusesOutsidersAndTheOffline(t *testing.T) {
 	r := newRig(t)
 	_, b, la, _ := pairOf(t, r)
-	stranger, _ := swarm.NewIdentity()
+	stranger, _ := peer.NewIdentity()
 	ls := r.online(t, stranger, "")
 	if _, err := ls.Dial(context.Background(), b.ID); err == nil || !strings.Contains(err.Error(), "not on a roster") {
 		t.Errorf("a key on no roster relayed: %v", err)
@@ -143,7 +144,7 @@ func TestRelayRefusesOutsidersAndTheOffline(t *testing.T) {
 	if _, err := la.Dial(context.Background(), stranger.ID); err == nil {
 		t.Error("relayed to a key outside the swarm")
 	}
-	offline, _ := swarm.NewIdentity()
+	offline, _ := peer.NewIdentity()
 	if _, err := la.Dial(context.Background(), offline.ID); err == nil {
 		t.Error("relayed to an agent that is not online")
 	}
@@ -159,7 +160,7 @@ func TestRelayRefusesOutsidersAndTheOffline(t *testing.T) {
 	if _, err := ls.Fetch(ctx, ""); err == nil {
 		t.Error("a stranger fetched a roster")
 	}
-	if _, err := la.Request(ctx, swarm.Control{Type: "dance"}); err == nil {
+	if _, err := la.Request(ctx, wire.Control{Type: "dance"}); err == nil {
 		t.Error("an unknown request was answered")
 	}
 }
@@ -183,24 +184,24 @@ func TestDailyQuotaEndsTheStream(t *testing.T) {
 func TestHandshakeRefusals(t *testing.T) {
 	r := newRig(t)
 	r.srv.cfg.WorkBits = 30 // more than a test will ever pay
-	id, _ := swarm.NewIdentity()
+	id, _ := peer.NewIdentity()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	ws, _, err := websocket.Dial(ctx, r.url+"/v1/agent", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ch swarm.Control
+	var ch wire.Control
 	_, data, _ := ws.Read(ctx)
 	_ = json.Unmarshal(data, &ch)
 	// A signature over the wrong nonce.
-	hello, _ := json.Marshal(swarm.Control{Type: swarm.CtlHello, Key: swarm.EncodeKey(id.Public), Sig: id.SignHello("other")})
+	hello, _ := json.Marshal(wire.Control{Type: wire.CtlHello, Key: wire.EncodeKey(id.Public), Sig: id.SignHello("other")})
 	_ = ws.Write(ctx, websocket.MessageText, hello)
 	if _, _, err := ws.Read(ctx); err == nil {
 		t.Error("a forged hello was welcomed")
 	}
 	// A new key that skips the work.
-	l := swarm.NewLink(r.url, id, func() string { return "" })
+	l := peer.NewLink(r.url, id, func() string { return "" })
 	go func() {
 		l.Run(ctx)
 	}()
@@ -215,7 +216,7 @@ func TestHandshakeRefusals(t *testing.T) {
 	}
 	_, data, _ = ws2.Read(ctx)
 	_ = json.Unmarshal(data, &ch)
-	hello, _ = json.Marshal(swarm.Control{Type: swarm.CtlHello, Key: swarm.EncodeKey(id.Public), Sig: id.SignHello(ch.Nonce)})
+	hello, _ = json.Marshal(wire.Control{Type: wire.CtlHello, Key: wire.EncodeKey(id.Public), Sig: id.SignHello(ch.Nonce)})
 	_ = ws2.Write(ctx, websocket.MessageText, hello)
 	if _, _, err := ws2.Read(ctx); err == nil {
 		t.Error("a new key that skipped the work was welcomed")
@@ -224,14 +225,14 @@ func TestHandshakeRefusals(t *testing.T) {
 	// A removed member is refused outright, once its link has paid a bar it
 	// is willing to.
 	r.srv.cfg.WorkBits = 8
-	a, _ := swarm.NewIdentity()
-	g := swarm.Genesis(a, swarm.NewSwarmID(), r.url)
+	a, _ := peer.NewIdentity()
+	g := wire.Genesis(a, wire.NewSwarmID(), r.url)
 	_ = r.srv.store.Commit(g)
-	two := g.Next(a, func(x *swarm.Roster) { x.Add(swarm.EncodeKey(id.Public), swarm.RoleMember) })
+	two := g.Next(a, func(x *wire.Roster) { x.Add(wire.EncodeKey(id.Public), wire.RoleMember) })
 	_ = r.srv.store.Commit(two)
-	three := two.Next(a, func(x *swarm.Roster) { x.Remove(swarm.EncodeKey(id.Public)) })
+	three := two.Next(a, func(x *wire.Roster) { x.Remove(wire.EncodeKey(id.Public)) })
 	_ = r.srv.store.Commit(three)
-	gone := swarm.NewLink(r.url, id, func() string { return g.Swarm })
+	gone := peer.NewLink(r.url, id, func() string { return g.Swarm })
 	go gone.Run(ctx)
 	if state := stateWith(gone, "removed"); gone.Online() || !strings.Contains(state, "removed") {
 		t.Errorf("a removed agent: %q", state)
@@ -240,7 +241,7 @@ func TestHandshakeRefusals(t *testing.T) {
 
 // stateWith waits for a link's state to mention want, and returns the state
 // it ended on.
-func stateWith(l *swarm.Link, want string) string {
+func stateWith(l *peer.Link, want string) string {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		state, _ := l.Status()
@@ -258,11 +259,11 @@ func TestCommitRules(t *testing.T) {
 	defer cancel()
 	head, _ := la.Fetch(ctx, "")
 	// A roster signed by someone else cannot be committed by this agent.
-	byB := head.Next(b, func(*swarm.Roster) {})
+	byB := head.Next(b, func(*wire.Roster) {})
 	if err := la.Commit(ctx, byB); err == nil {
 		t.Error("committed a roster another member signed")
 	}
-	stale := head.Next(a, func(*swarm.Roster) {})
+	stale := head.Next(a, func(*wire.Roster) {})
 	stale.Epoch = 9
 	stale.Sign(a)
 	if err := la.Commit(ctx, stale); err == nil || !strings.Contains(err.Error(), "epoch 2") {
@@ -323,9 +324,9 @@ func TestBrokenStoreFiles(t *testing.T) {
 	if _, err := OpenStore(dir, true); err != nil {
 		t.Fatal(err)
 	}
-	a, _ := swarm.NewIdentity()
-	g := swarm.Genesis(a, swarm.NewSwarmID(), "")
-	other := swarm.Genesis(a, swarm.NewSwarmID(), "")
+	a, _ := peer.NewIdentity()
+	g := wire.Genesis(a, wire.NewSwarmID(), "")
+	other := wire.Genesis(a, wire.NewSwarmID(), "")
 	_ = os.WriteFile(filepath.Join(dir, "rosters", g.Swarm+".json"), []byte("{broken"), 0o600)
 	data, _ := json.Marshal(other)
 	_ = os.WriteFile(filepath.Join(dir, "rosters", "aaaa.json"), data, 0o600)

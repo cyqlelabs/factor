@@ -25,6 +25,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/memory"
 	"github.com/cyqlelabs/factor/internal/provider"
 	"github.com/cyqlelabs/factor/internal/swarm"
+	"github.com/cyqlelabs/factor/internal/swarm/peer"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
 
@@ -164,7 +165,7 @@ func (o *Options) defaults() {
 				return "", err
 			}
 			defer svc.Close()
-			ctx, cancel := context.WithTimeout(ctx, swarm.CodeTTL)
+			ctx, cancel := context.WithTimeout(ctx, peer.CodeTTL)
 			defer cancel()
 			return svc.JoinByCode(ctx, cmp.Or(cfg.Rendezvous, config.DefaultRendezvous), show)
 		}
@@ -2410,7 +2411,7 @@ func (w *wiz) stepSwarm(ctx context.Context) error {
 		var jerr error
 		sponsor, jerr = w.opts.JoinSwarm(ctx, w.cfg.Swarm, func(code string) {
 			w.ui.printf("\n    code  %s   (tell a member: \"join the swarm\", then this code)\n\n",
-				w.ui.style(ansiBold, swarm.WrittenCode(code)))
+				w.ui.style(ansiBold, peer.WrittenCode(code)))
 		})
 		return jerr
 	})

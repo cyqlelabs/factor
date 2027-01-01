@@ -10,6 +10,7 @@ import (
 
 	"github.com/cyqlelabs/factor/internal/agent"
 	"github.com/cyqlelabs/factor/internal/bus"
+	"github.com/cyqlelabs/factor/internal/swarm/peer"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
 
@@ -41,13 +42,13 @@ func TestPairingByInvite(t *testing.T) {
 	r := newRelay(t)
 	desk, home := r.agent("desk", echo("desk")), r.agent("home box", echo("home"))
 	code, done := invite(t, desk)
-	if _, err := NormalizeCode(code); err != nil {
+	if _, err := peer.NormalizeCode(code); err != nil {
 		t.Fatalf("the code %q does not parse: %v", code, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	start := time.Now()
-	name, err := home.Join(ctx, SpokenCode(code), "")
+	name, err := home.Join(ctx, peer.SpokenCode(code), "")
 	if err != nil {
 		t.Fatalf("join: %v", err)
 	}
@@ -96,7 +97,7 @@ func TestPairingTVStyle(t *testing.T) {
 		name, err := fresh.JoinByCode(ctx, r.url, func(code string) { codes <- code })
 		joined <- result{name, err}
 	}()
-	name, err := desk.Join(ctx, WrittenCode(<-codes), "")
+	name, err := desk.Join(ctx, peer.WrittenCode(<-codes), "")
 	if err != nil || name != "new box" {
 		t.Fatalf("the member entering the code: %q %v", name, err)
 	}
@@ -112,7 +113,7 @@ func TestWrongCodeBurnsTheMailbox(t *testing.T) {
 	r := newRelay(t)
 	desk, home := r.agent("desk", echo("desk")), r.agent("home", echo("home"))
 	code, done := invite(t, desk)
-	n, p, _ := codeParts(code)
+	n, p, _ := strings.Cut(code, "-")
 	wrong := n + "-" + p[:7] + string('0'+(p[7]-'0'+1)%10)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -208,16 +209,16 @@ func TestPairingThroughTheTool(t *testing.T) {
 		t.Fatalf("invite: %q", res.ForLLM)
 	}
 	msg := outbound(t, deskBus)
-	code, err := NormalizeCode(msg.Content)
+	code, err := peer.NormalizeCode(msg.Content)
 	if err != nil || msg.ChatID != "7" {
 		t.Fatalf("the code went out as %+v (%v)", msg, err)
 	}
-	if strings.Contains(res.ForLLM, WrittenCode(code)) || strings.Contains(res.ForLLM, code) {
+	if strings.Contains(res.ForLLM, peer.WrittenCode(code)) || strings.Contains(res.ForLLM, code) {
 		t.Fatal("the code reached the model")
 	}
 
 	// The new machine asks for the code itself and never shows it to the model.
-	asker := &scriptedAsk{answer: SpokenCode(code)}
+	asker := &scriptedAsk{answer: peer.SpokenCode(code)}
 	home.SetAsker(func(context.Context) tools.Asker { return asker })
 	res = home.Tools()[1].Execute(ctx, map[string]any{"action": "join", "question": "¿Cuál es el código?"})
 	if res.IsError || !strings.Contains(res.ForLLM, `"desk"`) {

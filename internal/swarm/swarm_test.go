@@ -17,6 +17,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/cyqlelabs/factor/internal/cost"
 	"github.com/cyqlelabs/factor/internal/provider"
+	"github.com/cyqlelabs/factor/internal/swarm/peer"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
 
@@ -25,7 +26,7 @@ func init() {
 	spokenWait = 300 * time.Millisecond
 	writtenWait = 300 * time.Millisecond
 	pollEvery = 50 * time.Millisecond
-	attachWait = 500 * time.Millisecond
+	peer.AttachWait = 500 * time.Millisecond
 }
 
 // fakeTurns stands in for the agent loop.

@@ -31,7 +31,7 @@ func (s *Service) Found(ctx context.Context) error {
 	if err := link.WaitOnline(ctx); err != nil {
 		s.dropIfAlone()
 		return fmt.Errorf("the rendezvous at %s is not reachable (%w); if the user runs their own, set swarm.rendezvous "+
-			"to its address", link.url, err)
+			"to its address", link.URL(), err)
 	}
 	id := NewSwarmID()
 	if err := s.book.Update(func(st *State) error {
@@ -40,7 +40,7 @@ func (s *Service) Found(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	return s.commit(ctx, Genesis(s.id, id, link.url))
+	return s.commit(ctx, Genesis(s.id, id, link.URL()))
 }
 
 // Admit puts a new member on the roster under the name this agent will call

@@ -1,4 +1,4 @@
-package swarm
+package peer
 
 import (
 	"context"
@@ -25,23 +25,21 @@ import (
 	"github.com/cyqlelabs/factor/internal/swarm/wire"
 )
 
-// pairAppID namespaces Factor's mailboxes on a rendezvous.
-const pairAppID = "fctr.app/swarm/pair/v1"
-
 // CodeTTL is how long a pairing code works.
 const CodeTTL = 10 * time.Minute
 
-// attachWait bounds claiming a code's mailbox.
-var attachWait = 5 * time.Second
+// AttachWait bounds claiming a code's mailbox. It is a variable so the tests
+// need not sit out a code nobody is waiting under.
+var AttachWait = 5 * time.Second
 
 // errWrongCode is a pairing whose two sides did not hold the same code.
 var errWrongCode = errors.New("the code did not match; it is used up now, so make a new one")
 
-// envelope is what each side of a pairing tells the other, encrypted under
+// Envelope is what each side of a pairing tells the other, encrypted under
 // the key SPAKE2 agreed from the code. Proof is the agent's signature over
 // this pairing's transcript: it shows the sender holds the key it names,
 // bound to this exchange and no other.
-type envelope struct {
+type Envelope struct {
 	Key   string `json:"key"`
 	Name  string `json:"name"`
 	Proof string `json:"proof"`
@@ -50,14 +48,17 @@ type envelope struct {
 	Rendezvous string `json:"rendezvous,omitempty"`
 }
 
-// pairing is one side of a pairing in progress, in a mailbox on the
+// Pairing is one side of a pairing in progress, in a mailbox on the
 // rendezvous.
-type pairing struct {
+type Pairing struct {
+	// Code is what the other side enters to meet this one.
+	Code string
+
 	rc    *rendezvous.Client
 	stop  context.CancelFunc
+	app   string
 	side  string
 	other string
-	code  string
 	msgs  <-chan rendezvous.MailboxEvent
 }
 
@@ -78,7 +79,7 @@ func httpBase(base string) string {
 // long as the context it connected with lives, so the connection gets the
 // code's lifetime rather than the caller's — an invite returns long before
 // the other machine answers — and stop ends it.
-func openMailbox(ctx context.Context, base string) (rc *rendezvous.Client, side string, stop context.CancelFunc, err error) {
+func openMailbox(ctx context.Context, base, app string) (rc *rendezvous.Client, side string, stop context.CancelFunc, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpBase(base)+"/v1/work", nil)
 	if err != nil {
 		return nil, "", nil, err
@@ -103,7 +104,7 @@ func openMailbox(ctx context.Context, base string) (rc *rendezvous.Client, side 
 	_, _ = rand.Read(raw)
 	side = hex.EncodeToString(raw)
 	u := strings.TrimRight(base, "/") + "/v1/mailbox?work=" + url.QueryEscape(challenge.Nonce+"~"+work)
-	rc = rendezvous.NewClient(u, side, pairAppID)
+	rc = rendezvous.NewClient(u, side, app)
 	life, stop := context.WithTimeout(context.Background(), CodeTTL+time.Minute)
 	connected := make(chan error, 1)
 	go func() {
@@ -133,9 +134,11 @@ func newPassword() string {
 	return b.String()
 }
 
-// makeCode allocates a mailbox and makes the code that finds it.
-func makeCode(ctx context.Context, base string) (*pairing, error) {
-	rc, side, stop, err := openMailbox(ctx, base)
+// MakeCode allocates a mailbox and makes the code that finds it. app names the
+// kind of pairing: each kind has mailboxes of its own on the rendezvous, so a
+// code for one is unknown to the others.
+func MakeCode(ctx context.Context, base, app string) (*Pairing, error) {
+	rc, side, stop, err := openMailbox(ctx, base, app)
 	if err != nil {
 		return nil, err
 	}
@@ -144,36 +147,36 @@ func makeCode(ctx context.Context, base string) (*pairing, error) {
 		stop()
 		return nil, fmt.Errorf("could not allocate a pairing code: %w", err)
 	}
-	p := &pairing{rc: rc, stop: stop, side: side, code: nameplate + "-" + newPassword()}
+	p := &Pairing{rc: rc, stop: stop, app: app, side: side, Code: nameplate + "-" + newPassword()}
 	p.msgs = rc.MsgChan(context.Background())
 	return p, nil
 }
 
-// takeCode opens the mailbox a code names.
-func takeCode(ctx context.Context, base, code string) (*pairing, error) {
+// TakeCode opens the mailbox a code names.
+func TakeCode(ctx context.Context, base, app, code string) (*Pairing, error) {
 	nameplate, password, err := codeParts(code)
 	if err != nil {
 		return nil, err
 	}
-	rc, side, stop, err := openMailbox(ctx, base)
+	rc, side, stop, err := openMailbox(ctx, base, app)
 	if err != nil {
 		return nil, err
 	}
 	// The client never reports a refused claim, it only waits for the reply
 	// that will not come; a code the rendezvous holds answers in a moment.
-	actx, cancel := context.WithTimeout(ctx, attachWait)
+	actx, cancel := context.WithTimeout(ctx, AttachWait)
 	defer cancel()
 	if err := rc.AttachMailbox(actx, nameplate); err != nil {
 		stop()
 		return nil, fmt.Errorf("no pairing is waiting under that code: %w", err)
 	}
-	p := &pairing{rc: rc, stop: stop, side: side, code: nameplate + "-" + password}
+	p := &Pairing{rc: rc, stop: stop, app: app, side: side, Code: nameplate + "-" + password}
 	p.msgs = rc.MsgChan(context.Background())
 	return p, nil
 }
 
 // next waits for the other side's message in a phase.
-func (p *pairing) next(ctx context.Context, phase string) (string, error) {
+func (p *Pairing) next(ctx context.Context, phase string) (string, error) {
 	for {
 		select {
 		case ev, ok := <-p.msgs:
@@ -213,48 +216,48 @@ func transcript(key []byte) []byte {
 	return sum[:]
 }
 
-// exchange runs SPAKE2 over the mailbox and swaps envelopes. A wrong code
+// Exchange runs SPAKE2 over the mailbox and swaps envelopes. A wrong code
 // fails on both sides and burns the mailbox, so it gives no second guess.
-func (p *pairing) exchange(ctx context.Context, id *Identity, mine envelope) (envelope, error) {
+func (p *Pairing) Exchange(ctx context.Context, id *Identity, mine Envelope) (Envelope, error) {
 	ctx, cancel := context.WithTimeout(ctx, CodeTTL)
 	defer cancel()
-	spake := gospake2.SPAKE2Symmetric(gospake2.NewPassword(p.code), gospake2.NewIdentityS(pairAppID))
+	spake := gospake2.SPAKE2Symmetric(gospake2.NewPassword(p.Code), gospake2.NewIdentityS(p.app))
 	if err := p.rc.AddMessage(ctx, "pake", hex.EncodeToString(spake.Start())); err != nil {
-		return envelope{}, err
+		return Envelope{}, err
 	}
 	body, err := p.next(ctx, "pake")
 	if err != nil {
-		return envelope{}, err
+		return Envelope{}, err
 	}
 	other, err := hex.DecodeString(body)
 	if err != nil {
-		return envelope{}, p.fail(errors.New("the other machine sent a malformed key exchange"))
+		return Envelope{}, p.Fail(errors.New("the other machine sent a malformed key exchange"))
 	}
 	key, err := spake.Finish(other)
 	if err != nil {
-		return envelope{}, p.fail(errWrongCode)
+		return Envelope{}, p.Fail(errWrongCode)
 	}
-	mine.Key = EncodeKey(id.Public)
+	mine.Key = wire.EncodeKey(id.Public)
 	mine.Proof = base64.StdEncoding.EncodeToString(id.Sign(transcript(key)))
 	sealed, err := seal(key, p.side, mine)
 	if err != nil {
-		return envelope{}, err
+		return Envelope{}, err
 	}
 	if err := p.rc.AddMessage(ctx, "envelope", sealed); err != nil {
-		return envelope{}, err
+		return Envelope{}, err
 	}
 	if body, err = p.next(ctx, "envelope"); err != nil {
-		return envelope{}, err
+		return Envelope{}, err
 	}
 	theirs, err := open(key, p.peerSide(), body)
 	if err != nil {
-		return envelope{}, p.fail(err)
+		return Envelope{}, p.Fail(err)
 	}
 	return theirs, nil
 }
 
 // seal encrypts an envelope under the key one side sends with.
-func seal(key []byte, side string, env envelope) (string, error) {
+func seal(key []byte, side string, env Envelope) (string, error) {
 	aead, err := sealer(key, side)
 	if err != nil {
 		return "", err
@@ -267,42 +270,42 @@ func seal(key []byte, side string, env envelope) (string, error) {
 
 // open decrypts the other side's envelope and checks its proof. Anything
 // that does not open was sealed under another code.
-func open(key []byte, side, body string) (envelope, error) {
+func open(key []byte, side, body string) (Envelope, error) {
 	sealed, err := hex.DecodeString(body)
 	aead, serr := sealer(key, side)
 	if err != nil || serr != nil || len(sealed) < aead.NonceSize() {
-		return envelope{}, errWrongCode
+		return Envelope{}, errWrongCode
 	}
 	plain, err := aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], nil)
 	if err != nil {
-		return envelope{}, errWrongCode
+		return Envelope{}, errWrongCode
 	}
-	var env envelope
+	var env Envelope
 	if err := json.Unmarshal(plain, &env); err != nil {
-		return envelope{}, errors.New("the other machine sent a malformed envelope")
+		return Envelope{}, errors.New("the other machine sent a malformed envelope")
 	}
-	pub, err := DecodeKey(env.Key)
+	pub, err := wire.DecodeKey(env.Key)
 	sig, serr := base64.StdEncoding.DecodeString(env.Proof)
 	if err != nil || serr != nil || !ed25519.Verify(pub, transcript(key), sig) {
-		return envelope{}, errors.New("the other machine could not prove it holds the key it sent")
+		return Envelope{}, errors.New("the other machine could not prove it holds the key it sent")
 	}
 	return env, nil
 }
 
 // peerSide is the other side's id, read off its key exchange: a mailbox
 // carries exactly two sides.
-func (p *pairing) peerSide() string { return p.other }
+func (p *Pairing) peerSide() string { return p.other }
 
-// fail closes the mailbox the way that burns it, and returns err.
-func (p *pairing) fail(err error) error {
+// Fail closes the mailbox the way that burns it, and returns err.
+func (p *Pairing) Fail(err error) error {
 	p.close(rendezvous.Scary)
 	return err
 }
 
-// done releases the mailbox after a pairing that worked.
-func (p *pairing) done() { p.close(rendezvous.Happy) }
+// Done releases the mailbox after a pairing that worked.
+func (p *Pairing) Done() { p.close(rendezvous.Happy) }
 
-func (p *pairing) close(mood rendezvous.Mood) {
+func (p *Pairing) close(mood rendezvous.Mood) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = p.rc.Close(ctx, mood)

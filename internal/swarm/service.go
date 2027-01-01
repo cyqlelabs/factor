@@ -1,3 +1,6 @@
+// Package swarm joins Factor agents on any machines into one swarm that hands
+// work around over A2A (docs/swarm.md): who belongs, what each member may do
+// here, the tasks this agent sends, and the turns other agents start.
 package swarm
 
 import (
@@ -15,6 +18,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/cyqlelabs/factor/internal/machine"
+	"github.com/cyqlelabs/factor/internal/swarm/peer"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
 
@@ -84,7 +88,7 @@ func Dir() string { return filepath.Join(config.Home(), "swarm") }
 
 // New opens this agent's swarm state in dir, making its key on first use.
 func New(cfg config.SwarmConfig, dir, version string, turns Turns, b *bus.MessageBus) (*Service, error) {
-	id, err := LoadIdentity(dir)
+	id, err := peer.LoadIdentity(dir)
 	if err != nil {
 		return nil, fmt.Errorf("swarm identity: %w", err)
 	}
@@ -171,7 +175,7 @@ func (s *Service) tlsPeer(r *http.Request) (string, bool) {
 	if r.TLS == nil {
 		return "", false
 	}
-	peer, ok := PeerID(*r.TLS)
+	peer, ok := peer.PeerID(*r.TLS)
 	if !ok || !s.book.Read().Roster.Has(peer) {
 		return "", false
 	}

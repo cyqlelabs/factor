@@ -185,7 +185,7 @@ func (s *Service) discover(peer string) {
 			lan.mu.Lock()
 			lan.good[peer] = addr
 			lan.mu.Unlock()
-			tunnel.closeIdle()
+			tunnel.CloseIdle()
 			slog.Info("swarm: direct path found", "peer", peer, "addr", addr)
 			return
 		}
