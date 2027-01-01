@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cyqlelabs/factor/internal/activity"
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/swarm/peer"
 	"github.com/cyqlelabs/factor/internal/tools"
@@ -147,6 +148,7 @@ func (s *Service) Invite(ctx context.Context, role string, deliver func(code str
 		_ = p.Fail(err)
 		return err
 	}
+	s.note(activity.Invited, "", "")
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -154,11 +156,14 @@ func (s *Service) Invite(ctx context.Context, role string, deliver func(code str
 		defer cancel()
 		theirs, err := p.Exchange(ctx, s.id, s.mine())
 		if err != nil {
+			s.note(activity.Refused, "", err.Error())
 			report("", err)
 			return
 		}
 		name, err := s.conclude(ctx, theirs, role)
-		if err == nil {
+		if err != nil {
+			s.note(activity.Refused, "", err.Error())
+		} else {
 			p.Done()
 		}
 		report(name, err)

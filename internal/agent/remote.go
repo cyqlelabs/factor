@@ -37,6 +37,8 @@ type RemoteTurn struct {
 	// Its task reads and writes the guest space alone, whatever it claims
 	// about its room.
 	Guest bool
+	// Used is told each tool the turn ran, from several goroutines at once.
+	Used func(tool string)
 }
 
 type remoteKey struct{}
@@ -44,6 +46,15 @@ type remoteKey struct{}
 func remoteFrom(ctx context.Context) (RemoteTurn, bool) {
 	rt, ok := ctx.Value(remoteKey{}).(RemoteTurn)
 	return rt, ok
+}
+
+// noteRemoteTool tells whoever handed this turn over that it ran a tool. One
+// its grant withheld was refused rather than run.
+func noteRemoteTool(ctx context.Context, name string) {
+	rt, ok := remoteFrom(ctx)
+	if ok && rt.Used != nil && (rt.Allowed == nil || rt.Allowed(name)) {
+		rt.Used(name)
+	}
 }
 
 // RemoteSession is the session key a remote task runs under.

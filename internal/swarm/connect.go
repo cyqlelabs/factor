@@ -13,6 +13,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 
+	"github.com/cyqlelabs/factor/internal/activity"
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/cyqlelabs/factor/internal/swarm/peer"
@@ -200,7 +201,7 @@ func (s *Service) adopt(r *Roster, fromRendezvous bool) {
 	if r == nil {
 		return
 	}
-	var removed []string
+	var added, removed []string
 	var alert string
 	err := s.book.Update(func(st *State) error {
 		v, err := s.judge(st.Roster, st.Joining, r)
@@ -227,6 +228,11 @@ func (s *Service) adopt(r *Roster, fromRendezvous bool) {
 				removed = append(removed, id)
 			}
 		}
+		for _, id := range r.IDs() {
+			if !st.Roster.Has(id) && id != s.id.ID {
+				added = append(added, id)
+			}
+		}
 		st.Roster, st.Rendezvous, st.Joining = r, r.Home, ""
 		if !r.Has(s.id.ID) {
 			// Removed: the roster that says so is no swarm to belong to, and
@@ -240,6 +246,12 @@ func (s *Service) adopt(r *Roster, fromRendezvous bool) {
 		return
 	}
 	s.cutOff(removed)
+	for _, id := range added {
+		s.note(activity.Connected, id, "")
+	}
+	for _, id := range removed {
+		s.note(activity.Removed, id, "")
+	}
 	if alert != "" {
 		s.tell("Membership changes in the swarm are frozen: " + alert + ". The rendezvous may be lying or a removed " +
 			"member may be trying to fork the swarm. The last roster this agent trusted stays in force.")

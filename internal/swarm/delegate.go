@@ -461,7 +461,7 @@ func (s *Service) deliver(d *Delegation) {
 		return
 	}
 	name := s.book.Read().Label(d.Peer)
-	if d.Private && s.turns.AudienceAt(d.Origin.Channel, d.Origin.ChatID) == tools.AudienceShared {
+	if d.Private && s.record.Turns.AudienceAt(d.Origin.Channel, d.Origin.ChatID) == tools.AudienceShared {
 		if !d.Held {
 			s.publish(d, fmt.Sprintf("[system] %s has an answer to %q, but it was produced in private and the room "+
 				"now has company. Say only that you have private details for when the user is alone.", name, d.Request))

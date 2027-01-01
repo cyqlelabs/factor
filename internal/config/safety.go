@@ -67,6 +67,9 @@ func Loosened(from, to *Config) []Loosening {
 	spend("cost.budget.session_usd", "in one conversation", old.SessionUSD, budget.SessionUSD)
 	spend("cost.budget.global_usd", "in all", old.GlobalUSD, budget.GlobalUSD)
 	spend("swarm.member_daily_usd", "by one agent's tasks in a day", from.Swarm.MemberDailyUSD, to.Swarm.MemberDailyUSD)
+	if before, after := from.Connections.LogDays, to.Connections.LogDays; after < before {
+		add("connections.log_days", fmt.Sprintf("what other agents did here is forgotten after %d days, where it was kept for %d", after, before))
+	}
 	// Every cap goes by these: a model that costs nothing never meets one.
 	for _, model := range slices.Sorted(maps.Keys(to.Cost.Prices)) {
 		was, known := from.Cost.Prices[model]

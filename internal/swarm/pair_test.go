@@ -3,11 +3,13 @@ package swarm
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/cyqlelabs/factor/internal/activity"
 	"github.com/cyqlelabs/factor/internal/agent"
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/swarm/peer"
@@ -38,9 +40,25 @@ func invite(t *testing.T, s *Service) (string, chan result) {
 	return <-codes, done
 }
 
+// events is what s has on record about its members, oldest first.
+func events(t *testing.T, log *activity.Log) []string {
+	t.Helper()
+	all, err := log.Since(time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range all {
+		out = append(out, strings.TrimSpace(e.Event+" "+e.Name))
+	}
+	return out
+}
+
 func TestPairingByInvite(t *testing.T) {
 	r := newRelay(t)
 	desk, home := r.agent("desk", echo("desk")), r.agent("home box", echo("home"))
+	log := activity.Open(t.TempDir(), 90)
+	desk.SetActivity(log, nil)
 	code, done := invite(t, desk)
 	if _, err := peer.NormalizeCode(code); err != nil {
 		t.Fatalf("the code %q does not parse: %v", code, err)
@@ -81,6 +99,13 @@ func TestPairingByInvite(t *testing.T) {
 	if res := relaySend(t, desk, "nas", "hi"); !strings.Contains(res.ForLLM, "nas heard hi") {
 		t.Errorf("first to third: %q", res.ForLLM)
 	}
+	if err := desk.Remove(ctx, home.ID()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"invited", "connected home box", "request home box", "connected " + nas.ID()[:8], "removed home box"}
+	if got := events(t, log); !slices.Equal(got, want) {
+		t.Errorf("on record: %q, want %q", got, want)
+	}
 }
 
 func TestPairingTVStyle(t *testing.T) {
@@ -112,6 +137,8 @@ func TestPairingTVStyle(t *testing.T) {
 func TestWrongCodeBurnsTheMailbox(t *testing.T) {
 	r := newRelay(t)
 	desk, home := r.agent("desk", echo("desk")), r.agent("home", echo("home"))
+	log := activity.Open(t.TempDir(), 90)
+	desk.SetActivity(log, nil)
 	code, done := invite(t, desk)
 	n, p, _ := strings.Cut(code, "-")
 	wrong := n + "-" + p[:7] + string('0'+(p[7]-'0'+1)%10)
@@ -122,6 +149,9 @@ func TestWrongCodeBurnsTheMailbox(t *testing.T) {
 	}
 	if res := <-done; res.err == nil {
 		t.Error("the sponsor did not see the failure")
+	}
+	if got := events(t, log); !slices.Equal(got, []string{"invited", "refused"}) {
+		t.Errorf("on record: %q", got)
 	}
 	if _, err := home.Join(ctx, code, ""); err == nil {
 		t.Error("the right code worked after a wrong guess")

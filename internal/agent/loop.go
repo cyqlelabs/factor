@@ -1285,6 +1285,7 @@ func (l *Loop) runTools(ctx context.Context, sessionKey string, tr *trace.Turn, 
 			content = "ERROR: " + content
 		}
 		tr.Tool(name, args, time.Since(started), len(content), result.IsError, result.ForLLM)
+		noteRemoteTool(ctx, name)
 		if ctx.Err() != nil {
 			// Cancelled while the tool was running: an error is then the
 			// cancellation, not a verdict on the tool. Anything else is what

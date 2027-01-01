@@ -52,8 +52,10 @@ func TestProcessRemoteIsNotAPersonsTurn(t *testing.T) {
 	withSharedSpace(h)
 	h.registry.Register(tools.NewAskTool(nil))
 	asker := &answerAsker{}
+	var used []string
 	reply, err := h.loop.ProcessRemote(context.Background(), RemoteTurn{
 		Peer: "peerid", Name: "desk", Context: "ctx1", Task: "t1", Content: "check it",
+		Used:    func(tool string) { used = append(used, tool) },
 		Ask:     asker,
 		Allowed: func(name string) bool { return name != "probe" },
 	})
@@ -65,6 +67,9 @@ func TestProcessRemoteIsNotAPersonsTurn(t *testing.T) {
 	}
 	if len(h.tool.calls) != 0 {
 		t.Error("a withheld tool ran")
+	}
+	if !slices.Equal(used, []string{tools.AskToolName}) {
+		t.Errorf("the tools reported as used are %v", used)
 	}
 	if len(asker.asked) != 1 || asker.asked[0] != "which one?" {
 		t.Errorf("questions went to %v, not the caller", asker.asked)

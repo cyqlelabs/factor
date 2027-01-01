@@ -40,6 +40,7 @@ type Config struct {
 	Trace         TraceConfig                `json:"trace"`
 	Decision      DecisionConfig             `json:"decision"`
 	Swarm         SwarmConfig                `json:"swarm"`
+	Connections   ConnectionsConfig          `json:"connections"`
 
 	// LogLevel is the lowest severity that reaches the log: "debug", "info"
 	// (the default), "warn", or "error". Debug is where the per-decision
@@ -509,6 +510,14 @@ type SwarmConfig struct {
 	Agents map[string]ExternalAgent `json:"agents,omitempty"`
 }
 
+// ConnectionsConfig is what agents made by others may do here once the user
+// lets them in (docs/connect.md).
+type ConnectionsConfig struct {
+	// LogDays is how long the record of what other agents did here is kept,
+	// those of the swarm included.
+	LogDays int `json:"log_days"`
+}
+
 // ExternalAgent is one agent outside the swarm and the grant for what Factor
 // may tell it. Only a turn the user started can reach it.
 type ExternalAgent struct {
@@ -809,7 +818,8 @@ func Default() *Config {
 			MinConfidence: 0.6,
 			CacheEntries:  512,
 		},
-		Swarm: SwarmConfig{Enabled: true, RemoteTasks: 1, RemoteQueue: 1, MemberDailyUSD: 1},
+		Swarm:       SwarmConfig{Enabled: true, RemoteTasks: 1, RemoteQueue: 1, MemberDailyUSD: 1},
+		Connections: ConnectionsConfig{LogDays: 90},
 	}
 }
 
@@ -971,6 +981,9 @@ func (c *Config) normalize() {
 	}
 	if c.Swarm.RemoteQueue < 0 {
 		c.Swarm.RemoteQueue = 0
+	}
+	if c.Connections.LogDays <= 0 {
+		c.Connections.LogDays = 90
 	}
 	switch c.Cost.Budget.Period {
 	case "day", "month", "total":

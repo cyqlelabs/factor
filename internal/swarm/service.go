@@ -15,6 +15,7 @@ import (
 	"time"
 
 	fa2a "github.com/cyqlelabs/factor/internal/a2a"
+	"github.com/cyqlelabs/factor/internal/activity"
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/cyqlelabs/factor/internal/machine"
@@ -33,7 +34,7 @@ type Service struct {
 	dir     string
 	id      *Identity
 	book    *Book
-	turns   Turns
+	record  Recorder
 	bus     *bus.MessageBus
 	store   *fa2a.Store
 	server  *fa2a.Server
@@ -105,7 +106,7 @@ func New(cfg config.SwarmConfig, dir, version string, turns Turns, b *bus.Messag
 		return nil, err
 	}
 	bg, cancel := context.WithCancel(context.Background())
-	s := &Service{cfg: cfg, dir: dir, id: id, book: book, turns: turns, bus: b, store: store,
+	s := &Service{cfg: cfg, dir: dir, id: id, book: book, record: Recorder{Turns: turns}, bus: b, store: store,
 		deleg: &ledger{dir: delegDir}, version: version, now: time.Now, bg: bg, cancel: cancel,
 		pollEvery: pollEvery, refreshEvery: refreshEvery}
 	s.peerOf = s.tlsPeer
@@ -124,6 +125,28 @@ func New(cfg config.SwarmConfig, dir, version string, turns Turns, b *bus.Messag
 		Push: tunnelPusher{s: s},
 	})
 	return s, nil
+}
+
+// via is how the record names agents that came through the swarm.
+const via = "swarm"
+
+// SetActivity keeps a record of what the other members do here. spent is what a
+// session has cost so far.
+func (s *Service) SetActivity(log *activity.Log, spent func(sessionKey string) float64) {
+	s.record.Log, s.record.Spent = log, spent
+}
+
+// note adds something that happened to a member to the record.
+func (s *Service) note(event, id, reason string) {
+	st := s.book.Read()
+	e := activity.Entry{Via: via, Event: event, Agent: id, Reason: reason}
+	if id != "" {
+		e.Name = st.Label(id)
+	}
+	if m, ok := st.Roster.Member(id); ok {
+		e.Access = grantText("its", m.Role, st.Peer(id).Grant)
+	}
+	s.record.Log.Add(e)
 }
 
 // ID is this agent's id.
