@@ -478,14 +478,19 @@ class Conversation:
     async def _fill_gaps(self) -> None:
         """Stand in for frames the network did not send, or a caller who has
         finished is never seen to have paused, and the room is judged by the
-        sound of the caller alone."""
+        sound of the caller alone. A tick is as long as it took, which on
+        Windows is a tenth more than was asked for, and no longer than two:
+        past that it was this process that stood still, not the network."""
+        last = time.monotonic()
         while True:
             await asyncio.sleep(TICK_S)
-            if time.monotonic() - self._last_frame > GAP_S:
+            now = time.monotonic()
+            passed, last = min(now - last, 2 * TICK_S), now
+            if now - self._last_frame > GAP_S:
                 if self._listener.speaking:
-                    self._filled += TICK_S
+                    self._filled += passed
                 async with self._line:
-                    await self._listener.feed(bytes(int(TICK_S * BYTES_PER_S)))
+                    await self._listener.feed(bytes(int(passed * RATE) * 2))
 
     async def _started(self) -> None:
         self._over_us = self._voice.audible()
