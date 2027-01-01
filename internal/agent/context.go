@@ -53,8 +53,8 @@ func (cb *ContextBuilder) SkillsCatalog() []skills.Skill {
 // SystemPrompt is the stable head of every request: identity, the built-in
 // persona, the user's workspace files, drop-in instructions, the skills
 // catalog, and the operating rules that close it. It takes no arguments
-// because it must not vary — not by turn, not by channel, not by session. Only a
-// call to somebody who is not the user has a head of its own (calledPrompt).
+// because it must not vary — not by turn, not by channel, not by session. Only
+// somebody who is not the user gets a head of their own (guestPrompt).
 //
 // Everything that changes from one turn to the next lives in TurnContext
 // instead. It used to live in the middle of this string, which put a block
@@ -68,12 +68,13 @@ func (cb *ContextBuilder) SystemPrompt() string {
 	return cb.staticPart() + "\n\n" + operatingRules
 }
 
-// calledPrompt is the head of a call Factor placed to somebody who is not the
-// user. It carries how Factor sounds and none of what the user wrote for it:
-// told to keep that to itself, the model still read a doctor's appointment in
-// USER.md out to whoever asked.
-func (cb *ContextBuilder) calledPrompt() string {
-	parts := []string{cb.identity(), coreSoul}
+// guestPrompt is the head of a turn that answers somebody other than the user:
+// a person Factor telephoned, or an agent that is a guest here. It carries how
+// Factor sounds and none of what the user wrote for it: told to keep that to
+// itself, the model still read a doctor's appointment in USER.md out to whoever
+// asked. Where the workspace is names the user too, so it is left out.
+func (cb *ContextBuilder) guestPrompt() string {
+	parts := []string{whoFactorIs, coreSoul}
 	if soul, err := os.ReadFile(filepath.Join(cb.cfg.Agent.Workspace, "SOUL.md")); err == nil && len(soul) > 0 {
 		parts = append(parts, string(soul))
 	}
@@ -414,10 +415,10 @@ func (cb *ContextBuilder) staticPart() string {
 	return cb.cached
 }
 
-func (cb *ContextBuilder) identity() string {
-	return fmt.Sprintf(`You are Factor, a fast, reliable desktop AI agent and companion running on the user's machine.
+const whoFactorIs = "You are Factor, a fast, reliable desktop AI agent and companion running on the user's machine."
 
-Workspace: %s (relative file paths resolve here)`, cb.cfg.Agent.Workspace)
+func (cb *ContextBuilder) identity() string {
+	return fmt.Sprintf("%s\n\nWorkspace: %s (relative file paths resolve here)", whoFactorIs, cb.cfg.Agent.Workspace)
 }
 
 // coreSoul is the persona. It ships in the binary rather than the workspace so

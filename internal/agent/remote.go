@@ -9,7 +9,7 @@ import (
 
 // remoteChannel is the channel a task from another agent runs under. Its
 // session key is a2a:<agent>:<context>, one conversation per A2A context.
-const remoteChannel = "a2a"
+const remoteChannel = tools.RemoteChannel
 
 // RemoteTurn is a task another agent in the swarm handed this one.
 type RemoteTurn struct {

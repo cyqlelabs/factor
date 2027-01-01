@@ -720,15 +720,15 @@ func (l *Loop) runTurn(ctx context.Context, msg bus.InboundMessage, t *turn, out
 			case trigger == "user":
 				// Their own words: a call Factor placed opens with why it was
 				// placed, which the model wrote.
-				l.ambient.StoreExchange(msg.Channel, msg.Audience, msg.Speaker, channel.Said(ctx, msg.Content), account)
+				l.ambient.StoreExchange(msg.Channel, msg.ChatID, msg.Audience, msg.Speaker, channel.Said(ctx, msg.Content), account)
 			case trigger == "cron" && !msg.System:
 				// A scheduled prompt is configuration, the same words every
 				// run. Only what the run found is worth remembering.
-				l.ambient.StoreAgentExchange(msg.Channel, msg.Audience, msg.Speaker, "", account)
+				l.ambient.StoreAgentExchange(msg.Channel, msg.ChatID, msg.Audience, msg.Speaker, "", account)
 			default:
 				// Another agent's words, or a subsystem's, carry none of the
 				// standing a person's do: the engine never prunes a person's.
-				l.ambient.StoreAgentExchange(msg.Channel, msg.Audience, msg.Speaker, msg.Content, account)
+				l.ambient.StoreAgentExchange(msg.Channel, msg.ChatID, msg.Audience, msg.Speaker, msg.Content, account)
 			}
 		}()
 	}
@@ -834,8 +834,8 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 	}
 
 	systemPrompt := l.builder.SystemPrompt()
-	if withSomebodyCalled(in.toolCtx) {
-		systemPrompt = l.builder.calledPrompt()
+	if in.toolCtx.Audience == tools.AudienceGuest {
+		systemPrompt = l.builder.guestPrompt()
 	}
 	// The gap is read before the turn's own message is written, since writing
 	// it is what makes the session recent again.

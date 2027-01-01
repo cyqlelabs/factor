@@ -263,8 +263,8 @@ type MemoryConfig struct {
 	Space         string `json:"space"`
 	SpaceStrategy string `json:"space_strategy"` // origin: conversations write to `space`, cron/job turns to `system_space`, each reading the other as an overlay (needs a smrti with space routing; older engines fall back to single). single: everything in `space`.
 	SystemSpace   string `json:"system_space"`
-	// GuestSpace is the memory space a swarm guest's tasks read and write,
-	// and the only one. Empty leaves guests without memory.
+	// GuestSpace begins the name of the one memory space each guest's tasks
+	// read and write. Empty leaves guests without memory.
 	GuestSpace          string   `json:"guest_space"`
 	SharedSpace         string   `json:"shared_space"` // where a turn somebody else can hear is written and read; a private turn reads it too, a shared turn reads nothing else. Empty disables audience scoping, which makes a channel that reports one refuse to recall rather than recall everything.
 	Personality         string   `json:"personality" env:"FACTOR_MEMORY_PERSONALITY"`

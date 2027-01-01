@@ -185,17 +185,17 @@ func TestSpacePolicyScopes(t *testing.T) {
 		"phone":    mainScope,
 		"":         mainScope,
 	} {
-		got, ok := p.Scope(channel, "")
+		got, ok := p.Scope(channel, "", "")
 		if !reflect.DeepEqual(got, want) || !ok {
 			t.Errorf("Scope(%q) = %+v, %v, want %+v, true", channel, got, ok, want)
 		}
 	}
 
 	single := SpacePolicy{Strategy: "single", Main: "main", System: "system"}
-	if got, ok := single.Scope("cron", ""); !reflect.DeepEqual(got, Scope{}) || !ok {
+	if got, ok := single.Scope("cron", "", ""); !reflect.DeepEqual(got, Scope{}) || !ok {
 		t.Errorf("single-strategy Scope = %+v, %v, want zero, true", got, ok)
 	}
-	if got, ok := (SpacePolicy{}).Scope("cron", ""); !reflect.DeepEqual(got, Scope{}) || !ok {
+	if got, ok := (SpacePolicy{}).Scope("cron", "", ""); !reflect.DeepEqual(got, Scope{}) || !ok {
 		t.Errorf("zero-policy Scope = %+v, %v, want zero, true", got, ok)
 	}
 }
@@ -215,7 +215,7 @@ func TestNewSpacePolicyRejectsUnknownStrategy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if scope, _ := p.Scope("cli", ""); scope.Space != "main" {
+	if scope, _ := p.Scope("cli", "", ""); scope.Space != "main" {
 		t.Errorf("empty strategy should default to origin routing: %+v", p)
 	}
 }
@@ -283,7 +283,7 @@ func TestSkewedEngineSpaceDisablesRouting(t *testing.T) {
 		t.Errorf("recall scope = %+v, want zero against a skewed engine", eng.recallScope)
 	}
 
-	a.StoreExchange("telegram", "", "", "hola", "hola, Nico")
+	a.StoreExchange("telegram", "", "", "", "hola", "hola, Nico")
 	for i, req := range eng.remembered {
 		if req.Space != "" {
 			t.Errorf("remembered[%d].Space = %q, want empty against a skewed engine", i, req.Space)
@@ -294,7 +294,7 @@ func TestSkewedEngineSpaceDisablesRouting(t *testing.T) {
 func TestEngineWithoutSpaceSupportDisablesRouting(t *testing.T) {
 	eng := &scopeEngine{}
 	a := NewAmbient(eng, 5, 0.1, 5, 500, 500, nil, testPolicy())
-	a.StoreExchange("cron", "", "", "job output", "noted")
+	a.StoreExchange("cron", "", "", "", "job output", "noted")
 	for i, req := range eng.remembered {
 		if req.Space != "" {
 			t.Errorf("remembered[%d].Space = %q, want empty against an old engine", i, req.Space)
@@ -327,8 +327,8 @@ func TestStoreExchangeWritesToTheChannelSpace(t *testing.T) {
 	eng := newScopeEngine()
 	a := NewAmbient(eng, 5, 0.1, 5, 500, 500, nil, testPolicy())
 
-	a.StoreExchange("cron", "", "", "job output", "noted")
-	a.StoreExchange("telegram", "", "", "hola", "hola, Nico")
+	a.StoreExchange("cron", "", "", "", "job output", "noted")
+	a.StoreExchange("telegram", "", "", "", "hola", "hola, Nico")
 
 	if len(eng.remembered) != 4 {
 		t.Fatalf("remembered %d requests, want 4", len(eng.remembered))

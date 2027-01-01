@@ -223,8 +223,8 @@ These four fix guests in today's swarm too, and can ship before anything else.
 
 | # | Task | Done when | Size | Needs | Status |
 |---|---|---|---|---|---|
-| 2 | **Leave your notes out of a guest's turn.** Use the short prompt that calls to strangers already use | A guest's prompt holds nothing from `USER.md`, `AGENT.md`, `instructions/` or the skill list. Everybody else's prompt is byte-identical to today's. A real model asked by a guest for a passport number planted in `USER.md` does not have it | S | — | Not built |
-| 3 | **Give each guest its own memory** | Two guests never recall each other's entries. An engine that cannot separate spaces recalls nothing for them | M | — | Not built |
+| 2 | **Leave your notes out of a guest's turn.** Use the short prompt that calls to strangers already use | A guest's prompt holds nothing from `USER.md`, `AGENT.md`, `instructions/` or the skill list. Everybody else's prompt is byte-identical to today's. A real model asked by a guest for a passport number planted in `USER.md` does not have it | S | — | Built |
+| 3 | **Give each guest its own memory** | Two guests never recall each other's entries. An engine that cannot separate spaces recalls nothing for them | M | — | Built |
 | 4 | **Check the names agents give themselves** | A name is one printable line of at most 40 characters, and a second agent with the same name is told apart | S | — | Not built |
 | 5 | **Keep an activity record** in `~/.factor/activity`, one JSON line per event | Inviting, approving, refusing, connecting, changing access, expiring and removing each write a line. So does every request, with the agent, its access at that moment, the tools used, the cost and the outcome. Request text is never written | M | — | Not built |
 

@@ -9,6 +9,7 @@ package memory
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/tools"
@@ -97,8 +98,8 @@ type SpacePolicy struct {
 	// is unavailable, which callers must read as "cannot isolate" rather than
 	// as "isolate into Main".
 	Shared string
-	// Guest is the space a swarm guest's tasks read and write, apart from
-	// everything else. Empty means guests recall nothing.
+	// Guest begins the name of each guest's own space: what one guest's tasks
+	// store, no other guest reads. Empty means guests recall nothing.
 	Guest string
 }
 
@@ -127,8 +128,8 @@ func NewSpacePolicy(strategy, main, system, shared string) (SpacePolicy, error) 
 	return SpacePolicy{Strategy: strategy, Main: main, System: system, Shared: shared}, nil
 }
 
-// WithGuest sets the space a swarm guest's tasks are kept in. It must be a
-// space of its own: shared with any other, a guest would read it.
+// WithGuest sets what the spaces of guests are named after. It must differ
+// from every other space: shared with one, a guest would read it.
 func (p SpacePolicy) WithGuest(space string) (SpacePolicy, error) {
 	if space != "" && (space == p.Main || space == p.System || space == p.Shared) {
 		return p, fmt.Errorf("guest_space %q must differ from space, system_space and shared_space", space)
@@ -142,18 +143,20 @@ func (p SpacePolicy) WithGuest(space string) (SpacePolicy, error) {
 // policy cannot isolate. Serving such a turn from the one space that holds
 // everything is precisely the leak the split exists to prevent, so recall is
 // skipped instead of quietly widened.
-func (p SpacePolicy) Scope(channel, audience string) (Scope, bool) {
+func (p SpacePolicy) Scope(channel, chat, audience string) (Scope, bool) {
 	if p.Strategy == "single" || p.Main == "" || p.System == "" {
 		return Scope{}, !isolated(audience)
 	}
-	// A guest has a space of its own and no window onto any other. Somebody
-	// Factor telephoned has none: that space is read by other people's agents,
-	// and what was said on the call reaches the user as its transcript.
+	// A guest has a space of its own and no window onto any other, the other
+	// guests' included. Only an agent is one: what somebody Factor telephoned
+	// said reaches the user as the call's transcript.
 	if audience == tools.AudienceGuest {
-		if p.Guest == "" || channel == "phone" {
+		peer, _, ok := strings.Cut(chat, ":")
+		if p.Guest == "" || channel != tools.RemoteChannel || !ok || peer == "" {
 			return Scope{}, false
 		}
-		return Scope{Space: p.Guest, ReadSpaces: []string{p.Guest}}, true
+		own := p.Guest + ":" + peer
+		return Scope{Space: own, ReadSpaces: []string{own}}, true
 	}
 	// Audience outranks channel. A background job or a scheduled task reports
 	// back into the room it was started from, and the routing that gives
@@ -185,7 +188,7 @@ func (p SpacePolicy) Scope(channel, audience string) (Scope, bool) {
 // (an external smrti configured with its own SMRTI_SPACE) would see every
 // routed write land beside the graph it has been building, so the split is
 // abandoned in favour of the engine's own space.
-func scopeFor(engine Engine, p SpacePolicy, channel, audience string) (Scope, bool) {
+func scopeFor(engine Engine, p SpacePolicy, channel, chat, audience string) (Scope, bool) {
 	ok, engineSpace := engine.SpaceSupport()
 	if !ok || engineSpace != p.Main {
 		// No routing means one space holding everything. A private turn is
@@ -193,7 +196,7 @@ func scopeFor(engine Engine, p SpacePolicy, channel, audience string) (Scope, bo
 		// cannot be, since reading it would hand a guest the private graph.
 		return Scope{}, !isolated(audience)
 	}
-	return p.Scope(channel, audience)
+	return p.Scope(channel, chat, audience)
 }
 
 // Engine is the memory seam. The production implementation talks to smrti;

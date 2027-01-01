@@ -158,10 +158,14 @@ func (tc ToolContext) ByPerson() bool {
 // a channel that cannot tell who is listening behaves exactly as before.
 const AudienceShared = "shared"
 
-// AudienceGuest marks a turn a guest of the swarm started: an agent that
-// belongs to somebody else. It reads and writes a memory space of its own
-// and nothing else.
+// AudienceGuest marks a turn that answers somebody other than the user: an
+// agent that is a guest here, or a person Factor telephoned. An agent reads and
+// writes a memory space of its own and nothing else; a person has none.
 const AudienceGuest = "guest"
+
+// RemoteChannel is the channel a turn another agent started runs under. Its
+// chat is that agent's id, a colon, and the conversation.
+const RemoteChannel = "a2a"
 
 type ctxKey struct{}
 
