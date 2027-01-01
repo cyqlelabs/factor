@@ -180,7 +180,7 @@ type patient struct {
 	reply    func(ctx context.Context) (Answer, error)
 }
 
-func (p patient) Patience() time.Duration                               { return p.patience }
+func (p patient) Patience() time.Duration                             { return p.patience }
 func (p patient) Ask(ctx context.Context, _ Question) (Answer, error) { return p.reply(ctx) }
 
 func TestAQuestionWaitsAsLongAsItsAskerSays(t *testing.T) {

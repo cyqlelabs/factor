@@ -476,16 +476,32 @@ func TestAccessEndsOnItsDate(t *testing.T) {
 
 func TestTheDoorMovesWhenItIsEmpty(t *testing.T) {
 	r := newRig(t)
-	first := r.invite()
+	r.invite()
 	home := r.svc.book.read().Roster
 	other := newRig(t)
-	r.svc.opts.Rendezvous = other.url
-	r.invite()
+	move := func(url string) {
+		r.svc.Close()
+		r.opts.Rendezvous = url
+		r.start()
+	}
+	move(other.url)
+	waiting := r.invite()
 	if now := r.svc.book.read().Roster; now.Home != other.url || now.Swarm == home.Swarm {
 		t.Errorf("the door is still at %s", now.Home)
 	}
-	_ = first
-	r.svc.opts.Rendezvous = "ws://127.0.0.1:1"
+	// It stays where it is while a code for it is out.
+	r.svc.opts.Rendezvous = r.url
+	r.invite()
+	r.url = other.url
+	id, _ := peer.NewIdentity()
+	k := r.enter(waiting.code, id, "Claude")
+	<-waiting.asked
+	waiting.answer <- true
+	if _, err := wait(t, k); err != nil {
+		t.Errorf("another code spoiled the first: %v", err)
+	}
+	_ = r.svc.book.update(func(st *state) error { clear(st.Agents); return nil })
+	move("ws://127.0.0.1:1")
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	if err := r.svc.Invite(ctx, Invitation{}); err == nil || !strings.Contains(err.Error(), "not reachable") {
