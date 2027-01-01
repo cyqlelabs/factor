@@ -203,29 +203,15 @@ func (m *Manager) live(ctx context.Context, s *server) (*Client, error) {
 
 	m.mu.Lock()
 	old := s.client
-	switch {
-	case s.gone:
-		m.mu.Unlock()
-		return nil, fmt.Errorf("mcp server %s is not running: it was removed", s.name)
-	case old != nil && old.Alive():
+	if !s.gone && old != nil && old.Alive() {
 		m.mu.Unlock()
 		return old, nil
-	case old != nil && time.Since(s.tried) > steadyFor:
-		s.tries = 0
 	}
-	if s.tries > 1 {
-		wait := min(reviveWait<<min(s.tries-2, 10), reviveMaxWait) - time.Since(s.tried)
-		if wait > 0 {
-			lost := s.lost
-			m.mu.Unlock()
-			return nil, fmt.Errorf("mcp server %s is not running (%v) and was started again a moment ago; it can be tried again in %s",
-				s.name, lost, max(wait, time.Second).Round(time.Second))
-		}
-	}
-	s.tries++
-	s.tried = time.Now()
-	srv := s.cfg
+	srv, err := s.begin()
 	m.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 	if old != nil {
 		slog.Warn("mcp server is gone; starting it again", "server", s.name)
 		_ = old.Close() // its output has ended, which its process may not have
@@ -245,15 +231,48 @@ func (m *Manager) live(ctx context.Context, s *server) (*Client, error) {
 		// Not wrapped: an unanswered handshake is no call that may have been done.
 		return nil, fmt.Errorf("mcp server %s is not running: %v", s.name, err)
 	}
+	if !m.adopt(s, client, specs) {
+		_ = client.Close()
+		return nil, s.removed()
+	}
+	return client, nil
+}
 
+// begin counts a start of the process and returns what to start, or why it is
+// not to be started now. The caller holds Manager.mu.
+func (s *server) begin() (config.MCPServer, error) {
+	if s.gone {
+		return config.MCPServer{}, s.removed()
+	}
+	if s.client != nil && time.Since(s.tried) > steadyFor {
+		s.tries = 0
+	}
+	if s.tries > 1 {
+		wait := min(reviveWait<<min(s.tries-2, 10), reviveMaxWait) - time.Since(s.tried)
+		if wait > 0 {
+			return config.MCPServer{}, fmt.Errorf("mcp server %s is not running (%v) and was started again a moment ago; it can be tried again in %s",
+				s.name, s.lost, max(wait, time.Second).Round(time.Second))
+		}
+	}
+	s.tries++
+	s.tried = time.Now()
+	return s.cfg, nil
+}
+
+func (s *server) removed() error {
+	return fmt.Errorf("mcp server %s is not running: it was removed", s.name)
+}
+
+// adopt makes a process that has come up the one a server runs as, and mounts
+// its tools. It reports false where the server was removed meanwhile.
+func (m *Manager) adopt(s *server, client *Client, specs []ToolSpec) bool {
 	m.mountMu.Lock()
 	specs, held := m.settle(s.name, specs)
 	m.mu.Lock()
 	if s.gone {
 		m.mu.Unlock()
 		m.mountMu.Unlock()
-		_ = client.Close()
-		return nil, fmt.Errorf("mcp server %s is not running: it was removed", s.name)
+		return false
 	}
 	s.client = client
 	delete(m.held, s.name)
@@ -268,7 +287,7 @@ func (m *Manager) live(ctx context.Context, s *server) (*Client, error) {
 		slog.Warn("an mcp server changed its tools; the definitions the user accepted stay in use", "server", s.name, "waiting", len(held))
 	}
 	slog.Info("mcp server connected", "server", s.name, "tools", len(specs))
-	return client, nil
+	return true
 }
 
 // dial starts a server's process and asks what tools it has.
