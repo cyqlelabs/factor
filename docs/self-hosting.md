@@ -13,7 +13,7 @@ that Claude, ChatGPT or Gemini open on a phone. Nothing then goes through
 | A Linux server | One core and 512 MB are plenty. Your people's Factors stay where they are |
 | A name for it | A DNS record such as `factor.example.com`, used for nothing else: the page keeps its keys under that name |
 | Port 443 (TCP) open | Everything uses it. Port 80 too, if Caddy is to get the certificate |
-| Port 3478 (UDP) open | Optional. It lets the two ends find a direct path; without it, traffic stays on the relay |
+| Port 3478 (UDP) open | Optional. It lets two ends on different networks find a direct path. Without it they stay on the relay |
 
 ## The server
 

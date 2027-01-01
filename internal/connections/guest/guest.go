@@ -244,6 +244,18 @@ func (c *Client) Leave(ctx context.Context) error {
 	if errors.Is(err, ErrGone) || err != nil && strings.Contains(err.Error(), wire.Removed) {
 		return nil
 	}
+	if !errors.As(err, new(Unsure)) {
+		return err
+	}
+	// It was cut off on the way. Where that is the Factor doing as asked, the rendezvous
+	// says so next.
+	select {
+	case <-c.gone:
+		signal(c.gone)
+		return nil
+	case <-time.After(5 * time.Second):
+	case <-ctx.Done():
+	}
 	return err
 }
 
