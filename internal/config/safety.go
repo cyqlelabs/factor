@@ -67,6 +67,12 @@ func Loosened(from, to *Config) []Loosening {
 	spend("cost.budget.session_usd", "in one conversation", old.SessionUSD, budget.SessionUSD)
 	spend("cost.budget.global_usd", "in all", old.GlobalUSD, budget.GlobalUSD)
 	spend("swarm.member_daily_usd", "by one agent's tasks in a day", from.Swarm.MemberDailyUSD, to.Swarm.MemberDailyUSD)
+	if !from.Connections.Enabled && to.Connections.Enabled {
+		add("connections.enabled", "agents made by others can be let in, and the ones let in before can come back")
+	}
+	if before, after := from.Connections.MaxDays, to.Connections.MaxDays; after > before {
+		add("connections.max_days", fmt.Sprintf("an outside agent's access lasts %d days, where it ended after %d", after, before))
+	}
 	if before, after := from.Connections.LogDays, to.Connections.LogDays; after < before {
 		add("connections.log_days", fmt.Sprintf("what other agents did here is forgotten after %d days, where it was kept for %d", after, before))
 	}

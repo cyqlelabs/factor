@@ -268,7 +268,7 @@ func namedTools(args map[string]any) []string {
 func grantText(name, role string, g Grant) string {
 	if role == RoleGuest {
 		if len(g.Tools) == 0 {
-			g.Tools = guestTools
+			g.Tools = GuestTools
 		}
 		g.Forward = false
 	}
