@@ -148,6 +148,10 @@ func TestCallingAnMCPToolThatIsNotOffered(t *testing.T) {
 	if res := call(ctx, "github__create_issue", `{"title":"x"}`); res.IsError {
 		t.Errorf("arguments written as text: %.300q", res.ForLLM)
 	}
+	// Beside the name in place of under arguments.
+	if name, args := registry.Target(callToolName, map[string]any{"tool": "create_issue", "title": "x"}); name != "github__create_issue" || args["title"] != "x" {
+		t.Errorf("arguments beside the name: %s %v", name, args)
+	}
 	for _, c := range []struct {
 		tool string
 		args any

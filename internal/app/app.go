@@ -401,7 +401,8 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 
 	mcpManager := mcp.NewManager(registry, cfg, execTool.Commands())
 	registry.Register(mcp.NewTools(mcpManager)...)
-	go mcpManager.StartAll(ctx) // dead servers must not stall startup
+	// Their tools are there from here on; dead servers must not stall startup.
+	mcpManager.Start(ctx)
 
 	builder := agent.NewContextBuilder(cfg, skillLoader, ambient)
 	b := bus.New()
