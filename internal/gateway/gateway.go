@@ -248,6 +248,10 @@ func serve(configPath string) (reloading bool, err error) {
 		a.Swarm.Connect()
 		a.Swarm.Start()
 	}
+	if a.Connections != nil {
+		a.Registry.Register(a.Connections.Tool())
+		a.Connections.Start()
+	}
 	// Only the process that lives long enough to see an adopted engine
 	// through an upgrade restarts it on stale settings.
 	memory.WatchSettings(a.Memory)
@@ -260,6 +264,9 @@ func serve(configPath string) (reloading bool, err error) {
 			a.Memory.Enabled(), a.Memory.Healthy(), manager.Running(), manager.Failed(), a.Cost.OverviewLine())
 		if a.Swarm != nil {
 			lines = append(lines, "swarm: "+a.Swarm.Status())
+		}
+		if a.Connections != nil {
+			lines = append(lines, "outside agents: "+a.Connections.Status())
 		}
 		return lines
 	})
@@ -507,6 +514,9 @@ func startHealthServer(cfg *config.Config, a *app.App, manager *channel.Manager,
 		// Only an agent that joined the swarm feature says anything about it.
 		if a.Swarm != nil {
 			health["swarm"] = a.Swarm.Status()
+		}
+		if a.Connections != nil {
+			health["connections"] = a.Connections.Status()
 		}
 		_ = json.NewEncoder(w).Encode(health)
 	})

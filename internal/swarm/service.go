@@ -160,13 +160,19 @@ func (s *Service) Book() *Book { return s.book }
 
 // Name is what this agent calls itself to the others.
 func (s *Service) Name() string {
-	if s.cfg.Name != "" {
-		return s.cfg.Name
-	}
-	if host, err := os.Hostname(); err == nil && host != "" {
-		return host
+	if name := MachineName(s.cfg); name != "" {
+		return name
 	}
 	return s.id.ID[:8]
+}
+
+// MachineName is the name the user gave this machine, or its own.
+func MachineName(cfg config.SwarmConfig) string {
+	if cfg.Name != "" {
+		return cfg.Name
+	}
+	host, _ := os.Hostname()
+	return host
 }
 
 // SetTransport is how this agent reaches the others.

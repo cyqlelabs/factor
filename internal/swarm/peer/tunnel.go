@@ -3,12 +3,14 @@ package peer
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,11 +34,24 @@ type Tunnel struct {
 	// means the relay.
 	direct func(ctx context.Context, peer string) (net.Conn, error)
 
-	// life is how long an inbound connection may last; 0 is for good.
-	life time.Duration
+	limits Limits
 
 	mu      sync.Mutex
-	inbound map[string]map[net.Conn]bool
+	served  int // connections so far, which numbers them
+	inbound map[string]map[net.Conn]int
+}
+
+// Limits are what each agent may take of a tunnel it comes in by.
+type Limits struct {
+	// Life ends every connection after that long, so whoever is behind it has to
+	// prove its key again to go on.
+	Life time.Duration
+	// Conns is how many one agent may have open. One more closes its oldest, since
+	// a phone that lost its network leaves connections behind.
+	Conns int
+	// Spend is told of the bytes an agent moves, either way, and ends the
+	// connection by reporting false.
+	Spend func(peer string, n int) bool
 }
 
 // keepalive is how often an idle tunnel is pinged: often enough to keep a
@@ -47,7 +62,7 @@ const keepalive = 15 * time.Second
 // through it. With no handler it reaches them and answers nobody.
 func NewTunnel(id *Identity, link *Link, member func(string) bool, handler http.Handler) *Tunnel {
 	t := &Tunnel{id: id, link: link, member: member, ln: newChanListener(id.ID),
-		inbound: map[string]map[net.Conn]bool{}}
+		inbound: map[string]map[net.Conn]int{}}
 	h2 := &http.HTTP2Config{SendPingTimeout: keepalive, PingTimeout: 10 * time.Second}
 	t.client = &http.Client{Transport: &http.Transport{
 		DialTLSContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
@@ -74,9 +89,9 @@ func (t *Tunnel) SetDirect(dial func(ctx context.Context, peer string) (net.Conn
 	t.direct = dial
 }
 
-// SetLife ends every inbound connection after d, so whoever is behind it has to
-// prove its key again to go on.
-func (t *Tunnel) SetLife(d time.Duration) { t.life = d }
+// SetLimits applies l to the connections that come in from here on. Without it
+// there are none.
+func (t *Tunnel) SetLimits(l Limits) { t.limits = l }
 
 // Close stops serving.
 func (t *Tunnel) Close() {
@@ -153,20 +168,41 @@ func (t *Tunnel) CloseIdle() {
 // Accept serves one inbound connection from any path: pinned TLS first, then
 // HTTP/2 until it ends. A key the roster does not list fails the handshake.
 func (t *Tunnel) Accept(raw net.Conn) {
-	if t.life > 0 {
+	if t.limits.Life > 0 {
 		conn := raw
-		raw = &mortal{Conn: conn, end: time.AfterFunc(t.life, func() { _ = conn.Close() })}
+		raw = &metered{Conn: conn, spend: t.limits.Spend, end: time.AfterFunc(t.limits.Life, func() { _ = conn.Close() })}
 	}
 	t.ln.push(tls.Server(raw, t.id.ServerTLS(t.member)))
 }
 
-// mortal is a connection with a date to end at.
-type mortal struct {
+// metered is a connection with a date to end at, and its traffic counted once it
+// is known whose it is.
+type metered struct {
 	net.Conn
-	end *time.Timer
+	end   *time.Timer
+	spend func(peer string, n int) bool
+	peer  atomic.Pointer[string]
 }
 
-func (m *mortal) Close() error {
+func (m *metered) Read(p []byte) (int, error) {
+	n, err := m.Conn.Read(p)
+	return n, m.count(n, err)
+}
+
+func (m *metered) Write(p []byte) (int, error) {
+	n, err := m.Conn.Write(p)
+	return n, m.count(n, err)
+}
+
+func (m *metered) count(n int, err error) error {
+	if peer := m.peer.Load(); peer != nil && m.spend != nil && !m.spend(*peer, n) {
+		_ = m.Close()
+		return errors.New("this agent has used its data for today")
+	}
+	return err
+}
+
+func (m *metered) Close() error {
 	m.end.Stop()
 	return m.Conn.Close()
 }
@@ -184,12 +220,32 @@ func (t *Tunnel) track(c net.Conn, state http.ConnState) {
 		if !ok {
 			return
 		}
+		if m, ok := tc.NetConn().(*metered); ok {
+			m.peer.Store(&peer)
+		}
 		t.mu.Lock()
 		if t.inbound[peer] == nil {
-			t.inbound[peer] = map[net.Conn]bool{}
+			t.inbound[peer] = map[net.Conn]int{}
 		}
-		t.inbound[peer][c] = true
+		conns := t.inbound[peer]
+		if conns[c] == 0 {
+			t.served++
+			conns[c] = t.served
+		}
+		oldest := c
+		for other, n := range conns {
+			if n < conns[oldest] {
+				oldest = other
+			}
+		}
+		crowded := t.limits.Conns > 0 && len(conns) > t.limits.Conns
+		if crowded {
+			delete(conns, oldest)
+		}
 		t.mu.Unlock()
+		if crowded {
+			_ = oldest.Close()
+		}
 	case http.StateClosed, http.StateHijacked:
 		t.mu.Lock()
 		for _, conns := range t.inbound {

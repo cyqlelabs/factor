@@ -21,6 +21,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/swarm"
 	"github.com/cyqlelabs/factor/internal/swarm/peer"
 	"github.com/cyqlelabs/factor/internal/swarm/wire"
+	"github.com/cyqlelabs/factor/internal/tools"
 )
 
 // turns stands in for the agent loop.
@@ -39,9 +40,13 @@ type rig struct {
 	dir string
 	svc *Service
 	log *activity.Log
+	bus *bus.MessageBus
+	// What the door asks of the rest of Factor, for a test to answer.
+	opts Options
 
 	mu    sync.Mutex
 	clock time.Duration // how far ahead of the real one the Factor's is
+	told  chan string   // what the user was told of
 	turn  turns
 }
 
@@ -56,10 +61,19 @@ func newRig(t *testing.T, edit ...func(*rendezvous.Config)) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &rig{t: t, hs: httptest.NewServer(srv.Handler()), dir: t.TempDir(), log: activity.Open(t.TempDir(), 30),
+	r := &rig{t: t, told: make(chan string, 8), hs: httptest.NewServer(srv.Handler()), dir: t.TempDir(), log: activity.Open(t.TempDir(), 30), bus: bus.New(),
 		turn: func(_ context.Context, rt agent.RemoteTurn) (string, error) { return "you said " + rt.Content, nil }}
 	t.Cleanup(r.hs.Close)
 	r.url = "ws" + strings.TrimPrefix(r.hs.URL, "http")
+	r.opts = Options{Name: "Office", Version: "test", Rendezvous: r.url, Bus: r.bus,
+		Record: swarm.Recorder{Log: r.log, Turns: turns(func(ctx context.Context, rt agent.RemoteTurn) (string, error) {
+			return r.turn(ctx, rt)
+		})},
+		Registered: func(tool string) bool { return tool != "fly" },
+		Guard:      tools.NewPathGuard(t.TempDir(), true, false, nil),
+		Agreements: tools.NewAgreements(),
+		Tell:       func(text string) { r.told <- text },
+	}
 	r.start()
 	return r
 }
@@ -67,10 +81,7 @@ func newRig(t *testing.T, edit ...func(*rendezvous.Config)) *rig {
 // start brings the Factor up on what its directory holds.
 func (r *rig) start() {
 	r.t.Helper()
-	svc, err := New(config.ConnectionsConfig{Enabled: true, MaxDays: 30}, r.dir, Options{Name: "Office", Version: "test",
-		Rendezvous: r.url, Record: swarm.Recorder{Log: r.log, Turns: turns(func(ctx context.Context, rt agent.RemoteTurn) (string, error) {
-			return r.turn(ctx, rt)
-		})}})
+	svc, err := New(config.ConnectionsConfig{Enabled: true, MaxDays: 30, DailyUSD: 1, Redact: true}, r.dir, r.opts)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -244,6 +255,7 @@ func TestAnAgentIsLetIn(t *testing.T) {
 	c.Close()
 	r.svc.Close()
 	r.start()
+	r.until("the door to open again", func() bool { return r.svc.Status() == q.name })
 	again, err := guest.Open(id, k.Factor)
 	if err != nil {
 		t.Fatal(err)

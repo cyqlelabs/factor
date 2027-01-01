@@ -37,7 +37,8 @@ var private = []struct {
 }
 
 // Redact puts a {placeholder} where text holds a private detail, which is how a
-// recipe spells what changes from one use to the next, and names what it found.
+// recipe spells what changes from one use to the next, and names what each of them
+// stands for.
 func Redact(text string) (string, []string) {
 	var found []string
 	for _, p := range private {
@@ -45,9 +46,7 @@ func Redact(text string) (string, []string) {
 			if p.is != nil && !p.is(match) {
 				return match
 			}
-			if !slices.Contains(found, p.kind) {
-				found = append(found, p.kind)
-			}
+			found = append(found, p.kind)
 			return "{" + p.kind + "}"
 		})
 	}

@@ -447,3 +447,36 @@ func TestCallsInFlightCountAgainstTheCap(t *testing.T) {
 		t.Errorf("total after three calls = %v, want $3", got)
 	}
 }
+
+// Each agent has a cap of its own, and the user's own sessions have none.
+func TestEachAgentHasItsCap(t *testing.T) {
+	m, _ := meterFor(t, config.CostConfig{}, answered("a/model", 1000, 0)) // $1 a call
+	caps := map[string]float64{"claude": 1, "codex": 2, "free": -1}
+	m.CapMembers(func(member string) float64 { return caps[member] }, func(session string) string {
+		member, _, _ := strings.Cut(session, ":")
+		if member == "telegram" {
+			return ""
+		}
+		return member
+	})
+	say := func(session string) error {
+		_, err := m.Chat(tools.WithToolContext(t.Context(), tools.ToolContext{SessionKey: session}), &provider.Request{})
+		return err
+	}
+	for session, calls := range map[string]int{"claude:1": 1, "codex:1": 2, "free:1": 4, "telegram:1": 4} {
+		for range calls {
+			if err := say(session); err != nil {
+				t.Errorf("%s: %v", session, err)
+			}
+		}
+	}
+	for session, capped := range map[string]bool{"claude:2": true, "codex:2": true, "free:2": false, "telegram:2": false} {
+		var over *BudgetError
+		if err := say(session); errors.As(err, &over) != capped || capped && over.Scope != "member" {
+			t.Errorf("%s past its cap: %v", session, err)
+		}
+	}
+	if usd := m.MemberToday("codex"); usd != 2 {
+		t.Errorf("codex spent $%g today", usd)
+	}
+}

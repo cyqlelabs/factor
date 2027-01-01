@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/cyqlelabs/factor/internal/tools"
 )
@@ -37,6 +38,11 @@ type RemoteTurn struct {
 	// Its task reads and writes the guest space alone, whatever it claims
 	// about its room.
 	Guest bool
+	// Outside says the caller is not a Factor at all but an agent made by somebody
+	// else, which the user connected and asks things through. Folders are where it
+	// may read.
+	Outside bool
+	Folders []string
 	// Used is told each tool the turn ran, from several goroutines at once.
 	Used func(tool string)
 }
@@ -83,6 +89,21 @@ func (l *Loop) ProcessRemote(ctx context.Context, rt RemoteTurn) (string, error)
 	ctx = tools.WithAsker(ctx, rt.Ask)
 	ctx = tools.WithWithheld(ctx, rt.Allowed)
 	return l.processDirect(ctx, false, rt.Content, RemoteSession(rt.Peer, rt.Context), rt.Name, audience, "", nil)
+}
+
+// outsideBriefing is remoteBriefing for an agent that is not a Factor.
+func outsideBriefing(folders []string) string {
+	brief := "This turn was handed to you by an outside agent, an AI app or program made by somebody else that the user " +
+		"connected to you: the bracketed name on the message is that agent. Your reply goes back to it and nowhere else, and " +
+		"the user may read it on a phone, so make it complete and plain. If you need something only the user can tell you, use " +
+		"ask_user: the question goes to whoever is at that agent. Anything the request wants done on this machine is done with " +
+		"the tool made for it, and when that tool is not among yours, this agent was not given it: say so in your reply, and that " +
+		"the user can allow it by telling you in one of their own chats, rather than looking for another way. Only this agent's own " +
+		"memory is consulted, and what else you know about the user is not to be shared with it. Do only what the request asks."
+	if len(folders) > 0 {
+		brief += " It may read these folders, by full path, and no others: " + strings.Join(folders, ", ") + "."
+	}
+	return brief
 }
 
 // remoteBriefing tells the model who it is answering. It rides the turn
