@@ -120,6 +120,7 @@ type Loop struct {
 
 	mu        sync.Mutex
 	active    map[string]*turn
+	awaiting  map[string][]*awaited // session → the numbers asked for there
 	sem       chan struct{}
 	wg        sync.WaitGroup
 	compactMu sync.Mutex
@@ -183,6 +184,7 @@ func NewLoop(cfg *config.Config, b *bus.MessageBus, chat ChatProvider, registry 
 		builder:          builder,
 		ambient:          ambient,
 		active:           map[string]*turn{},
+		awaiting:         map[string][]*awaited{},
 		seen:             map[string]tools.ToolContext{},
 		pendingInduce:    map[string]induceCandidate{},
 		sem:              make(chan struct{}, cfg.Agent.MaxConcurrentTurns),
@@ -468,6 +470,11 @@ func (l *Loop) dispatch(ctx context.Context, msg bus.InboundMessage) {
 		slog.Info("widening a message's audience to the room it will be answered in",
 			"session", key, "was", msg.Audience, "now", now)
 		msg.Audience = now
+	}
+	if l.numberTyped(key, msg) {
+		l.open.Close(msg.Kept)
+		l.recordLastChannel(msg)
+		return
 	}
 	t, ok, steered := l.claim(key, &msg, true, true)
 	if !ok {
