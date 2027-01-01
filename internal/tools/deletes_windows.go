@@ -74,13 +74,16 @@ func (d *deletion) read(command, dir string, listed []string) (deletes bool) {
 		if folders, lists := listedBy(verb, args, part.text, dir); lists {
 			listed = folders
 		}
-		if inner := innerShell.FindStringSubmatch(part.text); inner != nil {
-			deletes = d.read(unquoted(inner[1]), dir, listed) || deletes
-			continue
-		}
 		if to, moves := movedTo(verb, args, dir, part); moves {
 			dir = to
 			continue
+		}
+		if inner := innerShell.FindStringSubmatchIndex(part.text); inner != nil {
+			deletes = d.read(unquoted(part.text[inner[2]:inner[3]]), dir, listed) || deletes
+			// A folder can be called PowerShell too, and be what is deleted.
+			if !deleteVerb.MatchString(part.text[:inner[0]]) {
+				continue
+			}
 		}
 		deletes = d.take(part.text, verb, dir, listed) || deletes
 	}
