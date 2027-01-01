@@ -42,6 +42,8 @@ func TestADeletionOnWindowsWaitsForTheUsersWord(t *testing.T) {
 		`cd/d ` + home + ` && rd /s /q photos`, `cd/d "` + home + `\photos" & del a.jpg`, `cd..\.. && del /q old.log`,
 		`cd /d ` + home + `\photos && del a.jpg`, `cd ` + home + `\photos & del /q *.jpg`, `del "%USERPROFILE%\photos\*.jpg"`,
 		`rd /s /q ` + home + `\photos`, `rmdir "` + home + `\photos" /s /q`,
+		`rmdir "` + home + `\PowerShell" /s /q`, `rd /s /q "` + home + `\PowerShell" 2>nul`, `cd /d ` + home + `\PowerShell && del a.ps1`,
+		`powershell -c "Remove-Item ` + home + `\PowerShell -Recurse -Force"`,
 		`for %f in (` + home + `\photos\*.jpg) do del "%f"`, `for /r %f in (*.o) do @del %f`, `del %f%`, `del C:a.jpg`,
 		`forfiles /p ` + home + `\photos /m *.jpg /c "cmd /c del @path"`,
 		`powershell -Command "Remove-Item '` + photo + `'"`, `powershell Remove-Item ` + photo,
