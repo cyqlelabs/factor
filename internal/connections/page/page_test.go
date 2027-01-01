@@ -2,7 +2,6 @@ package page
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,15 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chromedp/cdproto/emulation"
-	"github.com/chromedp/cdproto/log"
 	"github.com/chromedp/cdproto/network"
-	cdppage "github.com/chromedp/cdproto/page"
-	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 
 	"github.com/cyqlelabs/factor/internal/agent"
 	"github.com/cyqlelabs/factor/internal/connections/doortest"
+	"github.com/cyqlelabs/factor/internal/connections/page/phonetest"
 	"github.com/cyqlelabs/factor/internal/rendezvous"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
@@ -103,132 +99,39 @@ func TestServing(t *testing.T) {
 	}
 }
 
-// phone is a browser on a page.
-type phone struct {
-	t   *testing.T
-	ctx context.Context
-	at  string
-}
-
-func newPhone(t *testing.T, at string) *phone {
-	t.Helper()
-	opts := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.Flag("headless", "new"), chromedp.NoSandbox, chromedp.DisableGPU,
-		chromedp.Flag("disable-dev-shm-usage", true), chromedp.WindowSize(390, 844))
-	ctx, stop := chromedp.NewExecAllocator(context.Background(), opts...)
-	t.Cleanup(stop)
-	ctx, stop = chromedp.NewContext(ctx)
-	t.Cleanup(stop)
-	if err := chromedp.Run(ctx); err != nil {
-		if errors.Is(err, exec.ErrNotFound) && os.Getenv("CI") == "" {
-			t.Skip("no Chrome here")
-		}
-		t.Fatal(err)
-	}
-	chromedp.ListenTarget(ctx, func(ev any) {
-		switch ev := ev.(type) {
-		case *runtime.EventConsoleAPICalled:
-			for _, a := range ev.Args {
-				t.Logf("console: %s %s", a.Value, a.Description)
-			}
-		case *runtime.EventExceptionThrown:
-			t.Logf("thrown: %s", ev.ExceptionDetails.Error())
-		case *log.EventEntryAdded:
-			t.Logf("browser: %s %s", ev.Entry.Text, ev.Entry.URL)
-		}
-	})
-	p := &phone{t: t, ctx: ctx, at: strings.Replace(at, "ws", "http", 1)}
-	p.run("focus", emulation.SetFocusEmulationEnabled(true))
-	return p
-}
-
-func (p *phone) run(what string, actions ...chromedp.Action) {
-	p.t.Helper()
-	ctx, cancel := context.WithTimeout(p.ctx, 20*time.Second)
-	defer cancel()
-	if err := chromedp.Run(ctx, actions...); err != nil {
-		var text string
-		_ = chromedp.Run(p.ctx, chromedp.Evaluate(`document.body.innerText`, &text))
-		p.t.Fatalf("%s: %v\nthe page says: %s", what, err, text)
-	}
-}
-
-// first has every page opened from here on run js before anything else.
-func (p *phone) first(what, js string) {
-	p.t.Helper()
-	p.run(what, chromedp.ActionFunc(func(ctx context.Context) error {
-		_, err := cdppage.AddScriptToEvaluateOnNewDocument(js).Do(ctx)
-		return err
-	}))
-}
-
-// open taps a link.
-func (p *phone) open(fragment string) {
-	p.t.Helper()
-	p.run("open "+fragment, chromedp.Navigate("about:blank"), chromedp.Navigate(p.at+"/"+fragment))
-}
-
-func (p *phone) eval(js string) (out any) {
-	p.t.Helper()
-	p.run(js, chromedp.Evaluate(js, &out, func(e *runtime.EvaluateParams) *runtime.EvaluateParams { return e.WithAwaitPromise(true) }))
-	return out
-}
-
-// sees waits for the page to say something, and returns all it says.
-func (p *phone) sees(text string) (all string) {
-	p.t.Helper()
-	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		// It may be between two pages.
-		if chromedp.Run(p.ctx, chromedp.Evaluate(`document.body.innerText`, &all)) == nil && strings.Contains(all, text) {
-			return all
-		}
-	}
-	p.t.Fatalf("waiting for %q, the page says: %s", text, all)
-	return ""
-}
-
-func named(label string) string {
-	return `//button[starts-with(normalize-space(.), "` + label + `")]`
-}
-
-// taps presses a button, once it can be.
-func (p *phone) taps(label string) {
-	p.t.Helper()
-	p.run("tap "+label, chromedp.WaitEnabled(named(label)), chromedp.Click(named(label)))
-}
-
 const tag = "k3v9q2m7xd"
 
 // connects an app to a Factor by link.
-func (p *phone) connects(d *doortest.Door, tag, app string) {
-	p.t.Helper()
+func connects(t *testing.T, p *phonetest.Phone, d *doortest.Door, tag, app string) {
+	t.Helper()
 	code, asked := d.Code()
-	p.open("#" + tag + "-" + code + "/" + url.PathEscape(app))
-	p.sees("Connect " + app + " to your Factor?")
-	p.taps("Connect")
+	p.Open("#" + tag + "-" + code + "/" + url.PathEscape(app))
+	p.Sees("Connect " + app + " to your Factor?")
+	p.Taps("Connect")
 	var a doortest.Asked
 	select {
 	case a = <-asked:
 	case <-time.After(20 * time.Second):
-		p.t.Fatalf("nobody knocked; the page says: %s", p.sees(""))
+		t.Fatalf("nobody knocked; the page says: %s", p.Sees(""))
 	}
-	p.sees(a.Number)
+	p.Sees(a.Number)
 	a.Let <- true
-	p.sees(app + " is connected to")
+	p.Sees(app + " is connected to")
 }
 
 func TestThePage(t *testing.T) {
 	h := site(t)
 	d := doortest.New(t, "Office", h)
-	p := newPhone(t, d.Rendezvous)
+	p := phonetest.New(t, d.Rendezvous)
 
-	p.open("")
-	p.sees("Connect an app to your Factor")
-	p.open("#" + tag + "/hi")
-	if got := p.sees("not connected to that Factor"); strings.Contains(got, "Send") {
+	p.Open("")
+	p.Sees("Connect an app to your Factor")
+	p.Open("#" + tag + "/hi")
+	if got := p.Sees("not connected to that Factor"); strings.Contains(got, "Send") {
 		t.Error("a link with an unknown tag can be sent")
 	}
-	p.connects(d, tag, "Claude")
-	p.sees("It may ask, search the web and keep a memory of its own, until ")
+	connects(t, p, d, tag, "Claude")
+	p.Sees("It may ask, search the web and keep a memory of its own, until ")
 
 	// What it asks leaves the address at once, and nothing is sent before a press.
 	var got []string
@@ -236,35 +139,35 @@ func TestThePage(t *testing.T) {
 		got = append(got, rt.Content)
 		return "<b>4.217,35 €</b><img src=x onerror=alert(1)>", nil
 	})
-	p.open("#" + tag + "/How%20much%20did%20we%20invoice%3F%0A100%25%20sure%2C%20100%%20%3Cb%3Ebold%3C/b%3E")
-	p.sees("Send this to Office?")
-	if all := p.sees("To Office, as Claude, who may ask"); !strings.Contains(all, "How much did we invoice?\n100% sure, 100% <b>bold</b>") {
+	p.Open("#" + tag + "/How%20much%20did%20we%20invoice%3F%0A100%25%20sure%2C%20100%%20%3Cb%3Ebold%3C/b%3E")
+	p.Sees("Send this to Office?")
+	if all := p.Sees("To Office, as Claude, who may ask"); !strings.Contains(all, "How much did we invoice?\n100% sure, 100% <b>bold</b>") {
 		t.Errorf("the page shows %q", all)
 	}
-	if at := p.eval(`location.href`); at != p.at+"/" {
+	if at := p.Eval(`location.href`); at != p.At+"/" {
 		t.Errorf("the address still holds %v", at)
 	}
-	p.taps("Send")
-	if all := p.sees("Office answered"); !strings.Contains(all, "<b>4.217,35 €</b><img src=x onerror=alert(1)>") {
+	p.Taps("Send")
+	if all := p.Sees("Office answered"); !strings.Contains(all, "<b>4.217,35 €</b><img src=x onerror=alert(1)>") {
 		t.Errorf("the answer is shown as %q", all)
 	}
 	if len(got) != 1 || got[0] != "How much did we invoice?\n100% sure, 100% <b>bold</b>" {
 		t.Errorf("the Factor got %q", got)
 	}
-	p.eval(`navigator.clipboard.writeText = (text) => { globalThis.copied = text; return Promise.resolve() }; 0`)
-	p.taps("Copy for Claude")
-	p.sees("Copied")
-	if copied := p.eval(`copied`).(string); !strings.HasPrefix(copied, "<b>4.217,35 €</b>") || !strings.Contains(copied, p.at+"/#"+tag+"/<request>") {
+	p.Eval(`navigator.clipboard.writeText = (text) => { globalThis.copied = text; return Promise.resolve() }; 0`)
+	p.Taps("Copy for Claude")
+	p.Sees("Copied")
+	if copied := p.Eval(`copied`).(string); !strings.HasPrefix(copied, "<b>4.217,35 €</b>") || !strings.Contains(copied, p.At+"/#"+tag+"/<request>") {
 		t.Errorf("copied %q", copied)
 	}
 
 	// A key that could be taken out of the browser is no key at all.
-	p.eval(`(() => { const make = crypto.subtle.generateKey.bind(crypto.subtle); crypto.subtle.generateKey = (how, _, uses) => make(how, true, uses) })()`)
+	p.Eval(`(() => { const make = crypto.subtle.generateKey.bind(crypto.subtle); crypto.subtle.generateKey = (how, _, uses) => make(how, true, uses) })()`)
 	code, asked := d.Code()
-	p.eval(`location.hash = "#abcdefghij-` + code + `/ChatGPT"; 0`)
-	p.sees("Connect ChatGPT to your Factor?")
-	p.taps("Connect")
-	p.sees("would let a page copy the key")
+	p.Eval(`location.hash = "#abcdefghij-` + code + `/ChatGPT"; 0`)
+	p.Sees("Connect ChatGPT to your Factor?")
+	p.Taps("Connect")
+	p.Sees("would let a page copy the key")
 	if len(asked) > 0 {
 		t.Error("it knocked with a key that can be exported")
 	}
@@ -275,21 +178,21 @@ func TestThePage(t *testing.T) {
 func TestComingBack(t *testing.T) {
 	h := site(t)
 	d := doortest.New(t, "Office", h)
-	p := newPhone(t, d.Rendezvous)
+	p := phonetest.New(t, d.Rendezvous)
 
 	// Left while the number is on screen, which is where the user has to leave it.
 	code, asked := d.Code()
 	link := "#" + tag + "-" + code + "/Claude"
-	p.open(link)
-	p.taps("Connect")
+	p.Open(link)
+	p.Taps("Connect")
 	a := <-asked
-	p.sees(a.Number)
-	p.open("")
-	p.sees(a.Number)
-	p.open(link)
-	p.sees(a.Number)
+	p.Sees(a.Number)
+	p.Open("")
+	p.Sees(a.Number)
+	p.Open(link)
+	p.Sees(a.Number)
 	a.Let <- true
-	p.sees("Claude is connected to Office")
+	p.Sees("Claude is connected to Office")
 
 	release := make(chan struct{})
 	d.Answer(func(ctx context.Context, rt agent.RemoteTurn) (string, error) {
@@ -304,65 +207,65 @@ func TestComingBack(t *testing.T) {
 		second, err := rt.Ask.Ask(ctx, tools.Question{Prompt: "Which client?"})
 		return first.Text + " for " + second.Text, err
 	})
-	p.open("#" + tag + "/sum%20it%20up")
-	p.taps("Send")
-	p.sees("Which year?")
-	p.taps("2026")
-	p.sees("Which client?")
-	p.run("write the answer", chromedp.SendKeys(`textarea`, "Acme"))
-	p.taps("Send this answer")
-	p.sees("2026 for Acme")
+	p.Open("#" + tag + "/sum%20it%20up")
+	p.Taps("Send")
+	p.Sees("Which year?")
+	p.Taps("2026")
+	p.Sees("Which client?")
+	p.Run("write the answer", chromedp.SendKeys(`textarea`, "Acme"))
+	p.Taps("Send this answer")
+	p.Sees("2026 for Acme")
 
-	p.open("#" + tag + "/slow")
-	p.taps("Send")
-	p.sees("Office is working on it")
-	p.open("")
-	p.sees("Office is working on it")
-	p.open("#" + tag + "/another")
-	p.sees("Your last request is not finished")
-	p.taps("Go to the last request")
+	p.Open("#" + tag + "/slow")
+	p.Taps("Send")
+	p.Sees("Office is working on it")
+	p.Open("")
+	p.Sees("Office is working on it")
+	p.Open("#" + tag + "/another")
+	p.Sees("Your last request is not finished")
+	p.Taps("Go to the last request")
 	close(release)
-	p.sees("done at last")
-	p.taps("Go to your new request")
-	p.sees("another")
+	p.Sees("done at last")
+	p.Taps("Go to your new request")
+	p.Sees("another")
 	// The browser threw the page away with the request on screen.
-	p.open("")
-	p.sees("Send this to Office?")
+	p.Open("")
+	p.Sees("Send this to Office?")
 
 	d.Remove("Claude")
-	p.open("")
-	p.sees("Office disconnected Claude")
-	p.open("")
-	p.sees("Connect an app to your Factor")
+	p.Open("")
+	p.Sees("Office disconnected Claude")
+	p.Open("")
+	p.Sees("Connect an app to your Factor")
 }
 
 // What is sent is what was read, by somebody who had the time to.
 func TestNothingIsSentUnread(t *testing.T) {
 	h := site(t)
 	d := doortest.New(t, "Office", h)
-	p := newPhone(t, d.Rendezvous)
-	p.connects(d, tag, "Claude")
+	p := phonetest.New(t, d.Rendezvous)
+	connects(t, p, d, tag, "Claude")
 	got := make(chan string, 4)
 	d.Answer(func(_ context.Context, rt agent.RemoteTurn) (string, error) { got <- rt.Content; return "ok", nil })
 
 	// Zero-width, a tag character, and one that turns the text around.
-	p.open("#" + tag + "/" + url.PathEscape("pay\u200b the \U000E0061rent\u202e now"))
-	p.sees("Left out 3 hidden characters")
+	p.Open("#" + tag + "/" + url.PathEscape("pay\u200b the \U000E0061rent\u202e now"))
+	p.Sees("Left out 3 hidden characters")
 	// A press that lands as the page appears was meant for whatever was there before.
 	var x, y float64
-	p.run("find Send", chromedp.Evaluate(`(() => { const r = document.querySelector("button.send").getBoundingClientRect(); return r.x + r.width / 2 })()`, &x),
+	p.Run("find Send", chromedp.Evaluate(`(() => { const r = document.querySelector("button.send").getBoundingClientRect(); return r.x + r.width / 2 })()`, &x),
 		chromedp.Evaluate(`(() => { const r = document.querySelector("button.send").getBoundingClientRect(); return r.y + r.height / 2 })()`, &y),
 		chromedp.Evaluate(`dispatchEvent(new Event("focus"))`, nil), chromedp.MouseClickXY(x, y))
-	p.eval(`document.querySelector("button.send").disabled = false; document.querySelector("button.send").click()`)
+	p.Eval(`document.querySelector("button.send").disabled = false; document.querySelector("button.send").click()`)
 	select {
 	case text := <-got:
 		t.Fatalf("sent %q at a tap nobody meant", text)
 	case <-time.After(300 * time.Millisecond):
 	}
-	p.sees("Send this to Office?")
+	p.Sees("Send this to Office?")
 	time.Sleep(time.Second)
-	p.taps("Send")
-	p.sees("Office answered")
+	p.Taps("Send")
+	p.Sees("Office answered")
 	if text := <-got; text != "pay the rent now" {
 		t.Errorf("sent %q", text)
 	}
@@ -370,12 +273,12 @@ func TestNothingIsSentUnread(t *testing.T) {
 	// Another page cannot hold this one in a frame.
 	frame := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		_, _ = w.Write([]byte(`<p>around it</p><iframe src="` + p.at + "/#" + tag + `/pay"></iframe>`))
+		_, _ = w.Write([]byte(`<p>around it</p><iframe src="` + p.At + "/#" + tag + `/pay"></iframe>`))
 	}))
 	defer frame.Close()
-	p.run("a page around it", chromedp.Navigate(frame.URL))
+	p.Run("a page around it", chromedp.Navigate(frame.URL))
 	time.Sleep(500 * time.Millisecond)
-	if in := p.eval(`frames[0].length + ":" + (() => { try { return frames[0].document.body.innerText } catch { return "closed" } })()`); in != "0:closed" {
+	if in := p.Eval(`frames[0].length + ":" + (() => { try { return frames[0].document.body.innerText } catch { return "closed" } })()`); in != "0:closed" {
 		t.Errorf("the frame holds %v", in)
 	}
 }
@@ -385,25 +288,25 @@ func TestNothingIsSentUnread(t *testing.T) {
 func TestTwoFactorsOfOneName(t *testing.T) {
 	h := site(t)
 	d := doortest.New(t, "Office", h)
-	p := newPhone(t, d.Rendezvous)
-	p.connects(d, tag, "Claude")
+	p := phonetest.New(t, d.Rendezvous)
+	connects(t, p, d, tag, "Claude")
 
 	var mu sync.Mutex
 	var fetched []string
-	chromedp.ListenTarget(p.ctx, func(ev any) {
+	chromedp.ListenTarget(p.Ctx, func(ev any) {
 		if r, ok := ev.(*network.EventResponseReceived); ok && !r.Response.FromDiskCache && strings.HasPrefix(r.Response.URL, "http") {
 			mu.Lock()
 			fetched = append(fetched, r.Response.URL)
 			mu.Unlock()
 		}
 	})
-	p.run("watch the network", network.Enable())
-	p.connects(doortest.At(t, "office", d.Rendezvous), "abcdefghij", "ChatGPT")
-	p.sees("This is not the office you connected on")
-	p.open("#abcdefghij/hi")
-	p.sees("It is another Factor with the same name")
-	p.open("#" + tag + "/hi")
-	if all := p.sees("Send this to Office?"); strings.Contains(all, "another Factor") {
+	p.Run("watch the network", network.Enable())
+	connects(t, p, doortest.At(t, "office", d.Rendezvous), "abcdefghij", "ChatGPT")
+	p.Sees("This is not the office you connected on")
+	p.Open("#abcdefghij/hi")
+	p.Sees("It is another Factor with the same name")
+	p.Open("#" + tag + "/hi")
+	if all := p.Sees("Send this to Office?"); strings.Contains(all, "another Factor") {
 		t.Errorf("the first one is called into question: %s", all)
 	}
 	mu.Lock()
@@ -417,12 +320,12 @@ func TestTwoFactorsOfOneName(t *testing.T) {
 	}
 	mu.Unlock()
 
-	p.run("the way home", chromedp.Click(`header a`))
-	p.sees("Your connections")
-	p.taps("Disconnect")
-	p.taps("Disconnect Claude? Press again")
-	p.run("one connection is left", chromedp.Poll(`document.querySelectorAll("section h2").length === 2`, nil))
-	if all := p.sees("office, as ChatGPT"); strings.Contains(all, "as Claude") {
+	p.Run("the way home", chromedp.Click(`header a`))
+	p.Sees("Your connections")
+	p.Taps("Disconnect")
+	p.Taps("Disconnect Claude? Press again")
+	p.Run("one connection is left", chromedp.Poll(`document.querySelectorAll("section h2").length === 2`, nil))
+	if all := p.Sees("office, as ChatGPT"); strings.Contains(all, "as Claude") {
 		t.Errorf("still listed: %s", all)
 	}
 }
@@ -448,10 +351,10 @@ func TestAPageOfItsOwn(t *testing.T) {
 	if h, err = Handler(dir); err != nil {
 		t.Fatal(err)
 	}
-	p := newPhone(t, elsewhere.URL)
-	p.first("lockdown", `delete window.RTCPeerConnection`)
-	p.connects(d, tag, "Claude")
-	if got := p.eval(`fetch("` + strings.Replace(doortest.New(t, "Other").Rendezvous, "ws", "http", 1) + `").then(() => "reached", () => "blocked")`); got != "blocked" {
+	p := phonetest.New(t, elsewhere.URL)
+	p.First("lockdown", `delete window.RTCPeerConnection`)
+	connects(t, p, d, tag, "Claude")
+	if got := p.Eval(`fetch("` + strings.Replace(doortest.New(t, "Other").Rendezvous, "ws", "http", 1) + `").then(() => "reached", () => "blocked")`); got != "blocked" {
 		t.Errorf("the page talks to other servers: %v", got)
 	}
 }
@@ -461,28 +364,18 @@ func TestAPageOfItsOwn(t *testing.T) {
 func TestThePageGoesDirect(t *testing.T) {
 	onNetwork(t)
 	d := doortest.New(t, "Office", site(t))
-	p := newPhone(t, d.Rendezvous)
-	p.first("watch the connections", `window.direct = [];
-			window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); direct.push(this); } };
-			window.received = async () => {
-				let n = 0;
-				for (const pc of direct) for (const s of (await pc.getStats()).values()) if (s.type === "data-channel") n += s.bytesReceived;
-				return n;
-			}`)
-	p.connects(d, tag, "Claude")
-	open := false
-	for end := time.Now().Add(10 * time.Second); !open && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-		open = p.eval(`direct.some((pc) => pc.connectionState === "connected")`).(bool)
-	}
-	if !open {
+	p := phonetest.New(t, d.Rendezvous)
+	p.WatchDirect()
+	connects(t, p, d, tag, "Claude")
+	if !p.GoesDirect() {
 		t.Fatal("no direct path opened")
 	}
 	long := strings.Repeat("straight to you ", 200)
-	p.eval(`location.hash = "#` + tag + `/` + url.PathEscape(long) + `"; 0`)
-	p.sees("Send this to Office?")
-	p.taps("Send")
-	p.sees("you said straight to you")
-	if got, _ := p.eval(`received()`).(float64); got < float64(len(long)) {
+	p.Eval(`location.hash = "#` + tag + `/` + url.PathEscape(long) + `"; 0`)
+	p.Sees("Send this to Office?")
+	p.Taps("Send")
+	p.Sees("you said straight to you")
+	if got, _ := p.Eval(`received()`).(float64); got < float64(len(long)) {
 		t.Errorf("%v bytes of the answer came directly", got)
 	}
 }

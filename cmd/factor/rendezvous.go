@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/config"
+	"github.com/cyqlelabs/factor/internal/connections/page"
 	"github.com/cyqlelabs/factor/internal/rendezvous"
 )
 
@@ -29,8 +30,8 @@ Usage:
 Flags:
 `
 
-// runRendezvous serves a rendezvous until interrupted.
-func runRendezvous(args []string) error {
+// runRendezvous serves a rendezvous until ctx ends.
+func runRendezvous(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("rendezvous", flag.ContinueOnError)
 	listen := fs.String("listen", "127.0.0.1:8740", "address to serve on, behind the TLS proxy")
 	data := fs.String("data", filepath.Join(config.Home(), "rendezvous"), "store directory (each swarm's roster head)")
@@ -42,8 +43,9 @@ func runRendezvous(args []string) error {
 	perIP := fs.Int("per-ip", 30, "connections one address may open a minute")
 	trustProxy := fs.Bool("trust-proxy", false, "read the client address from X-Forwarded-For")
 	stun := fs.String("stun", "", "UDP address to tell agents their own address on, like :3478, for the direct path")
+	pageDir := fs.String("page-dir", "", "folder holding the page for AI apps (make page), to serve at the same address")
 	var pages []string
-	fs.Func("page", "address of a web page that may connect, like https://go.example.com (may be repeated)", func(v string) error {
+	fs.Func("page", "address of a page for AI apps served elsewhere that may connect, like https://go.example.com (may be repeated)", func(v string) error {
 		u, err := url.Parse(v)
 		if err != nil || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" {
 			return errors.New("give the page's address, like https://go.example.com")
@@ -66,8 +68,20 @@ func runRendezvous(args []string) error {
 	if err != nil {
 		return err
 	}
-	hs := &http.Server{Addr: *listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
-	ctx, stop := signalContext()
+	handler := srv.Handler()
+	if *pageDir != "" {
+		site, err := page.Handler(*pageDir)
+		if err != nil {
+			return fmt.Errorf("--page-dir: %w", err)
+		}
+		mux := http.NewServeMux()
+		mux.Handle("/v1/", handler)
+		mux.Handle("/healthz", handler)
+		mux.Handle("/", site)
+		handler = mux
+	}
+	hs := &http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	go func() {
 		<-ctx.Done()

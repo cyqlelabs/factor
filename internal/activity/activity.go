@@ -7,6 +7,7 @@ package activity
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/config"
+	"github.com/cyqlelabs/factor/internal/cost"
 )
 
 // What an entry reports.
@@ -58,6 +60,30 @@ type Entry struct {
 	Outcome string   `json:"outcome,omitempty"`
 	// Replaced counts the private details taken out of what was sent back.
 	Replaced int `json:"replaced,omitempty"`
+}
+
+// String is the entry in a line for a person to read.
+func (e Entry) String() string {
+	text := e.At.Format("2006-01-02 15:04 ") + strings.TrimSpace(e.Name+" "+e.Event)
+	if e.Event == Request {
+		text += fmt.Sprintf(" %s in %.0f s", e.Outcome, e.Seconds)
+		if e.USD > 0 {
+			text += " for " + cost.FormatUSD(e.USD)
+		}
+		if len(e.Tools) > 0 {
+			text += ", using " + strings.Join(e.Tools, ", ")
+		}
+		if e.Replaced > 0 {
+			text += fmt.Sprintf(", with %d private details taken out", e.Replaced)
+		}
+	}
+	if e.Event == Access || e.Event == Approved {
+		text += ": " + e.Access
+	}
+	if e.Reason != "" {
+		text += ": " + e.Reason
+	}
+	return text
 }
 
 // Dir is where the record is kept.
