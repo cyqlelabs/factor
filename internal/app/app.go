@@ -440,21 +440,9 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		loop.ProcessDelegated,
 		func(job *jobs.Job) {
 			v := job.Snapshot()
-			content := fmt.Sprintf(
-				"[system] Background job %s (%s, %q) finished with state %s.\nOutput tail:\n%s\n\nReport the outcome to the user concisely.",
-				v.ID, v.Kind, v.Description, v.State, job.OutputTail())
-			b.PublishInbound(bus.InboundMessage{
-				Channel: v.Origin.Channel,
-				ChatID:  v.Origin.ChatID,
-				Content: content,
-				Time:    time.Now(),
-				// The room the work was asked for in, so the report is
-				// composed under the same scope the asking turn was. The
-				// loop widens it again at dispatch if company has arrived
-				// since; it never narrows it here.
-				Audience: v.Origin.Audience,
-				System:   true, // never the user speaking: must not answer a standing ask_user
-			})
+			publishReport(b, v.Origin, fmt.Sprintf(
+				"Background job %s (%s, %q) finished with state %s.\nOutput tail:\n%s\n\nReport the outcome to the user concisely.",
+				v.ID, v.Kind, v.Description, v.State, job.OutputTail()))
 		})
 	registry.Register(jobs.NewTools(jobEngine)...)
 

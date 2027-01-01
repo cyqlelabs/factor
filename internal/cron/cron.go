@@ -31,6 +31,8 @@ import (
 	"time"
 
 	"github.com/adhocore/gronx"
+
+	"github.com/cyqlelabs/factor/internal/ledger"
 )
 
 // stamp is how a moment is written wherever a person or the model reads it:
@@ -84,6 +86,11 @@ type Service struct {
 	elsewhere func() bool
 	// jobTimeout bounds one scheduled turn; zero means defaultJobTimeout.
 	jobTimeout time.Duration
+
+	// open is the runs under way, on disk for the process after this one. See
+	// Keep.
+	open *ledger.Ledger[run]
+	left []ledger.Entry[run]
 }
 
 func NewService(dir string, handler Handler, deliver Deliver) (*Service, error) {
@@ -539,6 +546,11 @@ func (s *Service) Run(ctx context.Context) {
 
 func (s *Service) runJob(ctx context.Context, job Job) {
 	slog.Info("cron job firing", "id", job.ID)
+	process := ctx
+	// By the moment as well as the task: one that runs every minute and takes
+	// two is under way twice.
+	entry := fmt.Sprintf("%s@%d", job.ID, time.Now().UnixNano())
+	s.open.Put(entry, run{Job: job, At: s.now()})
 	timeout := s.JobTimeout()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -550,9 +562,18 @@ func (s *Service) runJob(ctx context.Context, job Job) {
 		if errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			err = fmt.Errorf("it ran past the %s a scheduled task is allowed (cron.job_timeout_minutes)", timeout)
 		}
+		if process.Err() != nil {
+			err = errStopped
+		}
 		slog.Error("cron job failed", "id", job.ID, "error", err)
 		result = failureText(job, err)
 	}
+	if process.Err() != nil && s.open != nil {
+		// What carries the answer stopped with the process.
+		s.open.Put(entry, run{Job: job, At: s.now(), Result: result, Ended: true})
+		return
+	}
+	defer s.open.Close(entry)
 	if result != "" && job.Channel != "" && s.deliver != nil {
 		s.deliver(job.Channel, job.ChatID, result)
 	}

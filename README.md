@@ -38,7 +38,7 @@ read what they say ([Swarm](#swarm)).
 |---|---|
 | 🤝 **Your machines, one crew** | Pair two machines with a short code and either one can hand the other work. A2A, sealed end to end, and no router ports to open ([Swarm](#swarm)) |
 | 🧠 **Memory as the soul** | Salience-ranked recall every turn, consolidation that decays and prunes, plus `remember` / `recall` / `forget` / `reflect` tools |
-| ⚡ **Never keeps you waiting** | Says what it's about to do while the tools run; long work becomes a background job that messages you when it lands |
+| ⚡ **Never keeps you waiting** | Says what it's about to do while the tools run; long work becomes a background job that messages you when it lands. An upgrade or a power cut in the middle is picked up afterwards, not forgotten |
 | 🎯 **Mid-turn steering** | A second message during a live turn is injected between tool iterations, not queued |
 | ❓ **Asks when only you know** | `ask_user` puts the question where you are: the chat the turn came from, the terminal you're already in, or a dialog on your desktop — and times out rather than hanging the turn when you're away |
 | 🔁 **Provider failover** | OpenAI-compatible (OpenRouter, Ollama, LM Studio, Groq, llama.cpp, …) and native Anthropic, with per-candidate cooldowns and overflow compaction |

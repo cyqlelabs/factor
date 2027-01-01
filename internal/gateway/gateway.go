@@ -229,6 +229,9 @@ func serve(configPath string) (reloading bool, err error) {
 	// background job or a scheduled task is answered into whatever room it
 	// lands in, and only the connector knows what that room is.
 	a.Loop.SetAudience(manager.Audience)
+	// Before the first message can arrive, or what it starts is not written
+	// down.
+	a.KeepUnfinished()
 	manager.Start(ctx)
 	// The swarm connects here and nowhere else: one outbound socket to the
 	// rendezvous, held by the process that lives long enough to answer the
@@ -322,6 +325,7 @@ func serve(configPath string) (reloading bool, err error) {
 	}()
 
 	go a.Loop.Run(ctx)
+	a.PickUpUnfinished()
 
 	slog.Info("factor gateway running",
 		"version", version.Version,
@@ -356,6 +360,7 @@ func serve(configPath string) (reloading bool, err error) {
 		// user asked for this process to end, not to come back.
 		reloading = ctx.Err() == nil
 		if reloading {
+			a.Loop.Reloading()
 			noteRestart(req, a.Loop.LastChannel, manager.Serves)
 			handOver(cfg)
 		}

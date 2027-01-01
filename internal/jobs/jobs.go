@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cyqlelabs/factor/internal/ledger"
 	"github.com/cyqlelabs/factor/internal/proxy"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
@@ -132,6 +133,9 @@ type Engine struct {
 	sem      chan struct{}
 	wg       sync.WaitGroup
 	ctx      context.Context
+
+	kept *ledger.Ledger[Record]
+	lost []Record
 }
 
 const (
@@ -221,6 +225,7 @@ func (e *Engine) Start(kind Kind, description, payload string, origin Origin) (*
 	e.order = append(e.order, job.ID)
 	e.prune()
 	e.mu.Unlock()
+	e.kept.Put(job.ID, job.record())
 
 	e.wg.Add(1)
 	go func() {
@@ -241,12 +246,13 @@ func (e *Engine) Start(kind Kind, description, payload string, origin Origin) (*
 			err = e.runTaskJob(jobCtx, job)
 		}
 		switch {
+		case err == nil:
+			// Whatever ended meanwhile, this had finished by then.
+			e.finish(job, StateDone, nil)
 		case jobCtx.Err() != nil:
 			e.finish(job, StateCancelled, err)
-		case err != nil:
-			e.finish(job, StateFailed, err)
 		default:
-			e.finish(job, StateDone, nil)
+			e.finish(job, StateFailed, err)
 		}
 	}()
 	return job, nil
@@ -269,8 +275,12 @@ func (e *Engine) runExec(ctx context.Context, job *Job) error {
 	return cmd.Run()
 }
 
+// SessionKey is the conversation a delegated task runs under, which is a file
+// of its own.
+func SessionKey(id string) string { return "job:" + id }
+
 func (e *Engine) runTaskJob(ctx context.Context, job *Job) error {
-	result, err := e.runTask(ctx, job.Payload, "job:"+job.ID, job.Origin.Audience)
+	result, err := e.runTask(ctx, job.Payload, SessionKey(job.ID), job.Origin.Audience)
 	if err != nil {
 		fmt.Fprintf(job.output, "error: %v", err)
 		return err
@@ -296,9 +306,16 @@ func (e *Engine) finish(job *Job, state State, err error) {
 	}
 	job.mu.Unlock()
 	slog.Info("job finished", "id", job.ID, "state", state)
+	if e.ctx.Err() != nil && e.kept != nil {
+		// The process is going, and the queue a report would be put in goes
+		// with it. The next one has it to tell.
+		e.kept.Put(job.ID, job.record())
+		return
+	}
 	if state != StateCancelled {
 		e.notify(job)
 	}
+	e.kept.Close(job.ID)
 }
 
 func (e *Engine) Get(id string) (*Job, bool) {
@@ -337,6 +354,7 @@ func (e *Engine) Cancel(id string) error {
 		return fmt.Errorf("job %s already %s", id, current)
 	}
 	job.cancel()
+	e.kept.Close(id)
 	return nil
 }
 
