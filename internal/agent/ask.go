@@ -63,6 +63,7 @@ func (l *Loop) askViaChannel(ctx context.Context, q tools.Question) (answer tool
 
 	select {
 	case msg := <-answers:
+		l.open.Close(msg.Kept)
 		l.withdrawAsk(t, answers)
 		return tools.Answer{Text: tools.MatchOption(msg.Content, q.Options)}, true, nil
 	case <-ctx.Done():

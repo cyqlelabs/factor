@@ -114,7 +114,7 @@ type Loop struct {
 	// one, and reloading says that it starts as soon as this one is gone. See
 	// KeepTurns.
 	open      *ledger.Ledger[openTurn]
-	unheard   atomic.Int64
+	waiting   atomic.Int64 // numbers the messages kept while they wait for a turn
 	reloading atomic.Bool
 	left      []ledger.Entry[openTurn]
 
@@ -396,14 +396,20 @@ func (l *Loop) claim(key string, msg *bus.InboundMessage, steer, busDriven bool)
 				// The answer slot is already full; the rest is steering.
 			}
 		}
-		select {
-		case live.steering <- *msg:
-			slog.Info("steering message into live turn", "session", key)
-			return nil, false, true
-		default:
+		if len(live.steering) == cap(live.steering) {
 			slog.Warn("steering queue full", "session", key)
 			return nil, false, false
 		}
+		waiting := *msg
+		if busDriven {
+			// On disk before the turn can read it, which is what closes the
+			// entry. The turn may be in a tool call for minutes, and the chat
+			// counts the message as delivered.
+			waiting = l.keepUnheard(waiting)
+		}
+		live.steering <- waiting // there is room: only claim sends, under mu
+		slog.Info("steering message into live turn", "session", key)
+		return nil, false, true
 	}
 	t = &turn{steering: make(chan bus.InboundMessage, steeringBuffer), audience: msg.Audience, busDriven: busDriven}
 	l.active[key] = t
@@ -463,8 +469,11 @@ func (l *Loop) dispatch(ctx context.Context, msg bus.InboundMessage) {
 			"session", key, "was", msg.Audience, "now", now)
 		msg.Audience = now
 	}
-	t, ok, _ := l.claim(key, &msg, true, true)
+	t, ok, steered := l.claim(key, &msg, true, true)
 	if !ok {
+		if !steered {
+			l.open.Close(msg.Kept)
+		}
 		return
 	}
 
@@ -486,6 +495,7 @@ func (l *Loop) dispatch(ctx context.Context, msg bus.InboundMessage) {
 		default:
 			// Behind other turns, so nothing has been done for it yet.
 			l.open.Put(key, openTurn{Message: msg, At: time.Now()})
+			l.open.Close(msg.Kept)
 			select {
 			case l.sem <- struct{}{}:
 			case <-ctx.Done():
@@ -495,6 +505,7 @@ func (l *Loop) dispatch(ctx context.Context, msg bus.InboundMessage) {
 		defer func() { <-l.sem }()
 
 		l.open.Put(key, openTurn{Message: msg, At: time.Now(), Begun: true})
+		l.open.Close(msg.Kept)
 		reply, err := l.runTurn(ctx, msg, t, outlet, nil)
 		if ctx.Err() != nil && l.open != nil {
 			// The process is going, and nothing said now would be delivered.
@@ -1575,6 +1586,7 @@ func (l *Loop) drainSteering(in turnInput, t *turn, record func(provider.Message
 			if err := record(userMsg); err != nil {
 				slog.Error("persist steering message", "error", err)
 			}
+			l.open.Close(msg.Kept)
 			out = append(out, userMsg)
 			if msg.System {
 				t.heard.Report()

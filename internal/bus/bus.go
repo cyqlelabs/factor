@@ -42,6 +42,10 @@ type InboundMessage struct {
 	// things, with the message in it. Content stays what was said, which is
 	// what memory and the user's consent go by.
 	Resume string
+
+	// Kept names the entry that holds the message on disk while it waits for a
+	// turn to read it. Blank is a message that nothing holds.
+	Kept string `json:"-"`
 }
 
 // ForModel is the message as the model reads it.
