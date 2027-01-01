@@ -21,6 +21,7 @@ func TestSomeThingsAreNeverDeletedOnWindows(t *testing.T) {
 		`powershell -ExecutionPolicy Bypass "Remove-Item $env:USERPROFILE\.factor\memory.db, a.txt"`,
 		`pwsh -c "ri ~\.factor -r"`, `cmd /c "rd /s /q C:\Windows\System32"`, `rm -r /c/Windows/System32`,
 		`"C:\w64devkit\bin\rm.exe" -r "` + home + `"`,
+		`cd.. && del /q memory.db`, `@chdir.. & del /q memory.db`, `pushd.. && del memory.db`, `cd\ && rd /s /q Windows`,
 	} {
 		ctx, heard := spokenTo("voice:local")
 		for range 2 { // the user's word does not change it
@@ -38,6 +39,7 @@ func TestADeletionOnWindowsWaitsForTheUsersWord(t *testing.T) {
 	for _, command := range []string{
 		`del ` + photo, `DEL /F /Q "` + photo + `"`, `del/q ` + photo, `erase ` + photo, `@del ` + photo + ` 2>nul`,
 		`if exist "` + photo + `" del "` + photo + `"`, `echo y|del ` + home + `\photos`, `del ..\..\old.log`,
+		`cd/d ` + home + ` && rd /s /q photos`, `cd/d "` + home + `\photos" & del a.jpg`, `cd..\.. && del /q old.log`,
 		`cd /d ` + home + `\photos && del a.jpg`, `cd ` + home + `\photos & del /q *.jpg`, `del "%USERPROFILE%\photos\*.jpg"`,
 		`rd /s /q ` + home + `\photos`, `rmdir "` + home + `\photos" /s /q`,
 		`for %f in (` + home + `\photos\*.jpg) do del "%f"`, `for /r %f in (*.o) do @del %f`, `del %f%`, `del C:a.jpg`,
@@ -71,7 +73,7 @@ func TestWhatNeedsNoAskingOnWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, command := range []string{
-		`rd /s /q build`, `del /q build\*.o build\missing.txt`, `cd build && del /f /q *.o && dir`, `del /s /q build`, `del /s /q build\*.o`,
+		`rd /s /q build`, `cd.\build && del /q *.o`, `del /q build\*.o build\missing.txt`, `cd build && del /f /q *.o && dir`, `del /s /q build`, `del /s /q build\*.o`,
 		`del "` + workspace + `\my build (1)\out.o"`, `del ".\my build (1)\out.o" 2>nul`, `rd /s /q "%TEMP%\x"`, `rm -r build`,
 		`powershell -NoProfile -Command "Remove-Item -Recurse -Force '` + workspace + `\build' -ErrorAction SilentlyContinue"`,
 		`powershell -c "Get-ChildItem '` + workspace + `\build' -Recurse -Filter *.o | Where-Object { $_.Length -gt 0 } | Remove-Item"`,
