@@ -1,6 +1,7 @@
 /factor
 /dist/
 /_site/
+_page/
 /.cache/
 *.log
 coverage.out

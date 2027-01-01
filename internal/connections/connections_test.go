@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -527,5 +528,36 @@ func TestNames(t *testing.T) {
 		if id, _, err := st.find(who); err == nil {
 			t.Errorf("%q is %q", who, id)
 		}
+	}
+}
+
+// The note tells an app with no terminal how to write the links, under a tag that only
+// its reader knows.
+func TestTheNote(t *testing.T) {
+	r := newRig(t)
+	if note := r.svc.noteFor("47-38291506"); strings.Contains(note, "link") || !strings.Contains(note, "Run: factor connect 47-38291506 --as") {
+		t.Errorf("without a page: %s", note)
+	}
+	r.svc.Close()
+	at := func(page string) error {
+		svc, err := New(config.ConnectionsConfig{Enabled: true, MaxDays: 30, Page: page}, r.dir, r.opts)
+		if err == nil {
+			r.svc = svc
+			t.Cleanup(svc.Close)
+		}
+		return err
+	}
+	for _, page := range []string{"http://go.example", "go.example", "https://", "javascript:alert(1)"} {
+		if at(page) == nil {
+			t.Errorf("took %q for a page", page)
+		}
+	}
+	if err := at("https://go.example/"); err != nil {
+		t.Fatal(err)
+	}
+	links := regexp.MustCompile(`https://go\.example/#([a-z2-7]{10})-47-38291506/<(?s:.*)https://go\.example/#([a-z2-7]{10})/<request>`)
+	first, second := links.FindStringSubmatch(r.svc.noteFor("47-38291506")), links.FindStringSubmatch(r.svc.noteFor("47-38291506"))
+	if first == nil || second == nil || first[1] != first[2] || first[1] == second[1] {
+		t.Errorf("the links are %q and %q", first, second)
 	}
 }

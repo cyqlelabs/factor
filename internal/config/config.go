@@ -528,6 +528,9 @@ type ConnectionsConfig struct {
 	// LogDays is how long the record of what other agents did here is kept,
 	// those of the swarm included.
 	LogDays int `json:"log_days"`
+	// Page is the address of the web page an AI app's links open, for an agent that can
+	// run nothing on the user's computer. Blank, only agents with a terminal connect.
+	Page string `json:"page,omitempty"`
 }
 
 // ExternalAgent is one agent outside the swarm and the grant for what Factor

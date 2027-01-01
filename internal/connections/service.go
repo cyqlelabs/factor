@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -119,6 +120,14 @@ func Dir() string { return filepath.Join(config.Home(), "connections") }
 // New reads the door's state in dir, making its key on first use. Nothing opens
 // until Start.
 func New(cfg config.ConnectionsConfig, dir string, opts Options) (*Service, error) {
+	if cfg.Page != "" {
+		// A browser gives a page what it takes to encrypt only over https.
+		u, err := url.Parse(cfg.Page)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return nil, fmt.Errorf("connections.page has to be an https address, not %q", cfg.Page)
+		}
+		cfg.Page = strings.TrimRight(cfg.Page, "/#") + "/#"
+	}
 	id, err := peer.LoadIdentity(dir)
 	if err != nil {
 		return nil, fmt.Errorf("the key for outside agents: %w", err)

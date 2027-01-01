@@ -80,6 +80,9 @@ func Loosened(from, to *Config) []Loosening {
 	if before, after := from.Connections.LogDays, to.Connections.LogDays; after < before {
 		add("connections.log_days", fmt.Sprintf("what other agents did here is forgotten after %d days, where it was kept for %d", after, before))
 	}
+	if page := to.Connections.Page; page != "" && page != from.Connections.Page {
+		add("connections.page", fmt.Sprintf("outside agents' links open %s, and whoever runs that page can read what goes through it", page))
+	}
 	// Every cap goes by these: a model that costs nothing never meets one.
 	for _, model := range slices.Sorted(maps.Keys(to.Cost.Prices)) {
 		was, known := from.Cost.Prices[model]

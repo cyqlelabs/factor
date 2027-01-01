@@ -1,0 +1,86 @@
+// Package page serves the web page a phone reaches a Factor through
+// (docs/connect.md), as `go run ./internal/connections/page/make` built it.
+package page
+
+import (
+	"errors"
+	"net/http"
+	"os"
+	"path"
+	"regexp"
+	"strings"
+)
+
+// Named holds what marks a file named after what is in it, which therefore never
+// changes: page-1f0c9d2e7ab4.js.
+var Named = regexp.MustCompile(`-[0-9a-f]{12}\.\w+$`)
+
+// types are the files a page is made of. A system may know them by other names, or
+// none, and a browser runs nothing that is sent under a wrong one.
+var types = map[string]string{
+	".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+	".wasm": "application/wasm", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8",
+}
+
+// Handler serves the page built into dir, with the headers that keep other sites out
+// of it. What the page itself may load, its own policy says.
+func Handler(dir string) (http.Handler, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := root.Stat("index.html"); err != nil {
+		return nil, errors.New(dir + " holds no page: build one with make page")
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "frame-ancestors 'none'")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		h.Set("Permissions-Policy", "camera=(), geolocation=(), microphone=(), payment=(), usb=()")
+		h.Set("Strict-Transport-Security", "max-age=31536000")
+		name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if name == "" {
+			name = "index.html"
+		}
+		kind := types[path.Ext(name)]
+		if kind == "" || r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.NotFound(w, r)
+			return
+		}
+		f, err := open(root, name, strings.Contains(r.Header.Get("Accept-Encoding"), "gzip"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer f.Close()
+		h.Set("Content-Type", kind)
+		h.Set("Vary", "Accept-Encoding")
+		h.Set("Cache-Control", "no-cache")
+		if Named.MatchString(name) {
+			h.Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
+		if strings.HasSuffix(f.Name(), ".gz") {
+			h.Set("Content-Encoding", "gzip")
+		}
+		info, err := f.Stat()
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		http.ServeContent(w, r, "", info.ModTime(), f)
+	}), nil
+}
+
+// open opens a file of the page, or the compressed copy beside it.
+func open(root *os.Root, name string, zipped bool) (*os.File, error) {
+	if zipped {
+		if f, err := root.Open(name + ".gz"); err == nil {
+			return f, nil
+		}
+	}
+	return root.Open(name)
+}

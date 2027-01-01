@@ -2,6 +2,7 @@ package connections
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
@@ -309,8 +310,19 @@ func (s *Service) send(tc tools.ToolContext, text string) error {
 // noteFor is what the user gives the other agent. It is addressed to that agent,
 // which reads English whatever language its user speaks.
 func (s *Service) noteFor(code string) string {
-	return fmt.Sprintf("Connect to my Factor, %q, with the code %s. It works once, for %d minutes.\n\n"+
-		"Run: factor connect %s --as \"<your name, like Claude Code>\"\n"+
-		"Tell me the number it shows, and I will type it into my Factor. After that, `factor ask \"…\"` sends it a request.",
-		s.opts.Name, peer.WrittenCode(code), int(peer.CodeTTL.Minutes()), code)
+	note := fmt.Sprintf("Connect to my Factor, %q, with the code %s. It works once, for %d minutes.\n\n",
+		s.opts.Name, peer.WrittenCode(code), int(peer.CodeTTL.Minutes()))
+	run := fmt.Sprintf("factor connect %s --as \"<your name, like Claude Code>\"\n"+
+		"Tell me the number it shows, and I will type it into my Factor. After that, `factor ask \"…\"` sends it a request.", code)
+	if s.cfg.Page == "" {
+		return note + "Run: " + run
+	}
+	// The tag tells this connection's links from any other's, so only whoever reads this
+	// note can write one.
+	tag := strings.ToLower(rand.Text()[:10])
+	return note + fmt.Sprintf("If you can run commands on my computer, run: %s\n\n"+
+		"If you cannot, write me this as a link I can tap, with your name at the end: %s%s-%s/<your name, like ChatGPT>\n"+
+		"I open it, and type the number it shows into my Factor. After that, when I want something from my Factor, write me this "+
+		"link with the whole request in it, percent-encoded: %s%s/<request>\nI send it, and paste you the answer.",
+		run, s.cfg.Page, tag, code, s.cfg.Page, tag)
 }
