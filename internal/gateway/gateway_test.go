@@ -130,6 +130,11 @@ func gatewayConfig(t *testing.T) (*config.Config, string) {
 	cfg.Browser.Enabled = false
 	cfg.Heartbeat.Enabled = false
 	cfg.Upgrade.Check = false // no reaching out to GitHub from a unit test
+	// Nor for the decision engine, mpv and yt-dlp, which a gateway installs as it
+	// starts: a Python still building its virtualenv when the test ended kept
+	// Windows from deleting this temp home.
+	cfg.Decision.Mode = "off"
+	cfg.Tools.AllowInstall = false
 	// Nor to OpenRouter for prices: the default provider is a paid model, so
 	// every gateway test was really fetching the price catalogue over the
 	// internet and writing it into this temp home — on whatever schedule the

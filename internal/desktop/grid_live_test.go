@@ -25,8 +25,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jezek/xgb"
+	"github.com/jezek/xgb/xproto"
 
 	"github.com/cyqlelabs/factor/internal/provider"
 	"github.com/cyqlelabs/factor/internal/tools"
@@ -674,23 +678,11 @@ func TestLiveClickWatchSeesTheScreen(t *testing.T) {
 	}
 
 	appears := image.Rect(100, 500, 260, 620)
-	cmd := exec.Command("xlogo", "-geometry",
-		fmt.Sprintf("%dx%d+%d+%d", appears.Dx(), appears.Dy(), appears.Min.X, appears.Min.Y),
-		"-bg", "#00ff00", "-fg", "#00ff00")
-	t.Cleanup(func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-			_, _ = cmd.Process.Wait()
-		}
-	})
-	start := time.AfterFunc(150*time.Millisecond, func() { _ = cmd.Start() })
-	defer start.Stop()
+	showOnceClicked(t, appears, image.Pt(30, 30))
 	res = run(t, byName["mouse"], map[string]any{"action": "click", "x": 30, "y": 30})
 	if res.IsError || !strings.Contains(res.ForLLM, "The screen changed in the area") {
 		t.Fatalf("a click while a window appeared: %s", res.ForLLM)
 	}
-	// The window's one-pixel border is black on a black root, so its
-	// content starts a pixel in from the geometry it asked for.
 	var got image.Rectangle
 	_, after, _ := strings.Cut(res.ForLLM, "in the area ")
 	if _, err := fmt.Sscanf(after, "%d,%d–%d,%d", &got.Min.X, &got.Min.Y, &got.Max.X, &got.Max.Y); err != nil {
@@ -699,6 +691,49 @@ func TestLiveClickWatchSeesTheScreen(t *testing.T) {
 	if !got.In(appears.Inset(-2)) || !appears.Inset(2).In(got) {
 		t.Errorf("the change was placed at %v, want about %v", got, appears)
 	}
+}
+
+// showOnceClicked makes a green window and shows it when the pointer gets to
+// the spot, the way a program answers a click. Shown by a clock instead, it was
+// already up, on a slow machine, in the picture taken before the click.
+func showOnceClicked(t *testing.T, window image.Rectangle, spot image.Point) {
+	t.Helper()
+	conn, err := xgb.NewConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	screen := xproto.Setup(conn).DefaultScreen(conn)
+	id, err := xproto.NewWindowId(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = xproto.CreateWindowChecked(conn, screen.RootDepth, id, screen.Root,
+		int16(window.Min.X), int16(window.Min.Y), uint16(window.Dx()), uint16(window.Dy()), 0,
+		xproto.WindowClassInputOutput, screen.RootVisual, xproto.CwBackPixel, []uint32{0x00ff00}).Check()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var watching sync.WaitGroup
+	t.Cleanup(func() { close(done); watching.Wait() })
+	watching.Go(func() {
+		for {
+			at, err := xproto.QueryPointer(conn, screen.Root).Reply()
+			if err != nil {
+				return
+			}
+			if image.Pt(int(at.RootX), int(at.RootY)) == spot {
+				_ = xproto.MapWindowChecked(conn, id).Check()
+				return
+			}
+			select {
+			case <-done:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	})
 }
 
 // coverTarget puts a green block over the big target once a look has been
