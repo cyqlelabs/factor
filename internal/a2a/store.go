@@ -84,7 +84,7 @@ func (s *Store) FailRunning() error {
 		if Terminal(rec.Task.Status.State) || rec.Task.Status.State == a2a.TaskStateUnspecified {
 			continue
 		}
-		if err := s.setStatusLocked(rec, a2a.TaskStateFailed, restartReason); err != nil {
+		if err := s.setStatusLocked(rec, a2a.TaskStateFailed, event{text: restartReason}); err != nil {
 			return err
 		}
 	}
@@ -265,7 +265,7 @@ func (s *Store) List(ctx context.Context, req *a2a.ListTasksRequest) (*a2a.ListT
 // setStatus writes a status straight onto a task nothing is executing — a
 // question that went unanswered, a turn that ended while its caller was
 // away. The next execution reads it like any other version.
-func (s *Store) setStatus(id a2a.TaskID, state a2a.TaskState, text string) error {
+func (s *Store) setStatus(id a2a.TaskID, state a2a.TaskState, ev event) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, err := s.readLocked(id)
@@ -275,19 +275,19 @@ func (s *Store) setStatus(id a2a.TaskID, state a2a.TaskState, text string) error
 	if Terminal(rec.Task.Status.State) {
 		return nil
 	}
-	return s.setStatusLocked(rec, state, text)
+	return s.setStatusLocked(rec, state, ev)
 }
 
-func (s *Store) setStatusLocked(rec *stored, state a2a.TaskState, text string) error {
+func (s *Store) setStatusLocked(rec *stored, state a2a.TaskState, ev event) error {
 	task := *rec.Task
 	now := s.now()
 	status := a2a.TaskStatus{State: state, Timestamp: &now}
-	if text != "" {
-		status.Message = a2a.NewMessageForTask(a2a.MessageRoleAgent, &task, a2a.NewTextPart(text))
+	if ev.text != "" {
+		status.Message = ev.message(&task)
 	}
 	task.Status = status
-	if state == a2a.TaskStateCompleted && text != "" {
-		task.Artifacts = append(task.Artifacts, &a2a.Artifact{ID: a2a.NewArtifactID(), Parts: a2a.ContentParts{a2a.NewTextPart(text)}})
+	if state == a2a.TaskStateCompleted && ev.text != "" {
+		task.Artifacts = append(task.Artifacts, &a2a.Artifact{ID: a2a.NewArtifactID(), Parts: a2a.ContentParts{a2a.NewTextPart(ev.text)}})
 	}
 	rec.Task = &task
 	rec.Version++

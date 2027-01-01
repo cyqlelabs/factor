@@ -147,6 +147,11 @@ func TestAnotherAgentCannotSeeOrAnswerATask(t *testing.T) {
 	if err == nil {
 		t.Error("another agent answered the question")
 	}
+	for ev, err := range other.SubscribeToTask(context.Background(), &a2a.SubscribeToTaskRequest{ID: task.ID}) {
+		if !errors.Is(err, a2a.ErrTaskNotFound) {
+			t.Errorf("another agent follows it: %v, %v", ev, err)
+		}
+	}
 	list, err := other.ListTasks(context.Background(), &a2a.ListTasksRequest{})
 	if err != nil || len(list.Tasks) != 0 {
 		t.Errorf("another agent lists %v (%v)", list, err)
@@ -457,4 +462,52 @@ func TestRESTBinding(t *testing.T) {
 	if len(card.SupportedInterfaces) != 2 || card.SupportedInterfaces[1].URL != "https://x.swarm/rest" {
 		t.Errorf("card interfaces %+v", card.SupportedInterfaces)
 	}
+}
+
+// Under OneEach an agent has one request running and a few that wait for an
+// answer, and none of it is another agent's problem.
+func TestOneRequestEach(t *testing.T) {
+	release := make(chan struct{})
+	r := newRig(t, func(ctx context.Context, turn Turn) (string, error) {
+		switch turn.Text {
+		case "wait":
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		case "ask":
+			return turn.Ask(ctx, "which?", []string{"a", "b"})
+		}
+		return "done", nil
+	}, Options{Concurrent: 2, Queue: 4, OneEach: true})
+	claude, codex := r.client("claude"), r.client("codex")
+	says := func(task *a2a.Task, state a2a.TaskState, text string) {
+		t.Helper()
+		if task.Status.State != state || !strings.Contains(TextOf(task.Status.Message), text) {
+			t.Errorf("state %s %q, want %s %q", task.Status.State, TextOf(task.Status.Message), state, text)
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() { says(send(t, claude, text("wait")), a2a.TaskStateCompleted, "done") })
+	for r.srv.Running() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	says(send(t, claude, text("x")), a2a.TaskStateRejected, "still running")
+	says(send(t, codex, text("x")), a2a.TaskStateCompleted, "done")
+	close(release)
+	wg.Wait()
+
+	var asked []*a2a.Task
+	for range maxWaiting {
+		task := send(t, claude, text("ask"))
+		says(task, a2a.TaskStateInputRequired, "which?")
+		asked = append(asked, task)
+		for len(r.srv.slots) > 0 { // the question lets go of its slots once it is out
+			time.Sleep(time.Millisecond)
+		}
+	}
+	says(send(t, claude, text("ask")), a2a.TaskStateRejected, "waiting for an answer")
+	says(send(t, codex, text("x")), a2a.TaskStateCompleted, "done")
+	says(send(t, claude, a2a.NewMessageForTask(a2a.MessageRoleUser, asked[0], a2a.NewTextPart("b"))), a2a.TaskStateCompleted, "b")
+	says(send(t, claude, text("x")), a2a.TaskStateCompleted, "done")
 }

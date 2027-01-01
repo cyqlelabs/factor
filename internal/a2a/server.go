@@ -49,6 +49,9 @@ type Options struct {
 	// Concurrent tasks run at once, and Queue more may wait for a slot.
 	Concurrent int
 	Queue      int
+	// OneEach holds every agent to one running task, so none of them takes the
+	// slots of the others.
+	OneEach bool
 	// FreeMB reports memory available on the machine; under MinFreeMB a new
 	// task is refused rather than run into swap. Nil skips the check.
 	FreeMB    func() int
@@ -75,6 +78,7 @@ type Server struct {
 
 	mu   sync.Mutex
 	live map[a2a.TaskID]*liveTask
+	own  map[string]chan struct{} // each agent's one slot, under OneEach
 	wg   sync.WaitGroup
 }
 
@@ -85,7 +89,7 @@ func NewServer(runner Runner, store *Store, opts Options) *Server {
 	}
 	base, cancel := context.WithCancel(context.Background())
 	return &Server{base: base, cancel: cancel, runner: runner, store: store, opts: opts,
-		slots: make(chan struct{}, opts.Concurrent), live: map[a2a.TaskID]*liveTask{}}
+		slots: make(chan struct{}, opts.Concurrent), live: map[a2a.TaskID]*liveTask{}, own: map[string]chan struct{}{}}
 }
 
 // Close cancels every task still running and waits for their turns to end.
@@ -94,8 +98,8 @@ func (s *Server) Close() {
 	s.wg.Wait()
 }
 
-// CancelPeer ends every task an agent has running here, which removing it
-// from the swarm calls for.
+// CancelPeer ends every task an agent has running here, which removing it calls
+// for.
 func (s *Server) CancelPeer(peer string) {
 	s.mu.Lock()
 	var cancel []*liveTask
@@ -107,7 +111,7 @@ func (s *Server) CancelPeer(peer string) {
 	s.mu.Unlock()
 	for _, lt := range cancel {
 		lt.mu.Lock()
-		lt.failure = "the agent that sent this task was removed from the swarm"
+		lt.failure = "the agent that sent this task was removed"
 		lt.mu.Unlock()
 		lt.cancel()
 	}
@@ -126,7 +130,7 @@ type peerKey struct{}
 // a request from what the connection proved — a pinned certificate — and a
 // request it cannot name is refused before the protocol sees it.
 func (s *Server) Handler(peerOf func(*http.Request) (string, bool)) http.Handler {
-	opts := []a2asrv.RequestHandlerOption{a2asrv.WithTaskStore(s.store), a2asrv.WithCallInterceptors(identify{})}
+	opts := []a2asrv.RequestHandlerOption{a2asrv.WithTaskStore(s.store), a2asrv.WithCallInterceptors(identify{s: s})}
 	if s.opts.Push != nil {
 		opts = append(opts, a2asrv.WithPushNotifications(push.NewInMemoryStore(), s.opts.Push))
 	}
@@ -154,13 +158,21 @@ func (s *Server) Handler(peerOf func(*http.Request) (string, bool)) http.Handler
 // identify carries the peer the connection proved onto the call, where the
 // task store reads its owner from.
 type identify struct {
+	s *Server
 	a2asrv.PassthroughCallInterceptor
 }
 
-func (identify) Before(ctx context.Context, cc *a2asrv.CallContext, _ *a2asrv.Request) (context.Context, any, error) {
+func (i identify) Before(ctx context.Context, cc *a2asrv.CallContext, req *a2asrv.Request) (context.Context, any, error) {
 	peer, _ := ctx.Value(peerKey{}).(string)
 	if peer == "" {
 		return ctx, nil, a2a.ErrUnauthenticated
+	}
+	// The store shows a task to its owner alone, but the SDK follows a running one
+	// without asking the store.
+	if sub, ok := req.Payload.(*a2a.SubscribeToTaskRequest); ok && sub != nil {
+		if lt := i.s.task(sub.ID); lt != nil && lt.peer != peer {
+			return ctx, nil, a2a.ErrTaskNotFound
+		}
 	}
 	cc.User = a2asrv.NewAuthenticatedUser(peer, nil)
 	return ctx, nil, nil
@@ -180,6 +192,15 @@ type event struct {
 	options []string
 }
 
+// message is what the event says to the agent that asked for the work.
+func (ev event) message(info a2a.TaskInfoProvider) *a2a.Message {
+	msg := agentText(info, ev.text)
+	if len(ev.options) > 0 {
+		msg.SetMeta(ExtensionURI, map[string]any{"options": ev.options})
+	}
+	return msg
+}
+
 // liveTask is a task whose turn is in memory. While it waits for an answer
 // nothing executes it, so anything that happens then is written to the store
 // directly.
@@ -187,9 +208,12 @@ type liveTask struct {
 	id      a2a.TaskID
 	ctxID   string
 	peer    string
+	ctx     context.Context // its turn's
 	cancel  context.CancelFunc
 	events  chan event
 	answers chan string
+
+	holding []chan struct{} // the slots it runs on, its turn's alone to change
 
 	mu        sync.Mutex
 	attached  bool
@@ -240,6 +264,18 @@ func (s *Server) Cancel(_ context.Context, ec *a2asrv.ExecutorContext) iter.Seq2
 	}
 }
 
+// tasksOf is how many tasks of peer have a turn in memory.
+func (s *Server) tasksOf(peer string) (n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, lt := range s.live {
+		if lt.peer == peer {
+			n++
+		}
+	}
+	return n
+}
+
 func (s *Server) task(id a2a.TaskID) *liveTask {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -262,11 +298,66 @@ func (s *Server) refusal(ec *a2asrv.ExecutorContext) string {
 	return ""
 }
 
-// admit takes a slot, waiting in the queue if there is room in it. It
-// reports false, with the reason, when the task cannot run here now.
-func (s *Server) admit(ctx context.Context) (bool, string) {
+// maxWaiting is how many of its tasks one agent may leave waiting for an answer,
+// under OneEach. Each is a turn held in memory.
+const maxWaiting = 4
+
+// slotsOf are the slots a task of peer runs on, in the order to take them.
+func (s *Server) slotsOf(peer string) []chan struct{} {
+	if !s.opts.OneEach {
+		return []chan struct{}{s.slots}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.own[peer] == nil {
+		s.own[peer] = make(chan struct{}, 1)
+	}
+	return []chan struct{}{s.own[peer], s.slots}
+}
+
+// hold takes the task's slots, waiting for as long as its turn lasts.
+func (lt *liveTask) hold(ctx context.Context, slots []chan struct{}) error {
+	for _, slot := range slots {
+		select {
+		case slot <- struct{}{}:
+			lt.holding = append(lt.holding, slot)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func (lt *liveTask) letGo() {
+	for _, slot := range lt.holding {
+		<-slot
+	}
+	lt.holding = nil
+}
+
+// admit takes the task's slots, waiting in the queue for a shared one if there is
+// room in it. It reports false, with the reason, when the task cannot run here now.
+func (s *Server) admit(ctx context.Context, lt *liveTask) (ok bool, reason string) {
+	defer func() {
+		if !ok {
+			lt.letGo()
+		}
+	}()
+	if s.opts.OneEach {
+		own := s.slotsOf(lt.peer)[0]
+		select {
+		case own <- struct{}{}:
+			lt.holding = append(lt.holding, own)
+		default:
+			return false, "the last request from this agent is still running; wait for it, or cancel it"
+		}
+		if s.tasksOf(lt.peer) >= maxWaiting {
+			return false, fmt.Sprintf("%d requests from this agent are waiting for an answer; answer or cancel one first", maxWaiting)
+		}
+	}
 	select {
 	case s.slots <- struct{}{}:
+		lt.holding = append(lt.holding, s.slots)
 		return true, ""
 	default:
 	}
@@ -277,6 +368,7 @@ func (s *Server) admit(ctx context.Context) (bool, string) {
 	defer s.waiting.Add(-1)
 	select {
 	case s.slots <- struct{}{}:
+		lt.holding = append(lt.holding, s.slots)
 		return true, ""
 	case <-ctx.Done():
 		return false, "the request ended while it waited for a slot"
@@ -293,13 +385,14 @@ func (s *Server) start(ctx context.Context, ec *a2asrv.ExecutorContext, peer str
 		yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateRejected, agentText(ec, reason)), nil)
 		return
 	}
-	if ok, reason := s.admit(ctx); !ok {
+	turnCtx, cancel := context.WithCancel(s.base)
+	lt := &liveTask{id: ec.TaskID, ctxID: ec.ContextID, peer: peer, ctx: turnCtx, cancel: cancel,
+		events: make(chan event, 1), answers: make(chan string, 1), attached: true}
+	if ok, reason := s.admit(ctx, lt); !ok {
+		cancel()
 		yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateRejected, agentText(ec, reason)), nil)
 		return
 	}
-	turnCtx, cancel := context.WithCancel(s.base)
-	lt := &liveTask{id: ec.TaskID, ctxID: ec.ContextID, peer: peer, cancel: cancel,
-		events: make(chan event, 1), answers: make(chan string, 1), attached: true}
 	s.mu.Lock()
 	s.live[ec.TaskID] = lt
 	s.mu.Unlock()
@@ -313,7 +406,7 @@ func (s *Server) start(ctx context.Context, ec *a2asrv.ExecutorContext, peer str
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		defer func() { <-s.slots }()
+		defer lt.letGo()
 		defer cancel()
 		reply, err := s.runner.Run(turnCtx, turn)
 		s.finish(lt, reply, err)
@@ -365,11 +458,7 @@ func (s *Server) pump(ctx context.Context, ec *a2asrv.ExecutorContext, lt *liveT
 	case ev := <-lt.events:
 		switch ev.kind {
 		case evQuestion:
-			msg := agentText(ec, ev.text)
-			if len(ev.options) > 0 {
-				msg.SetMeta(ExtensionURI, map[string]any{"options": ev.options})
-			}
-			yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateInputRequired, msg), nil)
+			yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateInputRequired, ev.message(ec)), nil)
 		case evDone:
 			if !yield(a2a.NewArtifactEvent(ec, a2a.NewTextPart(ev.text)), nil) {
 				return
@@ -395,7 +484,7 @@ func (s *Server) emit(lt *liveTask, ev event) {
 	}
 	state := map[eventKind]a2a.TaskState{evQuestion: a2a.TaskStateInputRequired,
 		evDone: a2a.TaskStateCompleted, evFailed: a2a.TaskStateFailed}[ev.kind]
-	if err := s.store.setStatus(lt.id, state, ev.text); err != nil {
+	if err := s.store.setStatus(lt.id, state, ev); err != nil {
 		slog.Warn("a task's outcome could not be stored", "task", lt.id, "error", err)
 	}
 }
@@ -415,15 +504,17 @@ func (s *Server) ask(ctx context.Context, lt *liveTask, question string, options
 	}()
 	s.emit(lt, event{kind: evQuestion, text: question, options: options})
 	started := time.Now()
+	// Somebody thinking about an answer keeps nobody else's work waiting.
+	lt.letGo()
 	select {
 	case answer := <-lt.answers:
-		return answer, nil
+		return answer, lt.hold(lt.ctx, s.slotsOf(lt.peer))
 	case <-ctx.Done():
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			// Nobody answered in time. The turn cannot go on guessing on the
 			// other agent's behalf, so the task fails with that reason.
 			lt.mu.Lock()
-			lt.failure = fmt.Sprintf("the question went unanswered for %s", time.Since(started).Round(time.Second))
+			lt.failure = fmt.Sprintf("the question went unanswered for %s: %s", time.Since(started).Round(time.Second), question)
 			lt.mu.Unlock()
 			lt.cancel()
 		}
