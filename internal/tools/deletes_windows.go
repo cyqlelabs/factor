@@ -30,6 +30,11 @@ var (
 	// joinedCD is a cd with nothing between it and where it goes, which cmd
 	// takes as it takes the rest: cd.., cd\ and cd/d.
 	joinedCD = regexp.MustCompile(`(?i)^(cd|chdir|pushd)([.\\/].*)$`)
+	// escape is what cmd takes the caret off, which it does outside quotes.
+	escape = regexp.MustCompile(`"[^"]*"|\^.`)
+	// unfilled is a part of a word that the shell has yet to fill in: a variable,
+	// cmd's !name! among them, or the arguments PowerShell keeps in @name.
+	unfilled = regexp.MustCompile(`[$%{]|![^!]+!|^@\w+$`)
 	// piped is what PowerShell and forfiles call the file they are at.
 	piped = regexp.MustCompile(`(?i)^(\$_|\$psitem|@path|@file)`)
 )
@@ -213,7 +218,7 @@ func closing(text string, i int) int {
 // unquoted is a command as the shell started for it reads it.
 func unquoted(command string) string {
 	if !strings.HasPrefix(command, `"`) {
-		return command
+		return escape.ReplaceAllStringFunc(command, func(s string) string { return strings.TrimPrefix(s, "^") })
 	}
 	const escaped = "\x00"
 	command = strings.ReplaceAll(command, `\"`, escaped)
@@ -338,10 +343,11 @@ func isFolder(path string) bool {
 // folderOf is the folder of a file whose name the shell fills in, such as
 // cam%n.jpg or *.log. ok is false where the folder is filled in too.
 func folderOf(word, dir string) (folder []string, ok bool) {
-	if known := strings.IndexAny(word, "$%{"); known == 0 || known > 0 && strings.ContainsAny(word[known:], `\/`) {
-		return nil, false
-	} else if known > 0 {
-		word = word[:known] + "x"
+	if at := unfilled.FindStringIndex(word); at != nil {
+		if at[0] == 0 || strings.ContainsAny(word[at[0]:], `\/`) {
+			return nil, false
+		}
+		word = word[:at[0]] + "x"
 	}
 	return resolve(filepath.Dir(word), dir)
 }
@@ -349,7 +355,7 @@ func folderOf(word, dir string) (folder []string, ok bool) {
 // resolve turns one argument into the paths it names.
 func resolve(word, dir string) (paths []string, ok bool) {
 	word = strings.TrimPrefix(filledIn(word), `\\?\`)
-	if word == "" || strings.ContainsAny(word, "$%{") {
+	if word == "" || unfilled.MatchString(word) {
 		return nil, false
 	}
 	if filepath.IsAbs(word) {

@@ -50,6 +50,8 @@ func TestADeletionOnWindowsWaitsForTheUsersWord(t *testing.T) {
 		`powershell -c "cd ` + home + `; Remove-Item old.log"`, `powershell "cd ~\photos; ri a.jpg"`, `powershell -c "rm ~/photos/a.jpg"`,
 		`powershell -c "Get-ChildItem ` + home + `\photos -Filter *.jpg | Remove-Item -Force"`,
 		`powershell -c "gci $env:USERPROFILE\photos | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-7) } | ForEach-Object { Remove-Item $_.FullName }"`,
+		`powershell Get-ChildItem ` + home + `\photos ^| Remove-Item -Force`, `powershell -c "$a = @{Path='` + photo + `'}; Remove-Item @a"`,
+		`cmd /v:on /c "set D=` + home + `\photos&& rd /s /q !D!"`, `for %f in (*) do (set n=%f & del "` + home + `\photos\!n!")`,
 		`powershell -c "gci build; Remove-Item $x"`, `powershell -c "$list | Remove-Item"`, `powershell -c "[System.IO.File]::Delete('` + photo + `')"`,
 		`python -c "import shutil; shutil.rmtree(r'` + home + `\photos')"`,
 		`del "` + photo, `del ` + photo + ` ^`,
@@ -80,6 +82,7 @@ func TestWhatNeedsNoAskingOnWindows(t *testing.T) {
 		`powershell -NoProfile -Command "Remove-Item -Recurse -Force '` + workspace + `\build' -ErrorAction SilentlyContinue"`,
 		`powershell -c "Get-ChildItem '` + workspace + `\build' -Recurse -Filter *.o | Where-Object { $_.Length -gt 0 } | Remove-Item"`,
 		`forfiles /p "` + workspace + `\build" /s /m *.o /d -7 /c "cmd /c del @path"`,
+		`powershell Get-ChildItem build ^| Remove-Item`, `del "build\done!.txt"`, `rd /s /q build\@types`,
 		`rd ` + home + `\photos`, `dir /s ` + home + `\photos`, `type ` + home + `\old.log`, `reg delete HKCU\Software\X /f`,
 		`git rm --cached x`, `git commit -m "fix the del key"`, `net use X: /del`, `echo press del`, `docker run --rm alpine`, `npm run -r build`,
 	} {
