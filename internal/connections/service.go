@@ -291,11 +291,14 @@ func (s *Service) hangUp() {
 const maxRemoved = 1000
 
 // found opens the door at the rendezvous if there is none yet, or if the one
-// there is has nobody in it and the user has moved to another rendezvous, or has
-// removed too many agents from it.
+// there is has nobody in it, nor another about to come, and the user has moved to
+// another rendezvous or has removed too many agents from it.
 func (s *Service) found(ctx context.Context) error {
 	st := s.book.read()
-	if st.Roster != nil && len(st.Agents) == 0 && (st.Roster.Home != s.opts.Rendezvous || len(st.Roster.Removed) > maxRemoved) {
+	s.mu.Lock()
+	empty := s.pairing <= 1 && len(st.Agents) == 0
+	s.mu.Unlock()
+	if st.Roster != nil && empty && (st.Roster.Home != s.opts.Rendezvous || len(st.Roster.Removed) > maxRemoved) {
 		s.hangUp()
 		if err := s.book.update(func(st *state) error { st.Roster = nil; return nil }); err != nil {
 			return err
