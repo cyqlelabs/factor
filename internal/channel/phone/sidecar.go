@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/cyqlelabs/factor/internal/childproc"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,6 +15,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/cyqlelabs/factor/internal/channel"
+	"github.com/cyqlelabs/factor/internal/childproc"
 )
 
 // The voice shell is a Python process running Patter's pipeline: it terminates
@@ -332,26 +335,27 @@ func (c *controlClient) placeCall(ctx context.Context, req placeCallRequest) (st
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	c.authorize(httpReq)
-	resp, err := c.client.Do(httpReq)
+	status, data, err := post(c.client, httpReq)
+	if errors.Is(err, channel.ErrUnconfirmed) {
+		return "", fmt.Errorf("the voice shell did not answer: %w", err)
+	}
 	if err != nil {
 		return "", fmt.Errorf("the voice shell is not reachable: %w", err)
 	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var parsed struct {
 		CallID string `json:"call_id"`
 		Error  string `json:"error"`
 	}
 	_ = json.Unmarshal(data, &parsed)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if status < 200 || status >= 300 {
 		detail := parsed.Error
 		if detail == "" {
 			detail = string(bytes.TrimSpace(data))
 		}
-		return "", fmt.Errorf("the voice shell refused the call: HTTP %d %s", resp.StatusCode, detail)
+		return "", fmt.Errorf("the voice shell refused the call: HTTP %d %s", status, detail)
 	}
 	if parsed.CallID == "" {
-		return "", fmt.Errorf("the voice shell accepted the call but returned no call id")
+		return "", fmt.Errorf("the voice shell accepted the call but returned no call id: %w", channel.ErrUnconfirmed)
 	}
 	return parsed.CallID, nil
 }

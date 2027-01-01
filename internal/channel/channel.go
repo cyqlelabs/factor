@@ -6,6 +6,7 @@ package channel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -22,6 +23,11 @@ type Channel interface {
 	Send(ctx context.Context, msg bus.OutboundMessage) error
 	MaxMessageLength() int // 0 = unlimited
 }
+
+// ErrUnconfirmed is a send that was handed over and never confirmed, so it may
+// have arrived. It is not tried again by itself: a text whose carrier was slow
+// to answer went out three times.
+var ErrUnconfirmed = errors.New("no confirmation came back, so it may have gone through")
 
 // Typer is the optional capability of showing the user that a turn is being
 // worked on. Connectors whose protocol has no such signal simply omit it.

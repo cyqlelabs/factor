@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -567,5 +568,17 @@ func TestManagerAsksAConnectorWhoCanHearTheReply(t *testing.T) {
 	}
 	if got := m.Audience("nosuch", "1"); got != "" {
 		t.Errorf("an unknown channel answered %q", got)
+	}
+}
+
+// A text whose carrier was slow to answer went out three times.
+func TestDeliverDoesNotRepeatWhatMayHaveArrived(t *testing.T) {
+	ch := &scriptedChannel{name: "sms", maxLen: 6, sendErr: fmt.Errorf("the carrier: %w", ErrUnconfirmed)}
+	m := NewManager(bus.New(), []Channel{ch})
+	m.sleep = func(context.Context, time.Duration) { t.Error("waited to send it again") }
+
+	m.deliver(context.Background(), bus.OutboundMessage{Channel: "sms", ChatID: "1", Content: "aaaaa bbbbb"})
+	if attempts, _, _, _ := ch.snapshot(); len(attempts) != 2 || attempts[0] != "aaaaa" || attempts[1] != "bbbbb" {
+		t.Errorf("sent %v, want each part once", attempts)
 	}
 }
