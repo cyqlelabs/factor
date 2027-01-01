@@ -97,6 +97,9 @@ func (l *Loop) CarryOn() {
 		turn := entry.Work
 		msg := turn.Message
 		age := now.Sub(turn.At)
+		if turn.Begun && !turn.Reload {
+			msg.Stops++
+		}
 		switch {
 		case age > forgetTurn || (msg.Channel != "cron" && !l.Reachable(msg.Channel)):
 			slog.Info("a message left unanswered has nobody to go back to", "session", msg.SessionKey(), "age", age.Round(time.Second))
@@ -104,7 +107,7 @@ func (l *Loop) CarryOn() {
 			continue
 		case !turn.Begun && age < stillFresh:
 			slog.Info("answering a message the last process did not get to", "session", msg.SessionKey())
-		case msg.Resume != "" && !turn.Reload:
+		case msg.Stops > 1:
 			slog.Warn("giving up on a message that two processes ended on", "session", msg.SessionKey())
 			l.open.Close(entry.ID)
 			if !l.bus.PublishOutbound(bus.OutboundMessage{Channel: msg.Channel, ChatID: msg.ChatID, Content: gaveUp(msg.Content)}) {

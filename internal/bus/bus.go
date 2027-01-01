@@ -43,6 +43,10 @@ type InboundMessage struct {
 	// what memory and the user's consent go by.
 	Resume string
 
+	// Stops is how often Factor ended, other than to reload, while a turn was
+	// answering the message.
+	Stops int
+
 	// Kept names the entry that holds the message on disk while it waits for a
 	// turn to read it. Blank is a message that nothing holds.
 	Kept string `json:"-"`

@@ -195,6 +195,32 @@ func TestAMessageTwoProcessesEndedOnIsLeftAlone(t *testing.T) {
 	}
 }
 
+// A reload is no sign that the message ends the process, so it does not count.
+func TestAReloadDoesNotCountTowardsGivingUp(t *testing.T) {
+	h, path := cutOff(t, true)
+	for _, last := range []string{"Factor restarted", "Factor stopped"} {
+		h = h.next(t, path, toolCall("stuck", map[string]any{}))
+		h.loop.CarryOn()
+		end := h.run(t)
+		select {
+		case <-h.registryTool(t, "stuck").(*stuckTool).started:
+		case out := <-h.bus.Outbound():
+			t.Fatalf("given up on: %q", out.Content)
+		}
+		end()
+		if told := lastUser(h.chat.requests[0]); !strings.Contains(told, last) {
+			t.Errorf("the model is told %q, want %q", told, last)
+		}
+	}
+
+	h = h.next(t, path, final("never asked"))
+	h.loop.CarryOn()
+	h.run(t)
+	if got := h.reply(t); !strings.Contains(got, "stopped twice") {
+		t.Errorf("after two stops the user is told %q", got)
+	}
+}
+
 func (h *harness) registryTool(t *testing.T, name string) tools.Tool {
 	t.Helper()
 	tool, ok := h.registry.Get(name)
