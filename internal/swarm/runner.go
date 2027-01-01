@@ -28,7 +28,7 @@ type Turns interface {
 // in it, or change what this agent reads in every later turn, which is what a
 // skill and an MCP server's tools are.
 var neverRemote = []string{
-	"config_set", "upgrade", "pkg_install", AdminToolName,
+	"config_set", "upgrade", "pkg_install", AdminToolName, "connections",
 	"job_start", "cron", "room", "voice_speakers",
 	"mcp_add", "mcp_remove", "mcp_approve", "skill_write", "skill_install", "skill_remove",
 }

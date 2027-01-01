@@ -12,21 +12,28 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	fa2a "github.com/cyqlelabs/factor/internal/a2a"
 	"github.com/cyqlelabs/factor/internal/activity"
+	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/cyqlelabs/factor/internal/connections/guest"
 	"github.com/cyqlelabs/factor/internal/machine"
 	"github.com/cyqlelabs/factor/internal/swarm"
 	"github.com/cyqlelabs/factor/internal/swarm/peer"
 	"github.com/cyqlelabs/factor/internal/swarm/wire"
+	"github.com/cyqlelabs/factor/internal/tools"
 )
 
 // via is how the record names agents that came through the door.
 const via = "connections"
+
+// maxRequest is the longest request an agent may send.
+const maxRequest = 256 << 10
 
 // minFreeMB is the memory a machine must have free to take a request.
 const minFreeMB = 300
@@ -39,6 +46,34 @@ type Options struct {
 	// Rendezvous is where the door is found, until it has one.
 	Rendezvous string
 	Record     swarm.Recorder
+
+	Bus *bus.MessageBus
+	// AwaitNumber asks for a number in a written chat, and Screen is where it is
+	// asked for when the user is at the microphone.
+	AwaitNumber func(ctx context.Context, channel, chatID, number, question string) (bool, error)
+	Screen      Screen
+	// Gate is the condition a channel must meet before an agent is let in from it.
+	Gate func(channel string) error
+
+	// Registered reports whether a tool exists, Guard resolves the folders an agent
+	// may read, and Private are the ones it never may.
+	Registered func(tool string) bool
+	Guard      *tools.PathGuard
+	Private    []string
+	// Agreements is what the user has been asked and agreed to.
+	Agreements *tools.Agreements
+	// Filter takes Factor's own secrets out of a text.
+	Filter func(string) string
+	// SpentToday is what an agent's requests have cost since midnight.
+	SpentToday func(id string) float64
+	// Tell has the user told something, in the last chat they used.
+	Tell func(text string)
+}
+
+// Screen is this machine's own, where a question can be put to whoever is at it.
+type Screen interface {
+	Ready() error
+	tools.Asker
 }
 
 // Service is the door.
@@ -52,9 +87,15 @@ type Service struct {
 
 	now func() time.Time
 	// life is how long a connection lasts before its agent has to prove its key
-	// again, patience how long the user has to type the number, and every how
-	// often expiry and the roster are looked at.
-	life, patience, every time.Duration
+	// again, patience how long the user has to type the number, every how often
+	// expiry and the roster are looked at, and grace how long an agent has to take
+	// an answer before its user is told.
+	life, patience, every, grace time.Duration
+	// data is what one agent may send and receive in a day.
+	data int64
+
+	used   usage
+	unseen unseen
 
 	mu     sync.Mutex
 	link   *peer.Link
@@ -92,10 +133,11 @@ func New(cfg config.ConnectionsConfig, dir string, opts Options) (*Service, erro
 	}
 	bg, cancel := context.WithCancel(context.Background())
 	s := &Service{cfg: cfg, opts: opts, id: id, book: book, store: store, now: time.Now,
-		life: 15 * time.Minute, patience: peer.CodeTTL, every: time.Minute,
+		life: 15 * time.Minute, patience: peer.CodeTTL, every: time.Minute, grace: 20 * time.Second, data: 5 << 20,
 		wake: make(chan struct{}, 1), bg: bg, cancel: cancel}
+	s.opts.Record.Clean = s.clean
 	s.server = fa2a.NewServer(s, store, fa2a.Options{
-		Self: id.ID, Concurrent: 2, Queue: 4, MinFreeMB: minFreeMB,
+		Self: id.ID, Concurrent: 2, Queue: 4, OneEach: true, MinFreeMB: minFreeMB,
 		FreeMB: func() int {
 			if mb, ok := machine.AvailableMB(); ok {
 				return mb
@@ -130,6 +172,28 @@ func (s *Service) Close() {
 	s.store.Close()
 	s.wg.Wait()
 	s.hangUp()
+}
+
+// Status is one line on who is connected, for the tray and /health.
+func (s *Service) Status() string {
+	var names []string
+	for _, a := range s.book.read().Agents {
+		if a.live(s.now()) {
+			names = append(names, a.Name)
+		}
+	}
+	if len(names) == 0 {
+		return "none"
+	}
+	slices.Sort(names)
+	text := strings.Join(names, ", ")
+	s.mu.Lock()
+	link := s.link
+	s.mu.Unlock()
+	if link == nil || !link.Online() {
+		text += " (the rendezvous is out of reach)"
+	}
+	return text
 }
 
 // keep ends access on its date, tells the rendezvous who may come, and connects
@@ -197,7 +261,10 @@ func (s *Service) open() *peer.Link {
 	link.OnRoster(s.adopt)
 	link.OnLetIn(s.nudge)
 	tunnel := peer.NewTunnel(s.id, link, s.lets, s.handler())
-	tunnel.SetLife(s.life)
+	tunnel.SetLimits(peer.Limits{Life: s.life, Conns: 4, Spend: func(id string, n int) bool {
+		// Past its allowance an agent is told so, which takes a little more.
+		return s.used.add(id, s.now(), n) < s.data+s.data/20
+	}})
 	ctx, cancel := context.WithCancel(s.bg)
 	s.link, s.tunnel, s.hang = link, tunnel, cancel
 	s.wg.Add(1)
@@ -219,11 +286,16 @@ func (s *Service) hangUp() {
 	}
 }
 
+// maxRemoved is how many agents a door remembers having removed before it makes
+// way for a new one. A roster of many more would not fit in a message.
+const maxRemoved = 1000
+
 // found opens the door at the rendezvous if there is none yet, or if the one
-// there is has nobody in it and the user has moved to another rendezvous.
+// there is has nobody in it and the user has moved to another rendezvous, or has
+// removed too many agents from it.
 func (s *Service) found(ctx context.Context) error {
 	st := s.book.read()
-	if st.Roster != nil && len(st.Agents) == 0 && st.Roster.Home != s.opts.Rendezvous {
+	if st.Roster != nil && len(st.Agents) == 0 && (st.Roster.Home != s.opts.Rendezvous || len(st.Roster.Removed) > maxRemoved) {
 		s.hangUp()
 		if err := s.book.update(func(st *state) error { st.Roster = nil; return nil }); err != nil {
 			return err
@@ -332,6 +404,11 @@ func (s *Service) caller(r *http.Request) (string, bool) {
 func (s *Service) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /"+guest.PassPath, s.servePass)
+	mux.HandleFunc("POST /"+guest.LeavePath, s.serveLeave)
+	mux.HandleFunc("POST /"+guest.SeenPath, func(_ http.ResponseWriter, r *http.Request) {
+		id, _ := s.caller(r)
+		s.unseen.seen(id, r.URL.Query().Get("task"))
+	})
 	mux.Handle("/", s.server.Handler(s.caller))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, ok := s.caller(r)
@@ -339,7 +416,12 @@ func (s *Service) handler() http.Handler {
 			http.Error(w, "this agent's access has ended", http.StatusForbidden)
 			return
 		}
+		if s.used.add(id, s.now(), 0) >= s.data {
+			http.Error(w, "this agent has used its data for today; it can go on tomorrow", http.StatusTooManyRequests)
+			return
+		}
 		s.saw(id)
+		r.Body = http.MaxBytesReader(w, r.Body, maxRequest)
 		mux.ServeHTTP(w, r)
 	})
 }
@@ -373,6 +455,15 @@ func (s *Service) servePass(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(guest.Pass{Factor: s.opts.Name, Name: a.Name, Access: a.access(), Until: a.Until})
 }
 
+// serveLeave lets an agent give up its own access. It is refused from here on,
+// and its connection ends once it has the answer.
+func (s *Service) serveLeave(w http.ResponseWriter, r *http.Request) {
+	id, _ := s.caller(r)
+	s.note(activity.Removed, id, "at its own request")
+	s.refuse(id)
+	w.Header().Set("Connection", "close")
+}
+
 // expire ends the access whose date has come.
 func (s *Service) expire() {
 	now := s.now()
@@ -388,6 +479,7 @@ func (s *Service) expire() {
 func (s *Service) end(id, event string) {
 	s.note(event, id, "")
 	s.refuse(id)
+	s.drop(id)
 }
 
 func (s *Service) refuse(id string) {
@@ -398,13 +490,17 @@ func (s *Service) refuse(id string) {
 		return nil
 	})
 	s.server.CancelPeer(id)
+	s.nudge()
+}
+
+// drop closes the connections an agent has open.
+func (s *Service) drop(id string) {
 	s.mu.Lock()
 	tunnel := s.tunnel
 	s.mu.Unlock()
 	if tunnel != nil {
 		tunnel.Drop(id)
 	}
-	s.nudge()
 }
 
 // note adds something that happened to an agent to the record.

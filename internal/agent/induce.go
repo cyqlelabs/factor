@@ -512,7 +512,7 @@ func (l *Loop) withoutPrivate(name, text string) string {
 		clean, found = hidden, append(found, "configured secret")
 	}
 	if len(found) > 0 {
-		slog.Warn("private details were left out of a learned skill", "skill", name, "found", found)
+		slog.Warn("private details were left out of a learned skill", "skill", name, "found", slices.Compact(found))
 	}
 	return clean
 }

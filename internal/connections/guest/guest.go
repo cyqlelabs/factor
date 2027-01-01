@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/swarm/peer"
@@ -27,6 +28,7 @@ const AppID = "fctr.app/connect/pair/v1"
 const (
 	PassPath  = "connections/v1/pass"
 	LeavePath = "connections/v1/leave"
+	SeenPath  = "connections/v1/seen"
 )
 
 // Factor is what an agent keeps of a Factor that let it in. Key is the pin: the
@@ -123,6 +125,9 @@ type Client struct {
 	stop   context.CancelFunc
 	let    chan struct{}
 	gone   chan struct{}
+
+	mu    sync.Mutex
+	fresh time.Time // since when the connections in use may date
 }
 
 // Open reaches a Factor this agent was let into before. It returns at once, and
@@ -187,43 +192,72 @@ func (c *Client) online(ctx context.Context) error {
 // Pass asks the Factor what this agent may do.
 func (c *Client) Pass(ctx context.Context) (Pass, error) {
 	var p Pass
-	err := c.call(ctx, http.MethodGet, PassPath, &p)
+	body, err := c.call(ctx, http.MethodGet, PassPath)
+	if err == nil {
+		err = json.Unmarshal(body, &p)
+	}
 	return p, err
 }
 
 // Leave gives the connection up: the Factor refuses this agent from then on.
 func (c *Client) Leave(ctx context.Context) error {
-	return c.call(ctx, http.MethodPost, LeavePath, nil)
+	_, err := c.call(ctx, http.MethodPost, LeavePath)
+	return err
 }
 
-func (c *Client) call(ctx context.Context, method, path string, into any) error {
-	if err := c.online(ctx); err != nil {
-		return err
-	}
+func (c *Client) call(ctx context.Context, method, path string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	hc, base, err := c.tunnel.HTTPClient(c.peer)
+	hc, base, err := c.reach(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, method, base+path, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	return io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+}
+
+// freshFor is how long a connection is used for new requests. The Factor ends
+// each at fifteen minutes, and a request on its way then is lost.
+const freshFor = 10 * time.Minute
+
+// reach is the way to the Factor, once the rendezvous is there.
+func (c *Client) reach(ctx context.Context) (*http.Client, string, error) {
+	if err := c.online(ctx); err != nil {
+		return nil, "", err
+	}
+	c.mu.Lock()
+	if time.Since(c.fresh) > freshFor {
+		c.tunnel.CloseIdle()
+		c.fresh = time.Now()
+	}
+	c.mu.Unlock()
+	hc, base, err := c.tunnel.HTTPClient(c.peer)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
-	if resp.StatusCode != http.StatusOK {
-		return errors.New(strings.TrimSpace(string(body)))
+	return &http.Client{Transport: plain{hc.Transport}}, base, nil
+}
+
+// plain turns a refusal into the sentence the Factor gives for it.
+type plain struct{ http.RoundTripper }
+
+func (p plain) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := p.RoundTripper.RoundTrip(req)
+	if err != nil || resp.StatusCode == http.StatusOK {
+		return resp, err
 	}
-	if into == nil {
-		return nil
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<10))
+	if resp.StatusCode == http.StatusForbidden {
+		return nil, ErrGone
 	}
-	return json.Unmarshal(body, into)
+	return nil, errors.New(strings.TrimSpace(string(body)))
 }

@@ -10,28 +10,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 	"unicode"
 
 	"github.com/cyqlelabs/factor/internal/swarm"
 	"github.com/cyqlelabs/factor/internal/swarm/wire"
 )
-
-// Agent is an outside agent the user let in.
-type Agent struct {
-	Key   string    `json:"key"`
-	Name  string    `json:"name"`
-	Since time.Time `json:"since"`
-	Until time.Time `json:"until"`
-	// Seen is when it last came, zero until it first has.
-	Seen time.Time `json:"seen,omitzero"`
-	// Gone marks an agent refused from here on that the rendezvous has yet to be
-	// told of. The entry goes once the roster is without it.
-	Gone bool `json:"gone,omitempty"`
-}
-
-// live reports whether the agent may come in.
-func (a *Agent) live(now time.Time) bool { return a != nil && !a.Gone && now.Before(a.Until) }
 
 // state is who was let in. It decides who may come in; the roster only tells the
 // rendezvous whom to connect, and can be behind while that is out of reach.

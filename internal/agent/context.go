@@ -119,7 +119,7 @@ func (cb *ContextBuilder) TurnContext(ctx context.Context, history []provider.Me
 	if channel.NewCall(ctx) && len(history) > 0 {
 		parts = append(parts, newCallNotice)
 	}
-	if brief := channelBriefing(tools.ToolContextFrom(ctx)); brief != "" {
+	if brief := turnBriefing(ctx); brief != "" {
 		parts = append(parts, brief)
 	}
 	if line := talkerBriefing(ctx); line != "" {
@@ -245,6 +245,15 @@ func gapNotice(gap time.Duration) string {
 // a reply composed to be read and then stripped is still a list of bullet
 // points with the punctuation missing.
 //
+// turnBriefing is the briefing of the channel, or of the outside agent, that the
+// turn on ctx answers.
+func turnBriefing(ctx context.Context) string {
+	if rt, ok := remoteFrom(ctx); ok && rt.Outside {
+		return outsideBriefing(rt.Folders)
+	}
+	return channelBriefing(tools.ToolContextFrom(ctx))
+}
+
 // Where the reply comes out is not always where the turn runs. A heartbeat
 // runs under "system" and a scheduled task under "cron", and both are
 // delivered to a chat the user used — so the outlet is briefed on top of the

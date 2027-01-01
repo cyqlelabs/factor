@@ -49,6 +49,8 @@ func TestLoosenedNamesWhatAChangeAllows(t *testing.T) {
 		"a cap every day":     {func(c *Config) { c.Cost.Budget.Period = "day" }, "cost.budget.period", "every day"},
 		"another agent's cap": {func(c *Config) { c.Swarm.MemberDailyUSD = -1 }, "swarm.member_daily_usd", "no limit"},
 		"outside agents":      {func(c *Config) { c.Connections.Enabled = true }, "connections.enabled", "let in"},
+		"an outsider's cap":   {func(c *Config) { c.Connections.DailyUSD = 20 }, "connections.daily_usd", "up to $20.00"},
+		"private details":     {func(c *Config) { c.Connections.Redact = false }, "connections.redact", "private details"},
 		"longer access":       {func(c *Config) { c.Connections.MaxDays = 90 }, "connections.max_days", "90 days, where it ended after 30"},
 		"a shorter record":    {func(c *Config) { c.Connections.LogDays = 7 }, "connections.log_days", "after 7 days"},
 		"a free model":        {func(c *Config) { c.Cost.Prices = map[string]Price{"big": {}, "small": {Input: 1, Output: 2}} }, "cost.prices", "count big at $0 in"},

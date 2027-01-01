@@ -17,6 +17,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/browser"
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/config"
+	"github.com/cyqlelabs/factor/internal/connections"
 	"github.com/cyqlelabs/factor/internal/cost"
 	"github.com/cyqlelabs/factor/internal/cron"
 	"github.com/cyqlelabs/factor/internal/decision"
@@ -77,6 +78,9 @@ type App struct {
 	// Swarm is this agent's membership in a swarm of Factor agents. It is nil
 	// with swarm.enabled off, and only the gateway connects it.
 	Swarm *swarm.Service
+	// Connections is the door agents made by others come in by. It is nil when
+	// connections.enabled is off.
+	Connections *connections.Service
 
 	// Decisions is the typed-decision model Factor runs itself, and is nil
 	// on every other backend — a hosted endpoint and a server somebody else
@@ -215,9 +219,18 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	// Work another agent asks for is billed to that agent's daily cap here,
 	// on top of the session and global caps: a worker's credits are its
 	// owner's money.
-	if cfg.Swarm.Enabled {
+	var door *connections.Service
+	if cfg.Swarm.Enabled || cfg.Connections.Enabled {
+		limit := func(agent string) float64 {
+			if door != nil {
+				if usd, ok := door.DailyUSD(agent); ok {
+					return usd
+				}
+			}
+			return cfg.Swarm.MemberDailyUSD
+		}
 		for _, m := range []*cost.Meter{meter, utilityCost, lightCost} {
-			m.CapMembers(cfg.Swarm.MemberDailyUSD, swarm.MemberOf)
+			m.CapMembers(limit, swarm.MemberOf)
 		}
 	}
 	// A failover is invisible in aggregate today: the chain logs a line and
@@ -508,6 +521,9 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	// The swarm opens nothing here: its state is read and its key made, and
 	// the gateway is what connects it, since a second process holding the
 	// same key would knock the first off the rendezvous.
+	record := swarm.Recorder{Turns: loop, Log: activity.Open(activity.Dir(), cfg.Connections.LogDays),
+		Spent: func(sessionKey string) float64 { return meter.Snapshot(sessionKey).Session.USD }}
+	pairingGate := swarm.TelegramGate(cfg.Channels["telegram"])
 	var swarmSvc *swarm.Service
 	if cfg.Swarm.Enabled {
 		if swarmSvc, err = swarm.New(cfg.Swarm, swarm.Dir(), version.Version, loop, b); err != nil {
@@ -518,9 +534,37 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 			// it reaches the chat the user is in — and goes to the pairing,
 			// not to the model.
 			swarmSvc.SetAsker(askTool.AskerFor)
-			swarmSvc.SetActivity(activity.Open(activity.Dir(), cfg.Connections.LogDays),
-				func(sessionKey string) float64 { return meter.Snapshot(sessionKey).Session.USD })
-			swarmSvc.SetPairingGate(swarm.TelegramGate(cfg.Channels["telegram"]))
+			swarmSvc.SetActivity(record.Log, record.Spent)
+			swarmSvc.SetPairingGate(pairingGate)
+		}
+	}
+	// Agents made by others come in by a door of their own, under a key that is not
+	// the swarm's. It opens in the gateway too.
+	if cfg.Connections.Enabled {
+		rendezvous := cfg.Swarm.Rendezvous
+		if rendezvous == "" {
+			rendezvous = config.DefaultRendezvous
+		}
+		name := swarm.MachineName(cfg.Swarm)
+		if name == "" {
+			name = "Factor"
+		}
+		if door, err = connections.New(cfg.Connections, connections.Dir(), connections.Options{
+			Name: name, Version: version.Version, Rendezvous: rendezvous, Record: record,
+			Bus: b, AwaitNumber: loop.AwaitNumber, Screen: dialogAsker, Gate: pairingGate,
+			Registered: func(tool string) bool { _, ok := registry.Get(tool); return ok },
+			Guard:      guard, Private: []string{ws, config.Home()},
+			Agreements: execTool.Commands().Agreements(), Filter: cfg.FilterSecrets,
+			SpentToday: meter.MemberToday,
+			Tell: func(text string) {
+				if channel, chatID, ok := loop.LastChannel(); ok {
+					b.PublishInbound(bus.InboundMessage{Channel: channel, ChatID: chatID, Content: text, Time: time.Now(),
+						Audience: loop.AudienceAt(channel, chatID), System: true})
+				}
+			},
+		}); err != nil {
+			slog.Warn("outside agents cannot connect; carrying on without them", "error", err)
+			door = nil
 		}
 	}
 
@@ -552,6 +596,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		bgCancel:     bgCancel,
 		Decisions:    decisionModel,
 		Swarm:        swarmSvc,
+		Connections:  door,
 	}
 	// The decision model is supervised for as long as the App lives: it is
 	// spawned, health-probed and restarted on the background context, so a
@@ -614,6 +659,9 @@ func (a *App) Close() {
 	}
 	// The tasks other agents have running here end with the process, and say
 	// so to their callers.
+	if a.Connections != nil {
+		a.Connections.Close()
+	}
 	if a.Swarm != nil {
 		a.Swarm.Close()
 	}

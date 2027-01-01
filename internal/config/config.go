@@ -519,6 +519,12 @@ type ConnectionsConfig struct {
 	// MaxDays is how long an agent's access lasts before the user has to approve
 	// it again.
 	MaxDays int `json:"max_days"`
+	// DailyUSD caps what one agent's requests may spend in a day; the user can set
+	// another for one of them. Negative turns the cap off.
+	DailyUSD float64 `json:"daily_usd"`
+	// Redact puts placeholders in place of the private details in everything sent
+	// to them.
+	Redact bool `json:"redact"`
 	// LogDays is how long the record of what other agents did here is kept,
 	// those of the swarm included.
 	LogDays int `json:"log_days"`
@@ -825,7 +831,7 @@ func Default() *Config {
 			CacheEntries:  512,
 		},
 		Swarm:       SwarmConfig{Enabled: true, RemoteTasks: 1, RemoteQueue: 1, MemberDailyUSD: 1},
-		Connections: ConnectionsConfig{Enabled: true, MaxDays: 30, LogDays: 90},
+		Connections: ConnectionsConfig{Enabled: true, MaxDays: 30, DailyUSD: 1, Redact: true, LogDays: 90},
 	}
 }
 

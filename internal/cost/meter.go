@@ -42,25 +42,25 @@ type Meter struct {
 
 	onCharge func(sessionKey, model string, t Totals, cacheWrite int)
 
-	// memberOf names the swarm member a session works for, and memberUSD
-	// is the daily cap on each one. Unset, no session belongs to a member.
+	// memberOf names the other agent a session works for, and memberUSD is the
+	// daily cap on that one. Unset, no session belongs to another agent.
 	memberOf  func(sessionKey string) string
-	memberUSD float64
+	memberUSD func(member string) float64
 }
 
-// CapMembers puts a daily cap on what each swarm member's tasks may spend
-// here, on top of the session and global caps. memberOf names the member a
-// session works for, or "" for the user's own sessions. A cap of zero or less
-// counts the spend and caps nothing.
-func (m *Meter) CapMembers(usd float64, memberOf func(sessionKey string) string) *Meter {
+// CapMembers puts a daily cap on what each other agent's tasks may spend here, on
+// top of the session and global caps. memberOf names the agent a session works
+// for, or "" for the user's own sessions, and limit is that agent's cap. One of
+// zero or less counts the spend and caps nothing.
+func (m *Meter) CapMembers(limit func(member string) float64, memberOf func(sessionKey string) string) *Meter {
 	if m != nil {
-		m.memberUSD, m.memberOf = usd, memberOf
-		if memberOf != nil {
-			m.active = true
-		}
+		m.memberUSD, m.memberOf, m.active = limit, memberOf, true
 	}
 	return m
 }
+
+// MemberToday is what one other agent's tasks have cost here today.
+func (m *Meter) MemberToday(member string) float64 { return m.ledger.MemberToday(member).USD }
 
 func (m *Meter) member(sessionKey string) string {
 	if m.memberOf == nil {
@@ -153,9 +153,10 @@ func (m *Meter) reserved(s Snapshot) float64 {
 // prices adds tokens rather than money, so it moves no cap at all — the
 // usage report names those models for exactly that reason.
 func (m *Meter) check(sessionKey string) error {
-	if member := m.member(sessionKey); member != "" && m.memberUSD > 0 {
-		if spent := m.ledger.MemberToday(member).USD; spent >= m.memberUSD {
-			return &BudgetError{Scope: "member", Spent: spent, Limit: m.memberUSD}
+	if member := m.member(sessionKey); member != "" {
+		limit := m.memberUSD(member)
+		if spent := m.ledger.MemberToday(member).USD; limit > 0 && spent >= limit {
+			return &BudgetError{Scope: "member", Spent: spent, Limit: limit}
 		}
 	}
 	if m.budget.Off() {
@@ -231,8 +232,8 @@ func (e *BudgetError) Error() string {
 // spent, against which cap, and the two ways out of it.
 func (e *BudgetError) Message() string {
 	if e.Scope == "member" {
-		return fmt.Sprintf("Budget cap reached: this agent's work for the swarm member that asked has cost %s today, "+
-			"against its %s daily cap. Ask again tomorrow, or raise swarm.member_daily_usd on this machine.",
+		return fmt.Sprintf("Budget cap reached: what the agent that asked had done here has cost %s today, "+
+			"against its %s daily cap. Ask again tomorrow, or have this machine's user raise the cap.",
 			FormatUSD(e.Spent), FormatUSD(e.Limit))
 	}
 	if e.Scope == "session" {

@@ -70,6 +70,10 @@ func Loosened(from, to *Config) []Loosening {
 	if !from.Connections.Enabled && to.Connections.Enabled {
 		add("connections.enabled", "agents made by others can be let in, and the ones let in before can come back")
 	}
+	spend("connections.daily_usd", "by one outside agent's requests in a day", from.Connections.DailyUSD, to.Connections.DailyUSD)
+	if from.Connections.Redact && !to.Connections.Redact {
+		add("connections.redact", "private details are no longer taken out of what outside agents are sent")
+	}
 	if before, after := from.Connections.MaxDays, to.Connections.MaxDays; after > before {
 		add("connections.max_days", fmt.Sprintf("an outside agent's access lasts %d days, where it ended after %d", after, before))
 	}
