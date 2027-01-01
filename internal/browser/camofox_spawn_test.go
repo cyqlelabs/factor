@@ -86,6 +86,9 @@ func spawnable(t *testing.T, mode string) (home string, cfg config.BrowserConfig
 	if err := os.WriteFile(server, []byte("// server"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := writeDriver(CamofoxDir(home), driverVersion); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("FACTOR_TEST_CAMOFOX_SERVE", mode) // inherited by the child
 	saved := lookPath
 	lookPath = func(name string) (string, error) {
@@ -290,6 +293,9 @@ func TestCamofoxReportsAMissingNode(t *testing.T) {
 	if err := os.WriteFile(server, []byte("// server"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := writeDriver(CamofoxDir(home), driverVersion); err != nil {
+		t.Fatal(err)
+	}
 	saved := lookPath
 	lookPath = func(string) (string, error) { return "", errors.New("not found") }
 	t.Cleanup(func() { lookPath = saved })
@@ -313,6 +319,44 @@ func TestCamofoxReportsAConfiguredDirWithNoInstall(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), dir) {
 		t.Errorf("the error does not name the directory: %v", err)
+	}
+}
+
+// Only the gateway repairs an install as it starts. A terminal session has none,
+// and went on reading blank pages through the driver it found.
+func TestCamofoxRepairsTheDriverBeforeItStarts(t *testing.T) {
+	home, cfg := spawnable(t, "ok")
+	if err := writeDriver(CamofoxDir(home), "1.66.1"); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	saved := provisionCamofox
+	provisionCamofox = func(_ context.Context, h string, _ Progress) (string, bool, error) {
+		calls++
+		return camofoxServer(CamofoxDir(h)), true, writeDriver(CamofoxDir(h), driverVersion)
+	}
+	t.Cleanup(func() { provisionCamofox = saved })
+
+	c := newCamofox(cfg, home, t.TempDir(), nil)
+	t.Cleanup(c.Close)
+	if err := c.ensure(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || !driverFits(CamofoxDir(home)) {
+		t.Errorf("provisioned %d times, and the driver fits: %v", calls, driverFits(CamofoxDir(home)))
+	}
+
+	// An install the user keeps somewhere of their own is theirs to change.
+	cfg.Camofox.Dir = t.TempDir()
+	server := camofoxServer(cfg.Camofox.Dir)
+	if err := os.MkdirAll(filepath.Dir(server), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(server, []byte("// server"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := newCamofox(cfg, home, t.TempDir(), nil).server(context.Background()); got != server || err != nil || calls != 1 {
+		t.Errorf("a configured install = %q, %v, after %d calls", got, err, calls)
 	}
 }
 

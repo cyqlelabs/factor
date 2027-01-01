@@ -188,29 +188,31 @@ func (c *camofox) ensure(ctx context.Context) error {
 }
 
 // server resolves the package's entry point, installing the package when
-// the machine has none. Handing the user a command to run instead is not an
-// option here for the same reason it is not for the Chromium engine: on the
-// boxes that most need a browser that answer never becomes one.
+// the machine has none, or has it with a driver its browser does not answer: a
+// terminal session has no gateway to have repaired it. Handing the user a
+// command to run instead is not an option here for the same reason it is not
+// for the Chromium engine: on the boxes that most need a browser that answer
+// never becomes one.
 func (c *camofox) server(ctx context.Context) (string, error) {
 	path := camofoxServer(c.dir())
-	if _, err := os.Stat(path); err == nil {
+	if _, err := os.Stat(path); err == nil && (c.cfg.Camofox.Dir != "" || driverFits(c.dir())) {
 		return path, nil
 	}
 	if c.cfg.Camofox.Dir != "" {
 		return "", fmt.Errorf("browser.camofox.dir %q holds no Camofox install (%s is missing)", c.cfg.Camofox.Dir, path)
 	}
 	if c.installTried {
-		return "", fmt.Errorf("camofox is not installed at %s and installing it failed earlier in this run; re-run `factor init`", c.dir())
+		return "", fmt.Errorf("camofox is not installed at %s with a driver that fits, and installing it failed earlier in this run; re-run `factor init`", c.dir())
 	}
 	c.installTried = true
-	slog.Info("browser: Camofox is not installed, provisioning it")
+	slog.Info("browser: Camofox is missing or its driver does not fit, provisioning it")
 	installCtx, cancel := context.WithTimeout(ctx, InstallTimeout)
 	defer cancel()
 	path, installed, err := provisionCamofox(installCtx, c.home, func(format string, args ...any) {
 		slog.Info("browser: " + fmt.Sprintf(format, args...))
 	})
 	if err != nil {
-		return "", fmt.Errorf("camofox is not installed and provisioning it failed: %w", err)
+		return "", fmt.Errorf("camofox is not installed with a driver that fits, and provisioning it failed: %w", err)
 	}
 	if installed {
 		slog.Info("browser: provisioned Camofox", "server", path)
