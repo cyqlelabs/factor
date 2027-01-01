@@ -257,16 +257,19 @@ func (s *Service) JoinByCode(ctx context.Context, base string, show func(code st
 	return name, nil
 }
 
-// pairable refuses pairing from where it must not start.
-func (s *Service) pairable(tc tools.ToolContext) error {
-	if !bus.External(tc.Channel) {
+func (s *Service) pairable(tc tools.ToolContext) error { return Pairable(tc.Channel, s.gate) }
+
+// Pairable refuses pairing from where it must not start. gate, which may be nil,
+// adds a condition of the channel's own.
+func Pairable(channel string, gate func(channel string) error) error {
+	if !bus.External(channel) {
 		return errors.New("pairing starts from a chat or the microphone, where the code can reach the user")
 	}
-	if tc.Channel == "phone" {
+	if channel == "phone" {
 		return errors.New("pairing over a phone call is not supported; use a chat or the microphone")
 	}
-	if s.gate != nil {
-		return s.gate(tc.Channel)
+	if gate != nil {
+		return gate(channel)
 	}
 	return nil
 }

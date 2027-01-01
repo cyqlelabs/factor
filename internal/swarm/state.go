@@ -173,11 +173,11 @@ func (s State) Label(id string) string {
 // maxName is how long a name may be.
 const maxName = 40
 
-// cleanName is the name an agent gives itself as far as it may be shown: one
+// CleanName is the name an agent gives itself as far as it may be shown: one
 // printable line. An agent writes it, and it lands in front of the model and the
 // user, so nothing in it may end the line or reorder it, and the brackets that
 // mark who wrote a message are taken out.
-func cleanName(name string) string {
+func CleanName(name string) string {
 	kept := strings.Map(func(r rune) rune {
 		switch {
 		case unicode.IsSpace(r):
@@ -194,7 +194,7 @@ func cleanName(name string) string {
 // call records what this agent calls a member, and returns it. A name another
 // member already goes by gets a letter, so each can be told from the other.
 func (s *State) call(id, name string) string {
-	name = cleanName(name)
+	name = CleanName(name)
 	if name == "" {
 		return s.Label(id)
 	}

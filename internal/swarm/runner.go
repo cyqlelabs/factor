@@ -33,11 +33,11 @@ var neverRemote = []string{
 	"mcp_add", "mcp_remove", "mcp_approve", "skill_write", "skill_install", "skill_remove",
 }
 
-// guestTools are what a guest's tasks may use unless granted otherwise:
+// GuestTools are what a guest's tasks may use unless granted otherwise:
 // asking, searching the web, and its own memory. No shell, no files, no
 // screen — a guest is somebody else's agent — and no web_fetch, which reaches
 // the services this machine runs on loopback.
-var guestTools = []string{tools.AskToolName, "web_search", "recall", "remember"}
+var GuestTools = []string{tools.AskToolName, "web_search", "recall", "remember"}
 
 // allowed is the tool rule for one member's task. It is applied when a tool
 // runs, not only when the list is offered.
@@ -54,7 +54,7 @@ func allowed(g Grant, role string, hasMeta bool) func(string) bool {
 			return g.Forward && hasMeta && !guest
 		}
 		if guest && len(g.Tools) == 0 {
-			return slices.Contains(guestTools, name)
+			return slices.Contains(GuestTools, name)
 		}
 		if name == tools.AskToolName || len(g.Tools) == 0 {
 			return true
@@ -63,7 +63,11 @@ func allowed(g Grant, role string, hasMeta bool) func(string) bool {
 	}
 }
 
-// remoteAsker sends a turn's questions back to the agent that asked.
+// AskBack sends a turn's questions back to the agent that asked for the turn.
+func AskBack(ask func(ctx context.Context, q string, options []string) (string, error)) tools.Asker {
+	return remoteAsker{ask: ask}
+}
+
 type remoteAsker struct {
 	ask func(ctx context.Context, q string, options []string) (string, error)
 }
@@ -110,7 +114,7 @@ func (s *Service) Run(ctx context.Context, t fa2a.Turn) (string, error) {
 		Task:    t.Task,
 		Content: t.Text,
 		Private: t.HasMeta && t.Meta.Private(),
-		Ask:     remoteAsker{ask: t.Ask},
+		Ask:     AskBack(t.Ask),
 		Allowed: allowed(peer.Grant, rm.Role, t.HasMeta),
 		Guest:   rm.Role == RoleGuest,
 	}, activity.Entry{Via: via, Access: grantText("its", rm.Role, peer.Grant)})

@@ -513,6 +513,12 @@ type SwarmConfig struct {
 // ConnectionsConfig is what agents made by others may do here once the user
 // lets them in (docs/connect.md).
 type ConnectionsConfig struct {
+	// Enabled lets them in. Off, every one of them is refused, those already let
+	// in as well, and the model has no tool to let in another.
+	Enabled bool `json:"enabled" env:"FACTOR_CONNECTIONS_ENABLED"`
+	// MaxDays is how long an agent's access lasts before the user has to approve
+	// it again.
+	MaxDays int `json:"max_days"`
 	// LogDays is how long the record of what other agents did here is kept,
 	// those of the swarm included.
 	LogDays int `json:"log_days"`
@@ -819,7 +825,7 @@ func Default() *Config {
 			CacheEntries:  512,
 		},
 		Swarm:       SwarmConfig{Enabled: true, RemoteTasks: 1, RemoteQueue: 1, MemberDailyUSD: 1},
-		Connections: ConnectionsConfig{LogDays: 90},
+		Connections: ConnectionsConfig{Enabled: true, MaxDays: 30, LogDays: 90},
 	}
 }
 
@@ -981,6 +987,9 @@ func (c *Config) normalize() {
 	}
 	if c.Swarm.RemoteQueue < 0 {
 		c.Swarm.RemoteQueue = 0
+	}
+	if c.Connections.MaxDays <= 0 {
+		c.Connections.MaxDays = 30
 	}
 	if c.Connections.LogDays <= 0 {
 		c.Connections.LogDays = 90

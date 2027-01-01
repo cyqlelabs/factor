@@ -1,0 +1,417 @@
+// Package connections lets agents made by others — Claude, ChatGPT, Gemini — reach
+// this Factor (docs/connect.md). Each is a guest of a small swarm of its own kind,
+// the door, whose only full member is this Factor: a second key and a second
+// roster, so nothing that comes in here can find the user's other machines.
+package connections
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"path/filepath"
+	"sync"
+	"time"
+
+	fa2a "github.com/cyqlelabs/factor/internal/a2a"
+	"github.com/cyqlelabs/factor/internal/activity"
+	"github.com/cyqlelabs/factor/internal/config"
+	"github.com/cyqlelabs/factor/internal/connections/guest"
+	"github.com/cyqlelabs/factor/internal/machine"
+	"github.com/cyqlelabs/factor/internal/swarm"
+	"github.com/cyqlelabs/factor/internal/swarm/peer"
+	"github.com/cyqlelabs/factor/internal/swarm/wire"
+)
+
+// via is how the record names agents that came through the door.
+const via = "connections"
+
+// minFreeMB is the memory a machine must have free to take a request.
+const minFreeMB = 300
+
+// Options are what the door needs from the rest of Factor.
+type Options struct {
+	// Name is what this Factor calls itself to the agents.
+	Name    string
+	Version string
+	// Rendezvous is where the door is found, until it has one.
+	Rendezvous string
+	Record     swarm.Recorder
+}
+
+// Service is the door.
+type Service struct {
+	cfg    config.ConnectionsConfig
+	opts   Options
+	id     *peer.Identity
+	book   *book
+	store  *fa2a.Store
+	server *fa2a.Server
+
+	now func() time.Time
+	// life is how long a connection lasts before its agent has to prove its key
+	// again, patience how long the user has to type the number, and every how
+	// often expiry and the roster are looked at.
+	life, patience, every time.Duration
+
+	mu     sync.Mutex
+	link   *peer.Link
+	tunnel *peer.Tunnel
+	hang   context.CancelFunc
+	// running marks the one process that connects, the gateway.
+	running bool
+	pairing int
+
+	settling sync.Mutex
+	wake     chan struct{}
+
+	bg     context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+// Dir is where the door keeps its key, who was let in, and their requests.
+func Dir() string { return filepath.Join(config.Home(), "connections") }
+
+// New reads the door's state in dir, making its key on first use. Nothing opens
+// until Start.
+func New(cfg config.ConnectionsConfig, dir string, opts Options) (*Service, error) {
+	id, err := peer.LoadIdentity(dir)
+	if err != nil {
+		return nil, fmt.Errorf("the key for outside agents: %w", err)
+	}
+	book, err := openBook(dir)
+	if err != nil {
+		return nil, fmt.Errorf("the outside agents: %w", err)
+	}
+	store, err := fa2a.OpenStore(filepath.Join(dir, "tasks"), fa2a.KeepTasks)
+	if err != nil {
+		return nil, fmt.Errorf("the requests of outside agents: %w", err)
+	}
+	bg, cancel := context.WithCancel(context.Background())
+	s := &Service{cfg: cfg, opts: opts, id: id, book: book, store: store, now: time.Now,
+		life: 15 * time.Minute, patience: peer.CodeTTL, every: time.Minute,
+		wake: make(chan struct{}, 1), bg: bg, cancel: cancel}
+	s.server = fa2a.NewServer(s, store, fa2a.Options{
+		Self: id.ID, Concurrent: 2, Queue: 4, MinFreeMB: minFreeMB,
+		FreeMB: func() int {
+			if mb, ok := machine.AvailableMB(); ok {
+				return mb
+			}
+			return -1
+		},
+		Card: fa2a.Card(opts.Name, opts.Version, "https://"+id.ID+peer.HostSuffix+"/"),
+	})
+	return s, nil
+}
+
+// Start lets agents in from here on. The door is connected only while somebody
+// may come: an agent that was let in, or one being paired.
+func (s *Service) Start() {
+	if err := s.store.FailRunning(); err != nil {
+		slog.Warn("connections: requests the last process left running could not be failed", "error", err)
+	}
+	s.mu.Lock()
+	s.running = true
+	s.mu.Unlock()
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.keep()
+	}()
+}
+
+// Close cancels what agents have running here and hangs up.
+func (s *Service) Close() {
+	s.cancel()
+	s.server.Close()
+	s.store.Close()
+	s.wg.Wait()
+	s.hangUp()
+}
+
+// keep ends access on its date, tells the rendezvous who may come, and connects
+// and hangs up as there is somebody to wait for.
+func (s *Service) keep() {
+	ticker := time.NewTicker(s.every)
+	defer ticker.Stop()
+	for {
+		s.expire()
+		if s.wanted() {
+			if s.open().Online() {
+				ctx, cancel := context.WithTimeout(s.bg, 20*time.Second)
+				if err := s.settle(ctx); err != nil && s.bg.Err() == nil {
+					slog.Warn("connections: the rendezvous was not told who may connect", "error", err)
+				}
+				cancel()
+			}
+		}
+		if !s.wanted() {
+			s.hangUp()
+		}
+		select {
+		case <-s.bg.Done():
+			return
+		case <-ticker.C:
+		case <-s.wake:
+		}
+	}
+}
+
+// nudge makes keep look now.
+func (s *Service) nudge() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) wanted() bool {
+	s.mu.Lock()
+	pairing := s.pairing > 0
+	s.mu.Unlock()
+	return pairing || len(s.book.read().Agents) > 0
+}
+
+// open is the link to the rendezvous, connected now if it was not.
+func (s *Service) open() *peer.Link {
+	st := s.book.read()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.link != nil {
+		return s.link
+	}
+	home := s.opts.Rendezvous
+	if st.Roster != nil {
+		home = st.Roster.Home
+	}
+	link := peer.NewLink(home, s.id, func() string {
+		if r := s.book.read().Roster; r != nil {
+			return r.Swarm
+		}
+		return ""
+	})
+	link.OnRostered(func() bool { return s.book.read().Roster != nil })
+	link.OnRoster(s.adopt)
+	link.OnLetIn(s.nudge)
+	tunnel := peer.NewTunnel(s.id, link, s.lets, s.handler())
+	tunnel.SetLife(s.life)
+	ctx, cancel := context.WithCancel(s.bg)
+	s.link, s.tunnel, s.hang = link, tunnel, cancel
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		link.Run(ctx)
+	}()
+	return link
+}
+
+func (s *Service) hangUp() {
+	s.mu.Lock()
+	tunnel, hang := s.tunnel, s.hang
+	s.link, s.tunnel, s.hang = nil, nil, nil
+	s.mu.Unlock()
+	if hang != nil {
+		hang()
+		tunnel.Close()
+	}
+}
+
+// found opens the door at the rendezvous if there is none yet, or if the one
+// there is has nobody in it and the user has moved to another rendezvous.
+func (s *Service) found(ctx context.Context) error {
+	st := s.book.read()
+	if st.Roster != nil && len(st.Agents) == 0 && st.Roster.Home != s.opts.Rendezvous {
+		s.hangUp()
+		if err := s.book.update(func(st *state) error { st.Roster = nil; return nil }); err != nil {
+			return err
+		}
+		st.Roster = nil
+	}
+	link := s.open()
+	if err := link.WaitOnline(ctx); err != nil {
+		state, _ := link.Status()
+		return fmt.Errorf("the rendezvous at %s is not reachable: %s", link.URL(), state)
+	}
+	if st.Roster != nil {
+		return nil
+	}
+	first := wire.Genesis(s.id, wire.NewDoorID(), link.URL())
+	if err := link.Commit(ctx, first); err != nil {
+		return err
+	}
+	return s.book.update(func(st *state) error { st.Roster = first; return nil })
+}
+
+// adopt takes the roster the rendezvous holds when it is ahead of this one, as
+// it is when a change went through and its answer did not. Only this Factor signs
+// them, so a later one is always its own.
+func (s *Service) adopt(r *wire.Roster) {
+	_ = s.book.update(func(st *state) error {
+		if st.Roster == nil || r.Swarm != st.Roster.Swarm || r.Epoch <= st.Roster.Epoch ||
+			r.Signer != wire.EncodeKey(s.id.Public) {
+			return errors.New("not news")
+		}
+		if err := r.VerifySig(); err != nil {
+			return err
+		}
+		st.Roster = r
+		return nil
+	})
+}
+
+// settle makes the rendezvous list the agents that may come, and no others.
+func (s *Service) settle(ctx context.Context) error {
+	s.settling.Lock()
+	defer s.settling.Unlock()
+	st, now := s.book.read(), s.now()
+	if st.Roster == nil {
+		return nil
+	}
+	s.mu.Lock()
+	link := s.link
+	s.mu.Unlock()
+	if link == nil {
+		return peer.ErrOffline
+	}
+	mine := wire.EncodeKey(s.id.Public)
+	live := map[string]bool{}
+	for _, a := range st.Agents {
+		if a.live(now) {
+			live[a.Key] = true
+		}
+	}
+	var notices []wire.Notice
+	next := st.Roster.Next(s.id, func(r *wire.Roster) {
+		for _, m := range st.Roster.Members {
+			if m.Key != mine && !live[m.Key] {
+				r.Remove(m.Key)
+				notices = append(notices, wire.NewNotice(s.id, r.Swarm, m.Key))
+			}
+		}
+		for key := range live {
+			r.Add(key, wire.RoleGuest)
+		}
+	})
+	if len(notices) > 0 || len(next.Members) != len(st.Roster.Members) {
+		if err := link.Commit(ctx, next, notices...); err != nil {
+			return err
+		}
+	} else {
+		next = st.Roster
+	}
+	return s.book.update(func(st *state) error {
+		if next.Epoch > st.Roster.Epoch {
+			st.Roster = next
+		}
+		for id, a := range st.Agents {
+			if a.Gone && !st.Roster.HasKey(a.Key) {
+				delete(st.Agents, id)
+			}
+		}
+		return nil
+	})
+}
+
+// lets reports whether an agent may come in, which the door decides by itself:
+// access ends when it ends, with the rendezvous in reach or not.
+func (s *Service) lets(id string) bool { return s.book.read().Agents[id].live(s.now()) }
+
+// caller is the agent behind a request, as its connection proved.
+func (s *Service) caller(r *http.Request) (string, bool) {
+	if r.TLS == nil {
+		return "", false
+	}
+	id, ok := peer.PeerID(*r.TLS)
+	return id, ok && s.lets(id)
+}
+
+// handler serves the agents: A2A, and what each may ask about itself.
+func (s *Service) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /"+guest.PassPath, s.servePass)
+	mux.Handle("/", s.server.Handler(s.caller))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, ok := s.caller(r)
+		if !ok {
+			http.Error(w, "this agent's access has ended", http.StatusForbidden)
+			return
+		}
+		s.saw(id)
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// saw notes that an agent came, to the minute.
+func (s *Service) saw(id string) {
+	now := s.now()
+	a := s.book.read().Agents[id]
+	if a == nil || now.Sub(a.Seen) < time.Minute {
+		return
+	}
+	if a.Seen.IsZero() {
+		s.note(activity.Connected, id, "")
+	}
+	_ = s.book.update(func(st *state) error {
+		if a := st.Agents[id]; a != nil {
+			a.Seen = now
+		}
+		return nil
+	})
+}
+
+func (s *Service) servePass(w http.ResponseWriter, r *http.Request) {
+	id, _ := s.caller(r)
+	a := s.book.read().Agents[id]
+	if a == nil {
+		http.Error(w, "this agent's access has ended", http.StatusForbidden)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(guest.Pass{Factor: s.opts.Name, Name: a.Name, Access: a.access(), Until: a.Until})
+}
+
+// expire ends the access whose date has come.
+func (s *Service) expire() {
+	now := s.now()
+	for id, a := range s.book.read().Agents {
+		if !a.Gone && !a.live(now) {
+			s.end(id, activity.Expired)
+		}
+	}
+}
+
+// end refuses an agent from now on and stops what it has running. The rendezvous
+// hears of it when it is next in reach.
+func (s *Service) end(id, event string) {
+	s.note(event, id, "")
+	s.refuse(id)
+}
+
+func (s *Service) refuse(id string) {
+	_ = s.book.update(func(st *state) error {
+		if a := st.Agents[id]; a != nil {
+			a.Gone = true
+		}
+		return nil
+	})
+	s.server.CancelPeer(id)
+	s.mu.Lock()
+	tunnel := s.tunnel
+	s.mu.Unlock()
+	if tunnel != nil {
+		tunnel.Drop(id)
+	}
+	s.nudge()
+}
+
+// note adds something that happened to an agent to the record.
+func (s *Service) note(event, id, reason string) {
+	e := activity.Entry{Via: via, Event: event, Agent: id, Reason: reason}
+	if a := s.book.read().Agents[id]; a != nil {
+		e.Name, e.Access = a.Name, a.access()
+	}
+	s.opts.Record.Log.Add(e)
+}

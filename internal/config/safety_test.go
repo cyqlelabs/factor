@@ -15,6 +15,7 @@ func guarded() *Config {
 	c := Default()
 	c.Agent.Workspace = "/home/ana/.factor/workspace"
 	c.Tools.AllowInstall = false
+	c.Connections.Enabled = false
 	c.Cost.Budget = BudgetConfig{SessionUSD: 1, GlobalUSD: 20, Period: "month"}
 	c.Tools.CustomDenyPatterns = []string{`\bdocker\b`}
 	c.Cost.Prices = map[string]Price{"big": {Input: 3, Output: 15}, "small": {Input: 1, Output: 2}}
@@ -47,6 +48,8 @@ func TestLoosenedNamesWhatAChangeAllows(t *testing.T) {
 		"no cap":              {func(c *Config) { c.Cost.Budget.GlobalUSD = 0 }, "cost.budget.global_usd", "no limit"},
 		"a cap every day":     {func(c *Config) { c.Cost.Budget.Period = "day" }, "cost.budget.period", "every day"},
 		"another agent's cap": {func(c *Config) { c.Swarm.MemberDailyUSD = -1 }, "swarm.member_daily_usd", "no limit"},
+		"outside agents":      {func(c *Config) { c.Connections.Enabled = true }, "connections.enabled", "let in"},
+		"longer access":       {func(c *Config) { c.Connections.MaxDays = 90 }, "connections.max_days", "90 days, where it ended after 30"},
 		"a shorter record":    {func(c *Config) { c.Connections.LogDays = 7 }, "connections.log_days", "after 7 days"},
 		"a free model":        {func(c *Config) { c.Cost.Prices = map[string]Price{"big": {}, "small": {Input: 1, Output: 2}} }, "cost.prices", "count big at $0 in"},
 		"one more chat":       {section("telegram", `{"token":"t","allow_from":["1","666"]}`), "channels.telegram.allow_from", "666"},
