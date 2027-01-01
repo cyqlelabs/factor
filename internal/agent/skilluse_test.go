@@ -293,3 +293,78 @@ func TestALastGoodVersionThatCannotBeReadIsNoRestore(t *testing.T) {
 		t.Errorf("body %q, uses %+v", body, loadSkillUses())
 	}
 }
+
+// A full library used to learn nothing more, however long its skills had gone
+// unread.
+func TestAFullLibraryMakesRoomWithWhatNobodyReads(t *testing.T) {
+	defer func(old int) { maxLearnedSkills = old }(maxLearnedSkills)
+	maxLearnedSkills = 3
+	day := 24 * time.Hour
+	library := func(t *testing.T, since time.Duration, replies ...func(*provider.Request) (*provider.Response, error)) *harness {
+		t.Helper()
+		h := newHarness(t, replies...)
+		uses := map[string]skillUse{}
+		if since > 0 {
+			uses[sinceKey] = skillUse{Last: time.Now().Add(-since)}
+		}
+		// Written a year ago, and read since or not.
+		for name, read := range map[string]time.Duration{"weekly": 5 * day, "old": 90 * day, "older": 200 * day} {
+			path, _, err := skills.WriteLearned(skillsRoot(h), name, "does "+name, "1. do it")
+			if err != nil {
+				t.Fatal(err)
+			}
+			written := time.Now().Add(-365 * day)
+			if err := os.Chtimes(path, written, written); err != nil {
+				t.Fatal(err)
+			}
+			uses[name] = skillUse{Last: time.Now().Add(-read)}
+		}
+		saveSkillUses(uses)
+		return h
+	}
+	induce := func(h *harness) error {
+		return h.loop.induce(context.Background(), "cli:x", induceCandidate{task: "t", transcript: "tr"})
+	}
+
+	h := library(t, 300*day, learnReply("newbie"), learnReply("weekly"), learnReply("weekly"), learnReply("another"), learnReply("one-too-many"))
+	if err := induce(h); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(h.chat.requests[0].Messages[1].Content, "library is full") {
+		t.Error("the model was told that there is no room")
+	}
+	if !catalogHas(h, "newbie") || catalogHas(h, "older") || !catalogHas(h, "old") || !catalogHas(h, "weekly") {
+		t.Error("the new skill did not take the place of the one unread the longest")
+	}
+	doc, err := os.ReadFile(filepath.Join(skillsRoot(h), "older", "SKILL.md"))
+	if want := "quarantined: not read since " + time.Now().Add(-200*day).Format("2006-01-02"); err != nil || !strings.Contains(string(doc), want) || !strings.Contains(string(doc), "1. do it") {
+		t.Errorf("the retired skill does not say %q: %s (%v)", want, doc, err)
+	}
+	if err := induce(h); err != nil || !catalogHas(h, "old") { // an update takes nobody's place
+		t.Errorf("after an update: %v", err)
+	}
+	if err := induce(h); err != nil || catalogHas(h, "old") {
+		t.Errorf("a second new skill: %v", err)
+	}
+	if err := induce(h); err == nil || catalogHas(h, "one-too-many") {
+		t.Errorf("a skill in use gave up its place (%v)", err)
+	}
+
+	// Uses were not dated until now, so nobody can tell what goes unread.
+	h = library(t, 0, learnReply("newbie"))
+	if err := induce(h); err == nil || !catalogHas(h, "older") {
+		t.Errorf("a skill was retired on a record that had only begun (%v)", err)
+	}
+	if loadSkillUses()[sinceKey].Last.IsZero() {
+		t.Error("the record does not say since when it holds dates")
+	}
+}
+
+func TestReadingASkillIsDatedHoweverTheTurnEnds(t *testing.T) {
+	h, path := learnedSkillHarness(t)
+	_, hash, _ := skills.LearnedFile(skillsRoot(h), path)
+	h.loop.judgeSkillUses(map[string]skillRead{"play-radio": {hash: hash}}, 0, "interrupted")
+	if u := loadSkillUses()["play-radio"]; time.Since(u.Last) > time.Minute || u.Bad != 0 {
+		t.Errorf("use = %+v", u)
+	}
+}

@@ -356,7 +356,12 @@ func (l *Loop) dueInductions() map[string]induceCandidate {
 func (l *Loop) induce(ctx context.Context, sessionKey string, cand induceCandidate) error {
 	root := filepath.Join(l.cfg.Agent.Workspace, "skills")
 	learned := skills.Learned(root)
-	atCap := len(learned) >= maxLearnedSkills
+	full := len(learned) >= maxLearnedSkills
+	idle, lastRead, replaceable := skills.Skill{}, time.Time{}, false
+	if full {
+		idle, lastRead, replaceable = l.idleSkill(learned)
+	}
+	atCap := full && !replaceable
 
 	var catalog []skills.Skill
 	if l.builder != nil {
@@ -394,7 +399,8 @@ func (l *Loop) induce(ctx context.Context, sessionKey string, cand induceCandida
 		return err
 	}
 	over := ""
-	if at := slices.IndexFunc(learned, func(s skills.Skill) bool { return s.Name == name }); at >= 0 {
+	at := slices.IndexFunc(learned, func(s skills.Skill) bool { return s.Name == name })
+	if at >= 0 {
 		_, over, _ = skills.LearnedFile(root, learned[at].Path)
 		desc, body, learn, err = l.mergeSkill(ctx, learned[at], desc, body, failed)
 		if err != nil {
@@ -438,6 +444,9 @@ func (l *Loop) induce(ctx context.Context, sessionKey string, cand induceCandida
 		action = "updated"
 	}
 	slog.Info("skill learned", "name", name, "action", action, "path", path, "session", sessionKey)
+	if full && at < 0 {
+		l.retireSkill(idle, lastRead)
+	}
 	// A skill nobody asked for is the one most worth being able to undo.
 	l.noteWorkspaceChange("induction " + action + " " + name)
 	return nil
