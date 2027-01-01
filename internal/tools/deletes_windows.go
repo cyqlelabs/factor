@@ -27,6 +27,9 @@ var (
 	redirection = regexp.MustCompile(`\d?[<>]+\s*("[^"]*"|\S+)?`)
 	variable    = regexp.MustCompile(`(?i)%([^%:]+)%|\$env:(\w+)`)
 	gitDrive    = regexp.MustCompile(`^/([a-zA-Z])(/|$)`)
+	// joinedCD is a cd with nothing between it and where it goes, which cmd
+	// takes as it takes the rest: cd.., cd\ and cd/d.
+	joinedCD = regexp.MustCompile(`(?i)^(cd|chdir|pushd)([.\\/].*)$`)
 	// piped is what PowerShell and forfiles call the file they are at.
 	piped = regexp.MustCompile(`(?i)^(\$_|\$psitem|@path|@file)`)
 )
@@ -67,21 +70,30 @@ func (d *deletion) read(command, dir string, listed []string) (deletes bool) {
 		if len(words) == 0 {
 			continue
 		}
-		verb := strings.ToLower(strings.TrimPrefix(words[0], "@"))
-		if folders, lists := listedBy(verb, words[1:], part.text, dir); lists {
+		verb, args := commandWord(words)
+		if folders, lists := listedBy(verb, args, part.text, dir); lists {
 			listed = folders
 		}
 		if inner := innerShell.FindStringSubmatch(part.text); inner != nil {
 			deletes = d.read(unquoted(inner[1]), dir, listed) || deletes
 			continue
 		}
-		if to, moves := movedTo(verb, words[1:], dir, part); moves {
+		if to, moves := movedTo(verb, args, dir, part); moves {
 			dir = to
 			continue
 		}
 		deletes = d.take(part.text, verb, dir, listed) || deletes
 	}
 	return deletes
+}
+
+// commandWord is the command among the words of one, and what it is given.
+func commandWord(words []string) (verb string, args []string) {
+	verb, args = strings.TrimPrefix(words[0], "@"), words[1:]
+	if joined := joinedCD.FindStringSubmatch(verb); joined != nil {
+		verb, args = joined[1], append([]string{joined[2]}, args...)
+	}
+	return strings.ToLower(verb), args
 }
 
 // take adds what one simple command deletes and reports whether it deletes
