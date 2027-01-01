@@ -1,0 +1,33 @@
+# The page that AI apps' links open supplies the code that handles a user's requests, so
+# once a day the one online is compared, byte for byte, with what the latest release
+# builds to. It runs once the repository variable PAGE_URL says where the page is, such
+# as https://go.fctr.app.
+name: live page
+
+on:
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: vars.PAGE_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.latest.outputs.tag }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - env:
+          FACTOR_LIVE_PAGE: ${{ vars.PAGE_URL }}
+        run: go test -count=1 -run 'TestTheLivePage$' -v ./internal/connections/page

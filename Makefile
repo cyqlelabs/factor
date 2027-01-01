@@ -45,6 +45,9 @@ build-all: clean
 		--copyright "Copyright (c) 2026 CyqleLabs" --product-version $(VERSION) --file-version $(VERSION)
 	GOOS=windows GOARCH=amd64             go build -trimpath -ldflags "$(LDFLAGS)" -o dist/$(BINARY)-windows-amd64.exe ./cmd/factor
 	rm -f $(WINRES_SYSO)
+	go run ./internal/connections/page/make -out dist/page
+	tar -C dist/page --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=a=r,u+w,a+X -cf - . | gzip -n > dist/factor-page.tar.gz
+	rm -rf dist/page
 
 # Smallest binary: no browser suite, and no direct path for outside agents.
 build-tiny:
@@ -130,7 +133,8 @@ site:
 	node site/_tools/build.mjs
 
 # The page that AI apps' links open, in _page/. It connects through the rendezvous that
-# serves it, unless RENDEZVOUS=wss://… names another.
+# serves it, unless RENDEZVOUS=wss://… names another. A release carries it as
+# factor-page.tar.gz, and .github/workflows/live-page.yml holds the one online to that.
 page:
 	go run ./internal/connections/page/make -out _page $(if $(RENDEZVOUS),-rendezvous $(RENDEZVOUS))
 
