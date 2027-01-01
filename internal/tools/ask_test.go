@@ -173,3 +173,39 @@ func TestAskToolSetAsker(t *testing.T) {
 		t.Errorf("result = %q, want the second asker's answer", res.ForLLM)
 	}
 }
+
+// patient is an asker that says how long its questions wait.
+type patient struct {
+	patience time.Duration
+	reply    func(ctx context.Context) (Answer, error)
+}
+
+func (p patient) Patience() time.Duration                               { return p.patience }
+func (p patient) Ask(ctx context.Context, _ Question) (Answer, error) { return p.reply(ctx) }
+
+func TestAQuestionWaitsAsLongAsItsAskerSays(t *testing.T) {
+	left := func(patience time.Duration, args map[string]any) (got time.Duration) {
+		NewAskTool(patient{patience, func(ctx context.Context) (Answer, error) {
+			end, _ := ctx.Deadline()
+			got = time.Until(end).Round(time.Second)
+			return Answer{Text: "x"}, nil
+		}}).Execute(context.Background(), args)
+		return got
+	}
+	args := askArgs("Which?")
+	args["timeout_secs"] = 60.0
+	if got := left(15*time.Minute, args); got != 15*time.Minute {
+		t.Errorf("waited %s", got)
+	}
+	if got := left(0, args); got != time.Minute {
+		t.Errorf("with no patience of its own it waited %s", got)
+	}
+	// An answer counts however late it came.
+	res := NewAskTool(patient{time.Millisecond, func(ctx context.Context) (Answer, error) {
+		<-ctx.Done()
+		return Answer{Text: "the second"}, nil
+	}}).Execute(context.Background(), args)
+	if res.IsError || !strings.Contains(res.ForLLM, "the second") {
+		t.Errorf("a late answer: %q", res.ForLLM)
+	}
+}

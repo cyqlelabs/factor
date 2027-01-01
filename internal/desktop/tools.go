@@ -281,7 +281,7 @@ func (t *screenshotTool) Execute(ctx context.Context, args map[string]any) *tool
 	if path == "" {
 		path = filepath.Join(t.shotDir, fmt.Sprintf("screenshot-%s.png", time.Now().Format("20060102-150405")))
 	}
-	resolved, err := t.guard.CheckWrite(path)
+	resolved, err := t.guard.CheckWrite(ctx, path)
 	if err != nil {
 		return tools.Errorf("%v", err)
 	}
@@ -754,7 +754,7 @@ func (t *openTool) Execute(ctx context.Context, args map[string]any) *tools.Resu
 	// Local paths go through the same guard as file reads; URLs pass straight
 	// through (the browser tools cover fetching them).
 	if !strings.Contains(target, "://") {
-		resolved, err := t.guard.CheckRead(target)
+		resolved, err := t.guard.CheckRead(ctx, target)
 		if err != nil {
 			return tools.Errorf("%v", err)
 		}

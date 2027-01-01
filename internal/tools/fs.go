@@ -43,8 +43,8 @@ func (t *readFileTool) Parameters() map[string]any {
 	}
 }
 
-func (t *readFileTool) Execute(_ context.Context, args map[string]any) *Result {
-	path, err := t.guard.CheckRead(StringArg(args, "path"))
+func (t *readFileTool) Execute(ctx context.Context, args map[string]any) *Result {
+	path, err := t.guard.CheckRead(ctx, StringArg(args, "path"))
 	if err != nil {
 		return Errorf("%v", err)
 	}
@@ -105,8 +105,8 @@ func (t *writeFileTool) Parameters() map[string]any {
 	}
 }
 
-func (t *writeFileTool) Execute(_ context.Context, args map[string]any) *Result {
-	path, err := t.guard.CheckWrite(StringArg(args, "path"))
+func (t *writeFileTool) Execute(ctx context.Context, args map[string]any) *Result {
+	path, err := t.guard.CheckWrite(ctx, StringArg(args, "path"))
 	if err != nil {
 		return Errorf("%v", err)
 	}
@@ -139,8 +139,8 @@ func (t *editFileTool) Parameters() map[string]any {
 	}
 }
 
-func (t *editFileTool) Execute(_ context.Context, args map[string]any) *Result {
-	path, err := t.guard.CheckWrite(StringArg(args, "path"))
+func (t *editFileTool) Execute(ctx context.Context, args map[string]any) *Result {
+	path, err := t.guard.CheckWrite(ctx, StringArg(args, "path"))
 	if err != nil {
 		return Errorf("%v", err)
 	}
@@ -185,12 +185,12 @@ func (t *listDirTool) Parameters() map[string]any {
 	}
 }
 
-func (t *listDirTool) Execute(_ context.Context, args map[string]any) *Result {
+func (t *listDirTool) Execute(ctx context.Context, args map[string]any) *Result {
 	path := StringArg(args, "path")
 	if path == "" {
 		path = t.guard.Workspace()
 	}
-	resolved, err := t.guard.CheckRead(path)
+	resolved, err := t.guard.CheckRead(ctx, path)
 	if err != nil {
 		return Errorf("%v", err)
 	}

@@ -69,7 +69,7 @@ func (t *Tool) Execute(ctx context.Context, args map[string]any) *tools.Result {
 		if uri, ok, err := spotifyURI(tools.StringArg(args, "source")); ok {
 			return t.playSpotify(ctx, action, uri, err, origin)
 		}
-		source, err := t.resolve(tools.StringArg(args, "source"))
+		source, err := t.resolve(ctx, tools.StringArg(args, "source"))
 		if err != nil {
 			return tools.Errorf("%v", err)
 		}
@@ -122,7 +122,7 @@ func (t *Tool) report(ctx context.Context, err error) *tools.Result {
 // resolve turns what the model asked for into something mpv opens: a search
 // becomes a ytdl search, a URL passes through, and a local path has to be one
 // the workspace rules allow reading.
-func (t *Tool) resolve(source string) (string, error) {
+func (t *Tool) resolve(ctx context.Context, source string) (string, error) {
 	source = strings.TrimSpace(source)
 	if source == "" {
 		return "", errSource
@@ -136,7 +136,7 @@ func (t *Tool) resolve(source string) (string, error) {
 	if t.guard == nil {
 		return source, nil
 	}
-	path, err := t.guard.CheckRead(source)
+	path, err := t.guard.CheckRead(ctx, source)
 	if err != nil {
 		return "", err
 	}

@@ -502,11 +502,11 @@ func TestGuardResolveRequiresAPath(t *testing.T) {
 	if _, err := g.Resolve(""); err == nil || !strings.Contains(err.Error(), "path is required") {
 		t.Errorf("Resolve(\"\") error = %v", err)
 	}
-	if _, err := g.CheckRead(""); err == nil {
-		t.Error("CheckRead(\"\") was allowed")
+	if _, err := g.CheckRead(context.Background(), ""); err == nil {
+		t.Error("CheckRead(context.Background(), \"\") was allowed")
 	}
-	if _, err := g.CheckWrite(""); err == nil {
-		t.Error("CheckWrite(\"\") was allowed")
+	if _, err := g.CheckWrite(context.Background(), ""); err == nil {
+		t.Error("CheckWrite(context.Background(), \"\") was allowed")
 	}
 }
 
@@ -562,10 +562,10 @@ func TestGuardResolveIsIdempotentForAbsolutePaths(t *testing.T) {
 
 func TestGuardUnrestrictedAllowsAnyPath(t *testing.T) {
 	g := NewPathGuard(t.TempDir(), false, false, nil)
-	if _, err := g.CheckWrite("/tmp/anywhere.txt"); err != nil {
+	if _, err := g.CheckWrite(context.Background(), "/tmp/anywhere.txt"); err != nil {
 		t.Errorf("unrestricted guard denied a write: %v", err)
 	}
-	if _, err := g.CheckRead("/etc/hostname"); err != nil {
+	if _, err := g.CheckRead(context.Background(), "/etc/hostname"); err != nil {
 		t.Errorf("unrestricted guard denied a read: %v", err)
 	}
 }

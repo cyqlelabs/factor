@@ -24,12 +24,12 @@ func TestNoToolAgreesForTheUser(t *testing.T) {
 		if err := open.Check(context.Background(), "echo '{}' > "+path, ""); err == nil || !strings.Contains(err.Error(), "config_set") {
 			t.Errorf("a command wrote %s: %v", name, err)
 		}
-		if _, err := guard.CheckWrite(path); err == nil || !strings.Contains(err.Error(), "config_set") {
+		if _, err := guard.CheckWrite(context.Background(), path); err == nil || !strings.Contains(err.Error(), "config_set") {
 			t.Errorf("a file tool wrote %s: %v", name, err)
 		}
 	}
 	for _, other := range []string{filepath.Join(home, "notes.json"), filepath.Join(t.TempDir(), config.ApprovalsFile)} {
-		if _, err := guard.CheckWrite(other); err != nil {
+		if _, err := guard.CheckWrite(context.Background(), other); err != nil {
 			t.Errorf("%s: %v", other, err)
 		}
 	}

@@ -77,7 +77,7 @@ func (t *uploadTool) Execute(ctx context.Context, args map[string]any) *tools.Re
 	}
 	path := tools.StringArg(args, "path")
 	if t.s.guard != nil {
-		resolved, err := t.s.guard.CheckRead(path)
+		resolved, err := t.s.guard.CheckRead(ctx, path)
 		if err != nil {
 			return tools.Errorf("%v", err)
 		}
