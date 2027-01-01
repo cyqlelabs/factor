@@ -237,7 +237,8 @@ func TestToolsAreThereBeforeTheirServerIs(t *testing.T) {
 	if !strings.Contains(list, "moody: 6 tools, not running") || !strings.Contains(list, "the next call") {
 		t.Errorf("mcp_list = %q", list)
 	}
-	if res := run(registry, "moody__echo"); !res.IsError || !strings.Contains(res.ForLLM, "is not running") {
+	// "file" acts, for all Factor knows, and here it was never asked to.
+	if res := run(registry, "moody__file"); !res.IsError || !strings.Contains(res.ForLLM, "is not running") || strings.Contains(res.ForLLM, "may have been done") {
 		t.Errorf("with the server down: %+v", res)
 	}
 	down(false)

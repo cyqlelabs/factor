@@ -220,7 +220,8 @@ func (m *Manager) live(ctx context.Context, s *server) (*Client, error) {
 	}
 	m.mu.Unlock()
 	if err != nil {
-		return nil, fmt.Errorf("mcp server %s is not running: %w", s.name, err)
+		// Not wrapped: an unanswered handshake is no call that may have been done.
+		return nil, fmt.Errorf("mcp server %s is not running: %v", s.name, err)
 	}
 
 	m.mountMu.Lock()
