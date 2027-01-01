@@ -105,25 +105,44 @@ type DialogAsker struct{ env AskEnv }
 
 func NewDialogAsker(env AskEnv) *DialogAsker { return &DialogAsker{env: env} }
 
-func (d *DialogAsker) Ask(ctx context.Context, q Question) (Answer, error) {
+// Ready says why a question cannot be put on this machine's screen right now, or
+// nil when one can.
+func (d *DialogAsker) Ready() error {
+	_, err := d.program()
+	return err
+}
+
+// program is what shows the dialog here.
+func (d *DialogAsker) program() (string, error) {
 	if d.env.Run == nil {
-		return Answer{}, fmt.Errorf("%w: no way to run a dialog", ErrAskUnavailable)
+		return "", fmt.Errorf("%w: no way to run a dialog", ErrAskUnavailable)
 	}
 	if d.env.Display != nil && !d.env.Display() {
-		return Answer{}, fmt.Errorf("%w: this machine has no screen to show it on", ErrAskUnavailable)
+		return "", fmt.Errorf("%w: this machine has no screen to show it on", ErrAskUnavailable)
 	}
 	switch d.env.GOOS {
 	case "darwin":
-		return d.run(ctx, q, []string{"osascript", "-e", appleScript(q)},
-			outcome{timedOutSays: appleTimedOut})
+		return "osascript", nil
 	case "windows":
-		shell := d.first("pwsh", "powershell")
-		if shell == "" {
-			return Answer{}, fmt.Errorf("%w: no PowerShell on this machine", ErrAskUnavailable)
+		if shell := d.first("pwsh", "powershell"); shell != "" {
+			return shell, nil
 		}
-		return d.run(ctx, q, []string{shell, "-NoProfile", "-Command", powerShellScript(q)}, outcome{})
+		return "", fmt.Errorf("%w: no PowerShell on this machine", ErrAskUnavailable)
 	}
-	switch d.first("zenity", "kdialog", "yad") {
+	if bin := d.first("zenity", "kdialog", "yad"); bin != "" {
+		return bin, nil
+	}
+	return "", fmt.Errorf("%w: install zenity, kdialog or yad to ask on screen", ErrAskUnavailable)
+}
+
+func (d *DialogAsker) Ask(ctx context.Context, q Question) (Answer, error) {
+	bin, err := d.program()
+	if err != nil {
+		return Answer{}, err
+	}
+	switch bin {
+	case "osascript":
+		return d.run(ctx, q, []string{bin, "-e", appleScript(q)}, outcome{timedOutSays: appleTimedOut})
 	case "zenity":
 		return d.run(ctx, q, zenityArgs(q), outcome{timedOut: 5, broken: 255})
 	case "kdialog":
@@ -131,7 +150,7 @@ func (d *DialogAsker) Ask(ctx context.Context, q Question) (Answer, error) {
 	case "yad":
 		return d.run(ctx, q, yadArgs(q), outcome{timedOut: 70, broken: 255, strip: "|"})
 	}
-	return Answer{}, fmt.Errorf("%w: install zenity, kdialog or yad to ask on screen", ErrAskUnavailable)
+	return d.run(ctx, q, []string{bin, "-NoProfile", "-Command", powerShellScript(q)}, outcome{})
 }
 
 func (d *DialogAsker) first(bins ...string) string {
