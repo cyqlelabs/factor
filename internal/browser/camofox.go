@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -239,7 +240,12 @@ func (c *camofox) env(node string) []string {
 	// looks node up on PATH. A Factor that had to provision one did so because
 	// PATH has none.
 	env := withNode(childproc.Quiet(os.Environ()), node)
+	// On Linux the server gives the browser a virtual X screen of its own, and
+	// Firefox prefers the user's Wayland desktop to it: it opened its windows
+	// there and took the keyboard from whoever was typing.
+	env = slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "WAYLAND_DISPLAY=") })
 	set := func(k, v string) { env = append(env, k+"="+v) }
+	set("MOZ_ENABLE_WAYLAND", "0")
 	set("CAMOFOX_PORT", strconv.Itoa(c.cfg.Camofox.Port))
 	set("CAMOFOX_BIND_HOST", "127.0.0.1")
 	set("CAMOUFOX_INSTALL_DIR", camoufoxDir(c.dir()))
@@ -250,12 +256,19 @@ func (c *camofox) env(node string) []string {
 	return env
 }
 
+// camofoxGrace is how long the server has to close the browser.
+const camofoxGrace = 5 * time.Second
+
+// stopLocked asks the server to finish rather than killing it: on Linux it
+// holds a virtual screen that only it takes down, and every close and every
+// reload left another one running.
 func (c *camofox) stopLocked() {
 	if c.cmd == nil {
 		return
 	}
-	_ = c.cmd.Process.Kill()
-	_ = c.cmd.Wait()
+	done := make(chan error, 1)
+	go func() { done <- c.cmd.Wait() }()
+	_ = childproc.StopAndWait(c.cmd.Process, done, camofoxGrace)
 	c.cmd = nil
 }
 

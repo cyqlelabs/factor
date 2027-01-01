@@ -11,9 +11,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -53,6 +56,15 @@ func fakeCamofoxServe() {
 	})
 	// Never outlive the test run, however the test ends.
 	go func() { time.Sleep(2 * time.Minute); os.Exit(0) }()
+	if goodbye := os.Getenv("FACTOR_TEST_CAMOFOX_GOODBYE"); goodbye != "" {
+		asked := make(chan os.Signal, 1)
+		signal.Notify(asked, syscall.SIGTERM)
+		go func() {
+			<-asked
+			_ = os.WriteFile(goodbye, nil, 0o600)
+			os.Exit(0)
+		}()
+	}
 	srv := &http.Server{
 		Addr:              net.JoinHostPort("127.0.0.1", os.Getenv("CAMOFOX_PORT")),
 		Handler:           mux,
@@ -161,6 +173,25 @@ func TestCamofoxSpawnsTheServerAndStopsIt(t *testing.T) {
 	}
 	if c.healthy() {
 		t.Error("the server outlived Close")
+	}
+}
+
+// The server takes its virtual screen down on the way out, so it has to be let
+// out. Windows has neither the screen nor a way to ask.
+func TestCamofoxLetsTheServerCleanUp(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a process cannot be asked to stop here")
+	}
+	home, cfg := spawnable(t, "ok")
+	goodbye := filepath.Join(t.TempDir(), "goodbye")
+	t.Setenv("FACTOR_TEST_CAMOFOX_GOODBYE", goodbye)
+	c := newCamofox(cfg, home, t.TempDir(), nil)
+	if err := c.ensure(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if _, err := os.Stat(goodbye); err != nil {
+		t.Errorf("the server was killed rather than asked to stop: %v", err)
 	}
 }
 
