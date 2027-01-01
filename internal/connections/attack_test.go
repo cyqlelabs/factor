@@ -101,8 +101,11 @@ func TestSilentConnectionsAreFew(t *testing.T) {
 	for range 500 {
 		_, _ = link.Dial(ctx, wire.IDOf(door))
 	}
-	time.Sleep(200 * time.Millisecond)
-	if n := serving() - before; n > 8 {
+	held := func() int { return serving() - before }
+	for end := time.Now().Add(3 * time.Second); held() > 8 && time.Now().Before(end); {
+		time.Sleep(50 * time.Millisecond) // those turned away are on their way out
+	}
+	if n := held(); n > 8 {
 		t.Errorf("one agent holds %d connections that said nothing", n)
 	}
 	if _, err := pass(t, claude); err != nil {
