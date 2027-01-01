@@ -10,8 +10,12 @@ import (
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/bus"
+	"github.com/cyqlelabs/factor/internal/swarm/peer"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
+
+// pairAppID namespaces the swarm's mailboxes on a rendezvous.
+const pairAppID = "fctr.app/swarm/pair/v1"
 
 // Codes never pass through the model. The agent that makes one sends it to
 // the user itself and tells the model only that it did; the agent that takes
@@ -47,8 +51,8 @@ func roleSentence(role string) string {
 	return grantSentence()
 }
 
-func (s *Service) mine() envelope {
-	env := envelope{Name: s.Name()}
+func (s *Service) mine() peer.Envelope {
+	env := peer.Envelope{Name: s.Name()}
 	if st := s.book.Read(); st.Joined() {
 		env.Swarm, env.Rendezvous = st.Roster.Swarm, st.Roster.Home
 	}
@@ -58,7 +62,7 @@ func (s *Service) mine() envelope {
 // conclude acts on a finished exchange: a member admits a newcomer, a
 // newcomer waits to see itself on the roster. It returns what to call the
 // other machine.
-func (s *Service) conclude(ctx context.Context, theirs envelope, role string) (string, error) {
+func (s *Service) conclude(ctx context.Context, theirs peer.Envelope, role string) (string, error) {
 	st := s.book.Read()
 	name := strings.TrimSpace(theirs.Name)
 	switch {
@@ -79,7 +83,7 @@ func (s *Service) conclude(ctx context.Context, theirs envelope, role string) (s
 
 // await is the newcomer's half of a pairing: it records the swarm it is
 // joining and waits to see itself on that swarm's roster.
-func (s *Service) await(ctx context.Context, theirs envelope, name string) error {
+func (s *Service) await(ctx context.Context, theirs peer.Envelope, name string) error {
 	pub, err := DecodeKey(theirs.Key)
 	if err != nil {
 		return err
@@ -118,7 +122,7 @@ func (s *Service) await(ctx context.Context, theirs envelope, name string) error
 // if it was connected somewhere else or not at all.
 func (s *Service) relink() {
 	want := s.rendezvousURL()
-	if _, link, _ := s.net(); link != nil && link.url == strings.TrimRight(want, "/") {
+	if _, link, _ := s.net(); link != nil && link.URL() == strings.TrimRight(want, "/") {
 		return
 	}
 	s.disconnect()
@@ -135,27 +139,27 @@ func (s *Service) Invite(ctx context.Context, role string, deliver func(code str
 	if err := s.Found(ctx); err != nil {
 		return err
 	}
-	p, err := makeCode(ctx, s.rendezvousURL())
+	p, err := peer.MakeCode(ctx, s.rendezvousURL(), pairAppID)
 	if err != nil {
 		return err
 	}
-	if err := deliver(p.code); err != nil {
-		_ = p.fail(err)
+	if err := deliver(p.Code); err != nil {
+		_ = p.Fail(err)
 		return err
 	}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		ctx, cancel := context.WithTimeout(s.bg, CodeTTL)
+		ctx, cancel := context.WithTimeout(s.bg, peer.CodeTTL)
 		defer cancel()
-		theirs, err := p.exchange(ctx, s.id, s.mine())
+		theirs, err := p.Exchange(ctx, s.id, s.mine())
 		if err != nil {
 			report("", err)
 			return
 		}
 		name, err := s.conclude(ctx, theirs, role)
 		if err == nil {
-			p.done()
+			p.Done()
 		}
 		report(name, err)
 	}()
@@ -175,19 +179,19 @@ func (s *Service) Join(ctx context.Context, code, role string) (name string, err
 			undo()
 		}
 	}()
-	p, err := takeCode(ctx, base, code)
+	p, err := peer.TakeCode(ctx, base, pairAppID, code)
 	if err != nil {
 		return "", err
 	}
-	theirs, err := p.exchange(ctx, s.id, s.mine())
+	theirs, err := p.Exchange(ctx, s.id, s.mine())
 	if err != nil {
 		return "", err
 	}
 	if name, err = s.conclude(ctx, theirs, role); err != nil {
-		_ = p.fail(err)
+		_ = p.Fail(err)
 		return "", err
 	}
-	p.done()
+	p.Done()
 	return name, nil
 }
 
@@ -231,20 +235,20 @@ func (s *Service) JoinByCode(ctx context.Context, base string, show func(code st
 			undo()
 		}
 	}()
-	p, err := makeCode(ctx, base)
+	p, err := peer.MakeCode(ctx, base, pairAppID)
 	if err != nil {
 		return "", err
 	}
-	show(p.code)
-	theirs, err := p.exchange(ctx, s.id, s.mine())
+	show(p.Code)
+	theirs, err := p.Exchange(ctx, s.id, s.mine())
 	if err != nil {
 		return "", err
 	}
 	if name, err = s.conclude(ctx, theirs, RoleMember); err != nil {
-		_ = p.fail(err)
+		_ = p.Fail(err)
 		return "", err
 	}
-	p.done()
+	p.Done()
 	return name, nil
 }
 
@@ -271,9 +275,9 @@ func (s *Service) invite(ctx context.Context, tc tools.ToolContext, role string)
 		return tools.Errorf("this agent has no way to send the code")
 	}
 	deliver := func(code string) error {
-		text := WrittenCode(code)
+		text := peer.WrittenCode(code)
 		if tc.Channel == "voice" {
-			text = SpokenCode(code)
+			text = peer.SpokenCode(code)
 		}
 		if !s.bus.PublishOutbound(bus.OutboundMessage{Channel: tc.Channel, ChatID: tc.ChatID, Content: text}) {
 			return errors.New("the code could not be sent: the outbound queue is full")
@@ -295,7 +299,7 @@ func (s *Service) invite(ctx context.Context, tc tools.ToolContext, role string)
 	}
 	return tools.Textf("A pairing code went to the user directly; you do not see it. On the new machine they "+
 		"say \"join the swarm\" in their own words, then give it the code within %d minutes. Tell them that, "+
-		"and this: %s", int(CodeTTL.Minutes()), roleSentence(role))
+		"and this: %s", int(peer.CodeTTL.Minutes()), roleSentence(role))
 }
 
 // join is the tool's join action: it asks the user for the code itself.
@@ -322,7 +326,7 @@ func (s *Service) join(ctx context.Context, tc tools.ToolContext, prompt, role s
 	if answer.Dismissed || strings.TrimSpace(answer.Text) == "" {
 		return tools.Errorf("the user gave no code")
 	}
-	code, err := NormalizeCode(answer.Text)
+	code, err := peer.NormalizeCode(answer.Text)
 	if err != nil {
 		return tools.Errorf("the code was not understood (%v); ask the user to read it again digit by digit", err)
 	}

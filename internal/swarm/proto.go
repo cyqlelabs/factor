@@ -3,32 +3,27 @@ package swarm
 import (
 	"crypto/ed25519"
 
+	"github.com/cyqlelabs/factor/internal/swarm/peer"
 	"github.com/cyqlelabs/factor/internal/swarm/wire"
 )
 
-// Control is one control message on the agent socket.
-type Control = wire.Control
-
-const (
-	CtlChallenge = wire.CtlChallenge
-	CtlHello     = wire.CtlHello
-	CtlWelcome   = wire.CtlWelcome
-	CtlCommit    = wire.CtlCommit
-	CtlCommitted = wire.CtlCommitted
-	CtlRoster    = wire.CtlRoster
-	CtlFetch     = wire.CtlFetch
-	CtlPresence  = wire.CtlPresence
-	CtlError     = wire.CtlError
-
-	FrameOpen   = wire.FrameOpen
-	FrameData   = wire.FrameData
-	FrameClose  = wire.FrameClose
-	FrameCredit = wire.FrameCredit
-	MaxFrame    = wire.MaxFrame
+// How agents reach each other is package peer's. These names are spelled here
+// because half this package calls its parameters peer.
+type (
+	Identity = peer.Identity
+	Link     = peer.Link
+	Tunnel   = peer.Tunnel
 )
 
-// SignHello answers a rendezvous challenge with this agent's key.
-func (id *Identity) SignHello(nonce string) string { return wire.SignHello(id, nonce) }
+// HostSuffix makes an agent id a host name; see peer.HostSuffix.
+const HostSuffix = peer.HostSuffix
 
-// PublicKey makes Identity a wire.Signer.
-func (id *Identity) PublicKey() ed25519.PublicKey { return id.Public }
+var errOffline = peer.ErrOffline
+
+// IDOf is the agent id for a public key.
+func IDOf(pub ed25519.PublicKey) string { return wire.IDOf(pub) }
+
+// EncodeKey and DecodeKey write a public key the way the roster carries it.
+func EncodeKey(pub ed25519.PublicKey) string { return wire.EncodeKey(pub) }
+
+func DecodeKey(s string) (ed25519.PublicKey, error) { return wire.DecodeKey(s) }

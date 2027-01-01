@@ -15,6 +15,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/cyqlelabs/factor/internal/swarm"
+	"github.com/cyqlelabs/factor/internal/swarm/peer"
 	"github.com/cyqlelabs/factor/internal/swarm/wire"
 )
 
@@ -266,8 +267,8 @@ func TestOneCodePerConnection(t *testing.T) {
 func TestUnlistedKeysGetACodesLifetime(t *testing.T) {
 	r := newRig(t)
 	r.srv.cfg.MailboxTTL = 200 * time.Millisecond
-	id, _ := swarm.NewIdentity()
-	l := swarm.NewLink(r.url, id, func() string { return "" })
+	id, _ := peer.NewIdentity()
+	l := peer.NewLink(r.url, id, func() string { return "" })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go l.Run(ctx)

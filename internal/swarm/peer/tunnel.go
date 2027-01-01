@@ -1,4 +1,4 @@
-package swarm
+package peer
 
 import (
 	"context"
@@ -106,7 +106,7 @@ func (t *Tunnel) dialTLS(ctx context.Context, addr string) (net.Conn, error) {
 	}
 	if raw == nil {
 		if t.link == nil {
-			return nil, errOffline
+			return nil, ErrOffline
 		}
 		if raw, err = t.link.Dial(ctx, peer); err != nil {
 			return nil, err
@@ -132,9 +132,9 @@ func (t *Tunnel) Serve(ln net.Listener) error {
 	}
 }
 
-// closeIdle drops idle connections, so the next request dials afresh and
+// CloseIdle drops idle connections, so the next request dials afresh and
 // takes the best path there is by then.
-func (t *Tunnel) closeIdle() {
+func (t *Tunnel) CloseIdle() {
 	if tr, ok := t.client.Transport.(*http.Transport); ok {
 		tr.CloseIdleConnections()
 	}

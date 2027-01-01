@@ -15,6 +15,7 @@ import (
 
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/config"
+	"github.com/cyqlelabs/factor/internal/swarm/peer"
 )
 
 // Connect lets this agent come online in its swarm: one outbound link to the
@@ -54,10 +55,10 @@ func (s *Service) dial() {
 		s.offline = "no rendezvous is configured (swarm.rendezvous)"
 		return
 	}
-	link := NewLink(url, s.id, s.swarmID)
+	link := peer.NewLink(url, s.id, s.swarmID)
 	link.OnRoster(func(r *Roster) { s.adopt(r, true) })
-	link.rostered = func() bool { return s.book.Read().Joined() }
-	tunnel := NewTunnel(s.id, link, s.IsMember, s.Handler())
+	link.OnRostered(func() bool { return s.book.Read().Joined() })
+	tunnel := peer.NewTunnel(s.id, link, s.IsMember, s.Handler())
 	ctx, cancel := context.WithCancel(s.bg)
 	s.netMu.Lock()
 	if s.link != nil {

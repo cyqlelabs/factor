@@ -17,6 +17,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/cyqlelabs/factor/internal/rendezvous"
+	"github.com/cyqlelabs/factor/internal/swarm/peer"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
 
@@ -194,7 +195,7 @@ func TestRemovedWhileAway(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A change after the removal, which home is not shown.
-	later, _ := NewIdentity()
+	later, _ := peer.NewIdentity()
 	if err := desk.Admit(ctx, EncodeKey(later.Public), "later", ""); err != nil {
 		t.Fatal(err)
 	}

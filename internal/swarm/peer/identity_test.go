@@ -1,4 +1,4 @@
-package swarm
+package peer
 
 import (
 	"crypto/tls"
@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/cyqlelabs/factor/internal/swarm/wire"
 )
 
 func TestIdentityPersistsPrivately(t *testing.T) {
@@ -35,11 +37,11 @@ func TestIdentityPersistsPrivately(t *testing.T) {
 	if _, err := LoadIdentity(dir); err == nil {
 		t.Error("a corrupt key loaded")
 	}
-	pub, err := DecodeKey(EncodeKey(a.Public))
-	if err != nil || IDOf(pub) != a.ID {
+	pub, err := wire.DecodeKey(wire.EncodeKey(a.Public))
+	if err != nil || wire.IDOf(pub) != a.ID {
 		t.Error("key round trip")
 	}
-	if _, err := DecodeKey("bm9wZQ=="); err == nil {
+	if _, err := wire.DecodeKey("bm9wZQ=="); err == nil {
 		t.Error("a short key decoded")
 	}
 }

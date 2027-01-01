@@ -1,9 +1,10 @@
 // Package swarm joins Factor agents on any machines into one swarm that hands
 // work around over A2A (docs/swarm.md): who belongs, what each member may do
 // here, the tasks this agent sends, and the turns other agents start.
-package swarm
+package peer
 
 import (
+	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
@@ -12,6 +13,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -24,20 +26,14 @@ import (
 // Identity is this agent's Ed25519 key. The key is the agent: its id is a
 // hash of the public half, its certificate is self-signed, and the others pin
 // the key when they pair, so no certificate authority is involved anywhere.
+// It signs and never hands the private half out: in a browser not even this
+// code can read it.
 type Identity struct {
-	Private ed25519.PrivateKey
-	Public  ed25519.PublicKey
-	ID      string
-	cert    tls.Certificate
+	Public ed25519.PublicKey
+	ID     string
+	signer crypto.Signer
+	cert   tls.Certificate
 }
-
-// IDOf is the agent id for a public key.
-func IDOf(pub ed25519.PublicKey) string { return wire.IDOf(pub) }
-
-// EncodeKey and DecodeKey write a public key the way the roster carries it.
-func EncodeKey(pub ed25519.PublicKey) string { return wire.EncodeKey(pub) }
-
-func DecodeKey(s string) (ed25519.PublicKey, error) { return wire.DecodeKey(s) }
 
 const identityFile = "identity.pem"
 
@@ -81,12 +77,17 @@ func LoadIdentity(dir string) (*Identity, error) {
 	if !ok {
 		return nil, fmt.Errorf("%s is not an Ed25519 key", path)
 	}
-	return newIdentity(priv)
+	return IdentityOf(priv)
 }
 
-func newIdentity(priv ed25519.PrivateKey) (*Identity, error) {
-	pub := priv.Public().(ed25519.PublicKey)
-	id := &Identity{Private: priv, Public: pub, ID: IDOf(pub)}
+// IdentityOf is the identity of whoever can sign with an Ed25519 key, wherever
+// the key itself is kept.
+func IdentityOf(signer crypto.Signer) (*Identity, error) {
+	pub, ok := signer.Public().(ed25519.PublicKey)
+	if !ok {
+		return nil, errors.New("an agent's key must be Ed25519")
+	}
+	id := &Identity{Public: pub, ID: wire.IDOf(pub), signer: signer}
 	cert, err := selfSigned(id)
 	if err != nil {
 		return nil, err
@@ -102,7 +103,7 @@ func NewIdentity() (*Identity, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newIdentity(priv)
+	return IdentityOf(priv)
 }
 
 // selfSigned makes the certificate the key is presented in. It is valid from
@@ -118,15 +119,29 @@ func selfSigned(id *Identity) (tls.Certificate, error) {
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, id.Public, id.Private)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, id.Public, id.signer)
 	if err != nil {
 		return tls.Certificate{}, err
 	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: id.Private}, nil
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: id.signer}, nil
 }
 
-// Sign signs msg with the agent's key.
-func (id *Identity) Sign(msg []byte) []byte { return ed25519.Sign(id.Private, msg) }
+// Sign signs msg with the agent's key. A key kept elsewhere can fail to sign;
+// that is an empty signature, which whoever checks it refuses.
+func (id *Identity) Sign(msg []byte) []byte {
+	sig, err := id.signer.Sign(rand.Reader, msg, crypto.Hash(0))
+	if err != nil {
+		slog.Warn("this agent's key did not sign", "error", err)
+		return nil
+	}
+	return sig
+}
+
+// SignHello answers a rendezvous challenge with this agent's key.
+func (id *Identity) SignHello(nonce string) string { return wire.SignHello(id, nonce) }
+
+// PublicKey makes Identity a wire.Signer.
+func (id *Identity) PublicKey() ed25519.PublicKey { return id.Public }
 
 // HostSuffix makes an agent id a host name: the A2A client dials
 // https://<agent-id>.swarm/, and the tunnel resolves the name to the agent.
@@ -162,7 +177,7 @@ func PeerID(cs tls.ConnectionState) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	return IDOf(pub), true
+	return wire.IDOf(pub), true
 }
 
 // ServerTLS accepts a connection only from an agent allowed names. Both sides
@@ -178,7 +193,7 @@ func (id *Identity) ServerTLS(allowed func(peer string) bool) *tls.Config {
 			if err != nil {
 				return err
 			}
-			if peer := IDOf(pub); !allowed(peer) {
+			if peer := wire.IDOf(pub); !allowed(peer) {
 				return fmt.Errorf("agent %s is not a member of this swarm", peer)
 			}
 			return nil
@@ -200,7 +215,7 @@ func (id *Identity) ClientTLS(want string) *tls.Config {
 			if err != nil {
 				return err
 			}
-			if got := IDOf(pub); got != want {
+			if got := wire.IDOf(pub); got != want {
 				return fmt.Errorf("expected agent %s, reached %s", want, got)
 			}
 			return nil

@@ -1,4 +1,4 @@
-package swarm
+package peer
 
 import (
 	"context"
@@ -11,7 +11,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -25,8 +24,8 @@ import (
 // window is how much one relayed stream may have in flight unread.
 const window = 256 << 10
 
-// errOffline is what a dial gets while the link is down.
-var errOffline = errors.New("this agent is not connected to the rendezvous")
+// ErrOffline is what a dial gets while the link is down.
+var ErrOffline = errors.New("this agent is not connected to the rendezvous")
 
 // Link is this agent's one outbound connection to its swarm's rendezvous. It
 // carries presence, the roster and, when no direct path exists, the A2A
@@ -36,9 +35,8 @@ type Link struct {
 	url   string
 	id    *Identity
 	swarm func() string
-	hc    *http.Client
 
-	onRoster func(*Roster)
+	onRoster func(*wire.Roster)
 	onAccept func(net.Conn, string)
 	// rostered says whether this agent holds a roster listing it, which is
 	// when the rendezvous already knows its key.
@@ -64,23 +62,29 @@ type session struct {
 	mu      sync.Mutex
 	streams map[uint32]*stream
 	nextSid uint32
-	waiters map[string]chan Control
+	waiters map[string]chan wire.Control
 }
 
 // NewLink makes a link to the rendezvous at url (wss://host). swarmID names
 // the swarm this agent is in now, or "" while it is joining one.
 func NewLink(url string, id *Identity, swarmID func() string) *Link {
-	return &Link{url: strings.TrimRight(url, "/"), id: id, swarm: swarmID, hc: http.DefaultClient,
+	return &Link{url: strings.TrimRight(url, "/"), id: id, swarm: swarmID,
 		state: "connecting", since: time.Now(), changed: make(chan struct{})}
 }
 
 // OnRoster is told every roster the rendezvous sends: pushed after a change,
 // or the current one on connecting.
-func (l *Link) OnRoster(fn func(*Roster)) { l.onRoster = fn }
+func (l *Link) OnRoster(fn func(*wire.Roster)) { l.onRoster = fn }
 
 // OnAccept is handed every stream another member opens to this agent, with
 // the id the rendezvous says it came from. The TLS inside is what proves it.
 func (l *Link) OnAccept(fn func(net.Conn, string)) { l.onAccept = fn }
+
+// OnRostered sets what says whether this agent holds a roster listing it.
+func (l *Link) OnRostered(fn func() bool) { l.rostered = fn }
+
+// URL is the rendezvous this link connects to.
+func (l *Link) URL() string { return l.url }
 
 // Status is the link's state in words, and since when.
 func (l *Link) Status() (string, time.Time) {
@@ -154,20 +158,20 @@ func jitter(d time.Duration) time.Duration {
 // connect runs one session to its end.
 func (l *Link) connect(ctx context.Context) error {
 	dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	ws, _, err := websocket.Dial(dctx, l.url+"/v1/agent", &websocket.DialOptions{HTTPClient: l.hc})
+	ws, _, err := websocket.Dial(dctx, l.url+"/v1/agent", nil)
 	if err != nil {
 		cancel()
 		return err
 	}
-	ws.SetReadLimit(MaxFrame + 64<<10)
-	var challenge Control
-	if err := readCtl(dctx, ws, &challenge); err != nil || challenge.Type != CtlChallenge {
+	ws.SetReadLimit(wire.MaxFrame + 64<<10)
+	var challenge wire.Control
+	if err := readCtl(dctx, ws, &challenge); err != nil || challenge.Type != wire.CtlChallenge {
 		cancel()
 		_ = ws.CloseNow()
 		return fmt.Errorf("the rendezvous sent no challenge: %v", err)
 	}
 	swarmID := l.swarm()
-	hello := Control{Type: CtlHello, Key: EncodeKey(l.id.Public), Sig: l.id.SignHello(challenge.Nonce), Swarm: swarmID}
+	hello := wire.Control{Type: wire.CtlHello, Key: wire.EncodeKey(l.id.Public), Sig: l.id.SignHello(challenge.Nonce), Swarm: swarmID}
 	// A key the rendezvous may not know yet pays the work up front: one that
 	// has just paired reconnects before its roster commit lands, and refused
 	// for the work it would only wait out a backoff.
@@ -185,7 +189,7 @@ func (l *Link) connect(ctx context.Context) error {
 		_ = ws.CloseNow()
 		return err
 	}
-	var welcome Control
+	var welcome wire.Control
 	if err := readCtl(dctx, ws, &welcome); err != nil {
 		cancel()
 		_ = ws.CloseNow()
@@ -196,7 +200,7 @@ func (l *Link) connect(ctx context.Context) error {
 		return err
 	}
 	cancel()
-	if welcome.Type != CtlWelcome {
+	if welcome.Type != wire.CtlWelcome {
 		_ = ws.CloseNow()
 		// A refusal for removal carries the roster that removed this agent.
 		if welcome.Roster != nil && l.onRoster != nil {
@@ -206,7 +210,7 @@ func (l *Link) connect(ctx context.Context) error {
 	}
 	sctx, scancel := context.WithCancel(ctx)
 	s := &session{l: l, ws: ws, ctx: sctx, cancel: scancel, out: make(chan []byte, 64),
-		outText: make(chan []byte, 16), streams: map[uint32]*stream{}, waiters: map[string]chan Control{}}
+		outText: make(chan []byte, 16), streams: map[uint32]*stream{}, waiters: map[string]chan wire.Control{}}
 	l.setState(s, "online")
 	slog.Info("swarm link up", "rendezvous", l.url)
 	if welcome.Roster != nil && l.onRoster != nil {
@@ -294,7 +298,7 @@ func (s *session) readLoop() error {
 			return err
 		}
 		if typ == websocket.MessageText {
-			var m Control
+			var m wire.Control
 			if json.Unmarshal(data, &m) == nil {
 				s.onControl(m)
 			}
@@ -312,11 +316,11 @@ func (s *session) end(err error) {
 	s.cancel()
 	_ = s.ws.CloseNow()
 	if err == nil {
-		err = errOffline
+		err = ErrOffline
 	}
 	s.mu.Lock()
 	streams, waiters := s.streams, s.waiters
-	s.streams, s.waiters = map[uint32]*stream{}, map[string]chan Control{}
+	s.streams, s.waiters = map[uint32]*stream{}, map[string]chan wire.Control{}
 	s.mu.Unlock()
 	for _, st := range streams {
 		st.fail(fmt.Errorf("the connection to the rendezvous dropped: %w", err))
@@ -326,7 +330,7 @@ func (s *session) end(err error) {
 	}
 }
 
-func (s *session) onControl(m Control) {
+func (s *session) onControl(m wire.Control) {
 	s.mu.Lock()
 	w, ok := s.waiters[m.Ref]
 	if ok && m.Ref != "" {
@@ -337,19 +341,19 @@ func (s *session) onControl(m Control) {
 		w <- m
 		return
 	}
-	if m.Type == CtlRoster && m.Roster != nil && s.l.onRoster != nil {
+	if m.Type == wire.CtlRoster && m.Roster != nil && s.l.onRoster != nil {
 		s.l.onRoster(m.Roster)
 	}
 }
 
 func (s *session) onFrame(kind byte, sid uint32, payload []byte) {
-	if kind == FrameOpen {
+	if kind == wire.FrameOpen {
 		st := newStream(s, sid, string(payload))
 		s.mu.Lock()
 		s.streams[sid] = st
 		s.mu.Unlock()
 		close(st.opened)
-		_ = s.frame(FrameCredit, sid, credit(window))
+		_ = s.frame(wire.FrameCredit, sid, credit(window))
 		if s.l.onAccept != nil {
 			go s.l.onAccept(st, st.peer)
 		} else {
@@ -359,7 +363,7 @@ func (s *session) onFrame(kind byte, sid uint32, payload []byte) {
 	}
 	s.mu.Lock()
 	st := s.streams[sid]
-	if kind == FrameClose {
+	if kind == wire.FrameClose {
 		delete(s.streams, sid)
 	}
 	s.mu.Unlock()
@@ -367,13 +371,13 @@ func (s *session) onFrame(kind byte, sid uint32, payload []byte) {
 		return
 	}
 	switch kind {
-	case FrameData:
+	case wire.FrameData:
 		st.push(payload)
-	case FrameCredit:
+	case wire.FrameCredit:
 		if len(payload) == 4 {
 			st.grant(int(binary.BigEndian.Uint32(payload)))
 		}
-	case FrameClose:
+	case wire.FrameClose:
 		if len(payload) == 0 {
 			st.fail(io.EOF)
 		} else {
@@ -394,7 +398,7 @@ func (s *session) frame(kind byte, sid uint32, payload []byte) error {
 	case s.out <- wire.EncodeFrame(kind, sid, payload):
 		return nil
 	case <-s.ctx.Done():
-		return errOffline
+		return ErrOffline
 	}
 }
 
@@ -402,21 +406,21 @@ func (l *Link) current() (*session, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.sess == nil {
-		return nil, errOffline
+		return nil, ErrOffline
 	}
 	return l.sess, nil
 }
 
 // Request sends a control message and waits for the reply that names it.
-func (l *Link) Request(ctx context.Context, m Control) (Control, error) {
+func (l *Link) Request(ctx context.Context, m wire.Control) (wire.Control, error) {
 	s, err := l.current()
 	if err != nil {
-		return Control{}, err
+		return wire.Control{}, err
 	}
 	ref := make([]byte, 8)
 	_, _ = rand.Read(ref)
 	m.Ref = hex.EncodeToString(ref)
-	reply := make(chan Control, 1)
+	reply := make(chan wire.Control, 1)
 	s.mu.Lock()
 	s.waiters[m.Ref] = reply
 	s.mu.Unlock()
@@ -424,16 +428,16 @@ func (l *Link) Request(ctx context.Context, m Control) (Control, error) {
 	select {
 	case s.outText <- data:
 	case <-ctx.Done():
-		return Control{}, ctx.Err()
+		return wire.Control{}, ctx.Err()
 	case <-s.ctx.Done():
-		return Control{}, errOffline
+		return wire.Control{}, ErrOffline
 	}
 	select {
 	case r, ok := <-reply:
 		if !ok {
-			return Control{}, errOffline
+			return wire.Control{}, ErrOffline
 		}
-		if r.Type == CtlError {
+		if r.Type == wire.CtlError {
 			return r, errors.New(r.Error)
 		}
 		return r, nil
@@ -441,20 +445,20 @@ func (l *Link) Request(ctx context.Context, m Control) (Control, error) {
 		s.mu.Lock()
 		delete(s.waiters, m.Ref)
 		s.mu.Unlock()
-		return Control{}, ctx.Err()
+		return wire.Control{}, ctx.Err()
 	}
 }
 
 // Commit asks the rendezvous to make r the swarm's roster. It succeeds only
 // when r follows the head the rendezvous holds.
-func (l *Link) Commit(ctx context.Context, r *Roster) error {
-	_, err := l.Request(ctx, Control{Type: CtlCommit, Roster: r})
+func (l *Link) Commit(ctx context.Context, r *wire.Roster) error {
+	_, err := l.Request(ctx, wire.Control{Type: wire.CtlCommit, Roster: r})
 	return err
 }
 
 // Fetch asks for the current roster of swarm.
-func (l *Link) Fetch(ctx context.Context, swarmID string) (*Roster, error) {
-	r, err := l.Request(ctx, Control{Type: CtlFetch, Swarm: swarmID})
+func (l *Link) Fetch(ctx context.Context, swarmID string) (*wire.Roster, error) {
+	r, err := l.Request(ctx, wire.Control{Type: wire.CtlFetch, Swarm: swarmID})
 	if err != nil {
 		return nil, err
 	}
@@ -466,7 +470,7 @@ func (l *Link) Fetch(ctx context.Context, swarmID string) (*Roster, error) {
 
 // Online members, as the rendezvous sees them.
 func (l *Link) Presence(ctx context.Context) ([]string, error) {
-	r, err := l.Request(ctx, Control{Type: CtlPresence})
+	r, err := l.Request(ctx, wire.Control{Type: wire.CtlPresence})
 	return r.Online, err
 }
 
@@ -482,10 +486,10 @@ func (l *Link) Dial(ctx context.Context, peer string) (net.Conn, error) {
 	st := newStream(s, sid, peer)
 	s.streams[sid] = st
 	s.mu.Unlock()
-	if err := s.frame(FrameOpen, sid, []byte(peer)); err != nil {
+	if err := s.frame(wire.FrameOpen, sid, []byte(peer)); err != nil {
 		return nil, err
 	}
-	if err := s.frame(FrameCredit, sid, credit(window)); err != nil {
+	if err := s.frame(wire.FrameCredit, sid, credit(window)); err != nil {
 		return nil, err
 	}
 	select {
@@ -611,7 +615,7 @@ func (st *stream) Read(p []byte) (int, error) {
 			}
 			st.mu.Unlock()
 			if give > 0 {
-				_ = st.s.frame(FrameCredit, st.sid, credit(give))
+				_ = st.s.frame(wire.FrameCredit, st.sid, credit(give))
 			}
 			return n, nil
 		}
@@ -651,10 +655,10 @@ func (st *stream) Write(p []byte) (int, error) {
 			}
 			continue
 		}
-		n := min(len(p), st.credit, MaxFrame)
+		n := min(len(p), st.credit, wire.MaxFrame)
 		st.credit -= n
 		st.mu.Unlock()
-		if err := st.s.frame(FrameData, st.sid, p[:n]); err != nil {
+		if err := st.s.frame(wire.FrameData, st.sid, p[:n]); err != nil {
 			return total, err
 		}
 		p, total = p[n:], total+n
@@ -675,7 +679,7 @@ func (st *stream) Close() error {
 	delete(st.s.streams, st.sid)
 	st.s.mu.Unlock()
 	if alive {
-		_ = st.s.frame(FrameClose, st.sid, nil)
+		_ = st.s.frame(wire.FrameClose, st.sid, nil)
 	}
 	st.deadOnce.Do(func() { close(st.dead) })
 	notify(st.rsig)
@@ -712,7 +716,7 @@ func (st *stream) SetWriteDeadline(t time.Time) error {
 	return nil
 }
 
-func writeCtl(ctx context.Context, ws *websocket.Conn, m Control) error {
+func writeCtl(ctx context.Context, ws *websocket.Conn, m wire.Control) error {
 	data, err := json.Marshal(m)
 	if err != nil {
 		return err
@@ -720,7 +724,7 @@ func writeCtl(ctx context.Context, ws *websocket.Conn, m Control) error {
 	return ws.Write(ctx, websocket.MessageText, data)
 }
 
-func readCtl(ctx context.Context, ws *websocket.Conn, m *Control) error {
+func readCtl(ctx context.Context, ws *websocket.Conn, m *wire.Control) error {
 	typ, data, err := ws.Read(ctx)
 	if err != nil {
 		return err
