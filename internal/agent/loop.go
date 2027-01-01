@@ -490,6 +490,12 @@ func (l *Loop) dispatch(ctx context.Context, msg bus.InboundMessage) {
 				l.bus.PublishInbound(missed)
 			}
 		}()
+		if ctx.Err() != nil {
+			// The turn this one waited behind may have been cut off just now,
+			// and its record is under the same key.
+			l.keepUnheard(msg)
+			return
+		}
 		select {
 		case l.sem <- struct{}{}:
 		default:
