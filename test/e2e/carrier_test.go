@@ -35,7 +35,6 @@ type carrier struct {
 
 	mu     sync.Mutex
 	calls  map[string]*line
-	texts  []string
 	dialed chan *line
 }
 
