@@ -504,6 +504,42 @@ this line is not json at all
 	}
 }
 
+// A write cut off by a power cut costs the message it was writing, and not the
+// first thing said after the machine came back.
+func TestAppendAfterATornWriteKeepsItsOwnMessage(t *testing.T) {
+	s := newStore(t)
+	key := "k"
+	torn := `{"role":"user","content":"good"}
+{"role":"tool","tool_call_id":"a","conte`
+	if err := os.WriteFile(s.historyPath(key), []byte(torn), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, said := range []string{"first", "second"} {
+		if err := s.Append(key, provider.Message{Role: "user", Content: said}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h, err := s.History(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range h {
+		got = append(got, m.Content)
+	}
+	if strings.Join(got, ",") != "good,first,second" {
+		t.Fatalf("history = %v, want what was written whole before and after", got)
+	}
+	raw, err := os.ReadFile(s.historyPath(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "\n\n") {
+		t.Errorf("a whole log was padded too:\n%s", raw)
+	}
+}
+
 func TestHistoryIsEmptyWhenSkipCoversEverything(t *testing.T) {
 	s := newStore(t)
 	key := "k"

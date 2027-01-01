@@ -302,6 +302,46 @@ func TestToolResultIsRecordedAgainstItsCall(t *testing.T) {
 	}
 }
 
+// The machine lost power while a message was being sent. The call is in the
+// history with no result, which every provider refuses, so the next turn has to
+// reach the model with the gap filled — by words that do not claim the message
+// went out, nor that it did not.
+func TestAConversationOutlivesACrashInsideATool(t *testing.T) {
+	e := newEnv(t, answer("ok"))
+	const key = "telegram:7"
+	for _, m := range []provider.Message{
+		{Role: "user", Content: "tell Ana I am late"},
+		{Role: "assistant", ToolCalls: []provider.ToolCall{{ID: "c1", Name: "phone_sms", Args: map[string]any{"message": "late"}}}},
+	} {
+		if err := e.sessions.Append(key, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, said := range []string{"did you tell her?", "well?"} {
+		if _, err := e.say(key, said); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reqs := e.chat.seen()
+	for i, req := range reqs {
+		at := -1
+		for j, m := range req.Messages {
+			if len(m.ToolCalls) > 0 {
+				at = j
+			}
+		}
+		if at < 0 || at+1 >= len(req.Messages) || req.Messages[at+1].ToolCallID != "c1" {
+			t.Fatalf("request %d leaves the call unanswered: %+v", i, req.Messages)
+		}
+		if got := req.Messages[at+1].Content; !strings.Contains(got, "may or may not") {
+			t.Errorf("request %d is told of the call: %q", i, got)
+		}
+		if req.Messages[at+1].Content != reqs[0].Messages[at+1].Content {
+			t.Errorf("request %d fills the gap differently, which costs the cached prefix", i)
+		}
+	}
+}
+
 // Older tool results are stubbed and the recent ones survive whole. This is
 // where a long session's tokens actually are, and the stub has to name the
 // call so the model can fetch it again.
