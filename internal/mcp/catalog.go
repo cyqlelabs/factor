@@ -335,6 +335,17 @@ func (t *callTool) Parameters() map[string]any {
 func (t *callTool) Carries(args map[string]any) (string, map[string]any) {
 	name := strings.TrimSpace(tools.StringArg(args, "tool"))
 	inner, _ := args["arguments"].(map[string]any)
+	inner = maps.Clone(inner)
+	if inner == nil {
+		inner = map[string]any{}
+	}
+	// Written beside the tool's name rather than under arguments, they are its
+	// arguments all the same. Dropped, a note was saved with nothing in it.
+	for key, value := range args {
+		if _, said := inner[key]; !said && key != "tool" && key != "arguments" {
+			inner[key] = value
+		}
+	}
 	if _, ok := t.m.registry.Get(name); ok {
 		return name, inner
 	}

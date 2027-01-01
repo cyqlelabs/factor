@@ -81,14 +81,19 @@ func NewManager(registry *tools.Registry, cfg *config.Config, commands *tools.Co
 	}
 }
 
-// StartAll starts every enabled configured server; failures log and skip.
+// StartAll starts every enabled configured server and waits for them all;
+// failures log and skip.
+func (m *Manager) StartAll(ctx context.Context) { m.Start(ctx)() }
+
+// Start is StartAll for a caller with something else to do: it returns at once,
+// with a function that waits.
 //
 // The tools the user already accepted are mounted before any of them has
 // answered. A server takes seconds to come up and a message may be waiting, and
 // a turn without its tools says that it has none; a call to one waits for its
 // server instead. One that does not come up, because the machine is not online
 // yet, keeps them too, and the next call tries again.
-func (m *Manager) StartAll(ctx context.Context) {
+func (m *Manager) Start(ctx context.Context) (wait func()) {
 	accepted := loadPins()
 	var starting []*server
 	for _, name := range slices.Sorted(maps.Keys(m.cfg.MCP.Servers)) {
@@ -124,7 +129,7 @@ func (m *Manager) StartAll(ctx context.Context) {
 			}
 		}()
 	}
-	wg.Wait()
+	return wg.Wait
 }
 
 // allowed runs a server's command past the shell's deny-list: it is a command
