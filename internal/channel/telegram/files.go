@@ -234,7 +234,7 @@ func (s *sendFileTool) Execute(ctx context.Context, args map[string]any) *tools.
 	if err != nil {
 		return tools.Errorf("%v", err)
 	}
-	path, err := s.t.checkRead(tools.StringArg(args, "path"))
+	path, err := s.t.checkRead(ctx, tools.StringArg(args, "path"))
 	if err != nil {
 		return tools.Errorf("%v", err)
 	}
@@ -273,9 +273,9 @@ func (t *Telegram) targetChat(ctx context.Context, explicit string) (string, err
 
 // checkRead applies the file tools' path rules; without a bound guard the
 // connector refuses rather than reading unchecked.
-func (t *Telegram) checkRead(path string) (string, error) {
+func (t *Telegram) checkRead(ctx context.Context, path string) (string, error) {
 	if t.guard == nil {
 		return "", fmt.Errorf("file sending is only available under the gateway")
 	}
-	return t.guard.CheckRead(path)
+	return t.guard.CheckRead(ctx, path)
 }

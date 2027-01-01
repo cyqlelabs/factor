@@ -31,6 +31,10 @@ type Asker interface {
 	Ask(ctx context.Context, q Question) (Answer, error)
 }
 
+// Patient is an asker whose questions wait as long as it says, rather than as
+// long as the model thought of. Zero leaves it to the model.
+type Patient interface{ Patience() time.Duration }
+
 // ErrAskUnavailable means there is no way to reach the user right now — a
 // headless box, no dialog program, or a question already on screen.
 var ErrAskUnavailable = errors.New("no way to put a question to the user")
@@ -133,6 +137,9 @@ func (t *AskTool) Execute(ctx context.Context, args map[string]any) *Result {
 		return Errorf("%s — ask in the conversation instead", ErrAskUnavailable)
 	}
 
+	if p, ok := asker.(Patient); ok && p.Patience() > 0 {
+		timeout = p.Patience()
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -140,11 +147,11 @@ func (t *AskTool) Execute(ctx context.Context, args map[string]any) *Result {
 	switch {
 	case errors.Is(err, ErrAskUnavailable):
 		return Errorf("%v — ask in the conversation instead", err)
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(ctx.Err(), context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded), err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return Text(fmt.Sprintf("no answer after %s. That means only that this question went "+
 			"unanswered — not that the user is away. Carry on without an answer, or leave the "+
 			"question in your reply.", timeout))
-	case errors.Is(err, context.Canceled), errors.Is(ctx.Err(), context.Canceled):
+	case errors.Is(err, context.Canceled), err != nil && errors.Is(ctx.Err(), context.Canceled):
 		return Errorf("the turn was cancelled before the user answered")
 	case err != nil:
 		return Errorf("could not ask: %v", err)

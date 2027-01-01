@@ -255,6 +255,19 @@ func Withheld(ctx context.Context, name string) bool {
 	return allowed != nil && !allowed(name)
 }
 
+type foldersKey struct{}
+
+// WithFolders limits the turn to reading files in folders, named as canonical
+// paths, and to writing none. With no folders it reads none either.
+func WithFolders(ctx context.Context, folders []string) context.Context {
+	return context.WithValue(ctx, foldersKey{}, folders)
+}
+
+func foldersOf(ctx context.Context) (folders []string, limited bool) {
+	folders, limited = ctx.Value(foldersKey{}).([]string)
+	return folders, limited
+}
+
 type heardKey struct{}
 
 // Heard is the last thing the user said to a turn and when: the message that

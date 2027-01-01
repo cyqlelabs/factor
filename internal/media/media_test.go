@@ -416,14 +416,14 @@ func TestToolResolvesSourcesAndGuardsFiles(t *testing.T) {
 	if res := tool.Execute(context.Background(), map[string]any{"action": "play", "source": outside}); !res.IsError || !strings.Contains(res.ForLLM, "outside workspace") {
 		t.Errorf("a file outside the workspace = %+v", res)
 	}
-	if got, err := tool.resolve("ytsearch: Crown Lands Fearless"); err != nil || got != "ytdl://ytsearch1:Crown Lands Fearless" {
+	if got, err := tool.resolve(context.Background(), "ytsearch: Crown Lands Fearless"); err != nil || got != "ytdl://ytsearch1:Crown Lands Fearless" {
 		t.Errorf("ytsearch -> %q %v", got, err)
 	}
 	local := filepath.Join(ws, "song.mp3")
 	if err := os.WriteFile(local, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := tool.resolve("song.mp3"); err != nil || got != local {
+	if got, err := tool.resolve(context.Background(), "song.mp3"); err != nil || got != local {
 		t.Errorf("a workspace file -> %q %v", got, err)
 	}
 	if res := tool.Execute(context.Background(), map[string]any{"action": "status"}); res.IsError || res.ForLLM != "Nothing is playing." {

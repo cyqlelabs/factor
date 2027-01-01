@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -111,7 +113,8 @@ func under(path, root string) bool {
 	if caseFolding {
 		path, root = strings.ToLower(path), strings.ToLower(root)
 	}
-	return path == root || strings.HasPrefix(path, root+string(filepath.Separator))
+	sep := string(filepath.Separator)
+	return path == root || strings.HasPrefix(path, strings.TrimSuffix(root, sep)+sep)
 }
 
 // caseFolding says whether this platform's filesystem treats two spellings of
@@ -120,11 +123,45 @@ func under(path, root string) bool {
 // filesystem, which is the direction a guardrail against accidents can afford.
 var caseFolding = runtime.GOOS == "windows" || runtime.GOOS == "darwin"
 
-// CheckRead resolves and authorizes a read.
-func (g *PathGuard) CheckRead(path string) (string, error) {
+// Folder is the spelling of a folder that a turn's limit compares against.
+func (g *PathGuard) Folder(path string) (string, error) {
 	resolved, err := g.Resolve(path)
 	if err != nil {
 		return "", err
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%s is not a folder", resolved)
+	}
+	return resolved, nil
+}
+
+// Overlap reports whether one of two folders holds the other, or they are one.
+func Overlap(a, b string) bool {
+	a, b = canonical(a), canonical(b)
+	return under(a, b) || under(b, a)
+}
+
+// CheckRead resolves and authorizes a read. A turn limited to some folders reads
+// there and nowhere else, whatever this Factor itself may read.
+func (g *PathGuard) CheckRead(ctx context.Context, path string) (string, error) {
+	resolved, err := g.Resolve(path)
+	if err != nil {
+		return "", err
+	}
+	if folders, limited := foldersOf(ctx); limited {
+		for _, folder := range folders {
+			if under(resolved, folder) {
+				return resolved, nil
+			}
+		}
+		if len(folders) == 0 {
+			return "", errors.New("read denied: this turn was given no folders")
+		}
+		return "", fmt.Errorf("read denied: %s is outside what this turn may read, which is %s", resolved, strings.Join(folders, ", "))
 	}
 	if g.restrict && !g.allowRead && !g.inside(resolved) {
 		return "", fmt.Errorf("read outside workspace denied: %s (workspace: %s)", resolved, g.workspace)
@@ -133,10 +170,13 @@ func (g *PathGuard) CheckRead(path string) (string, error) {
 }
 
 // CheckWrite resolves and authorizes a write.
-func (g *PathGuard) CheckWrite(path string) (string, error) {
+func (g *PathGuard) CheckWrite(ctx context.Context, path string) (string, error) {
 	resolved, err := g.Resolve(path)
 	if err != nil {
 		return "", err
+	}
+	if _, limited := foldersOf(ctx); limited {
+		return "", errors.New("write denied: this turn may not change files")
 	}
 	if slices.Contains(usersWord, filepath.Base(resolved)) && filepath.Dir(resolved) == canonical(config.Home()) {
 		return "", fmt.Errorf("write denied: %s %s", resolved, onlyTheUserAgrees)

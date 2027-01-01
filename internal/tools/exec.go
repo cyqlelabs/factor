@@ -155,7 +155,7 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]any) *Result {
 	}
 	dir := t.guard.Workspace()
 	if wd := StringArg(args, "working_dir"); wd != "" {
-		resolved, err := t.guard.CheckRead(wd)
+		resolved, err := t.guard.CheckRead(ctx, wd)
 		if err != nil {
 			return Errorf("%v", err)
 		}

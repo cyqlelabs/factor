@@ -95,14 +95,14 @@ func TestGuardBlocksEscapes(t *testing.T) {
 	g := testGuard(t)
 	cases := []string{"../outside.txt", outsideAbs, "a/../../x"}
 	for _, c := range cases {
-		if _, err := g.CheckWrite(c); err == nil {
-			t.Errorf("CheckWrite(%q) allowed", c)
+		if _, err := g.CheckWrite(context.Background(), c); err == nil {
+			t.Errorf("CheckWrite(context.Background(), %q) allowed", c)
 		}
-		if _, err := g.CheckRead(c); err == nil {
-			t.Errorf("CheckRead(%q) allowed", c)
+		if _, err := g.CheckRead(context.Background(), c); err == nil {
+			t.Errorf("CheckRead(context.Background(), %q) allowed", c)
 		}
 	}
-	if _, err := g.CheckWrite("notes/inner.txt"); err != nil {
+	if _, err := g.CheckWrite(context.Background(), "notes/inner.txt"); err != nil {
 		t.Errorf("relative inside path denied: %v", err)
 	}
 }
@@ -114,7 +114,7 @@ func TestGuardSymlinkEscape(t *testing.T) {
 	if err := os.Symlink(outside, link); err != nil {
 		t.Skip("symlinks unavailable")
 	}
-	if _, err := g.CheckWrite("link/escape.txt"); err == nil {
+	if _, err := g.CheckWrite(context.Background(), "link/escape.txt"); err == nil {
 		t.Error("symlink escape allowed")
 	}
 }
@@ -122,17 +122,17 @@ func TestGuardSymlinkEscape(t *testing.T) {
 func TestGuardAllowPaths(t *testing.T) {
 	extra := t.TempDir()
 	g := NewPathGuard(t.TempDir(), true, false, []string{extra})
-	if _, err := g.CheckWrite(filepath.Join(extra, "ok.txt")); err != nil {
+	if _, err := g.CheckWrite(context.Background(), filepath.Join(extra, "ok.txt")); err != nil {
 		t.Errorf("allow_paths write denied: %v", err)
 	}
 }
 
 func TestGuardReadOutsideToggle(t *testing.T) {
 	g := NewPathGuard(t.TempDir(), true, true, nil)
-	if _, err := g.CheckRead(outsideFile); err != nil {
+	if _, err := g.CheckRead(context.Background(), outsideFile); err != nil {
 		t.Errorf("read outside denied despite allow_read_outside: %v", err)
 	}
-	if _, err := g.CheckWrite(outsideFile); err == nil {
+	if _, err := g.CheckWrite(context.Background(), outsideFile); err == nil {
 		t.Error("write outside allowed")
 	}
 }

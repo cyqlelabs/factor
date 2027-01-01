@@ -647,7 +647,7 @@ func (c *camofox) upload(ctx context.Context, path, target string) *tools.Result
 	resolved := path
 	if c.guard != nil {
 		var err error
-		if resolved, err = c.guard.CheckRead(path); err != nil {
+		if resolved, err = c.guard.CheckRead(ctx, path); err != nil {
 			return tools.Errorf("%v", err)
 		}
 	}

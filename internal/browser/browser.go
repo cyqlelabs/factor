@@ -1200,7 +1200,7 @@ var navigateWait = 45 * time.Second
 // nowhere — and the model read that DNS failure back as "this browser cannot
 // open local files" and told the user so. A file is a read like any other, so
 // the same guard the upload tool applies decides whether it may be opened.
-func (t *navigateTool) localOrRemote(url string) (string, error) {
+func (t *navigateTool) localOrRemote(ctx context.Context, url string) (string, error) {
 	path := ""
 	switch {
 	case strings.HasPrefix(url, "http://"), strings.HasPrefix(url, "https://"):
@@ -1229,7 +1229,7 @@ func (t *navigateTool) localOrRemote(url string) (string, error) {
 	if t.s.guard == nil {
 		return "file://" + path, nil
 	}
-	resolved, err := t.s.guard.CheckRead(path)
+	resolved, err := t.s.guard.CheckRead(ctx, path)
 	if err != nil {
 		return "", err
 	}
@@ -1237,7 +1237,7 @@ func (t *navigateTool) localOrRemote(url string) (string, error) {
 }
 
 func (t *navigateTool) Execute(ctx context.Context, args map[string]any) *tools.Result {
-	url, err := t.localOrRemote(tools.StringArg(args, "url"))
+	url, err := t.localOrRemote(ctx, tools.StringArg(args, "url"))
 	if err != nil {
 		return tools.Errorf("%v", err)
 	}
