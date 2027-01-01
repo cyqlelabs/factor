@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 // Ledger is the open work of one kind. A nil Ledger keeps nothing, which is
@@ -127,7 +129,7 @@ func (l *Ledger[T]) write() error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, l.path)
+	return robustio.Rename(tmp, l.path)
 }
 
 // Ago is how long ago something was left, in the unit a person would use.

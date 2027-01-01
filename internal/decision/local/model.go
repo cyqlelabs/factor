@@ -23,6 +23,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 const (
@@ -138,7 +140,7 @@ func ensureModel(ctx context.Context, home string, emit func(string, ...any)) er
 		return fmt.Errorf("unpacking the decision model: %w", err)
 	}
 	_ = os.RemoveAll(ModelDir(home))
-	if err := os.Rename(dir, ModelDir(home)); err != nil {
+	if err := robustio.Rename(dir, ModelDir(home)); err != nil {
 		return fmt.Errorf("installing the decision model: %w", err)
 	}
 	if !ModelReady(home) {

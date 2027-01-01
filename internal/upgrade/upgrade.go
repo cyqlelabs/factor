@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/config"
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 const repo = "cyqlelabs/factor"
@@ -427,12 +428,12 @@ func Apply(ctx context.Context, rel Release, progress Progress) (string, error) 
 	// about. A name of its own means the swap never waits on the last one.
 	old := fmt.Sprintf("%s.old-%d", exe, os.Getpid())
 	_ = os.Remove(old)
-	if err := os.Rename(exe, old); err != nil {
+	if err := robustio.Rename(exe, old); err != nil {
 		_ = os.Remove(staged)
 		return "", fmt.Errorf("replacing %s: %w", exe, err)
 	}
-	if err := os.Rename(staged, exe); err != nil {
-		_ = os.Rename(old, exe)
+	if err := robustio.Rename(staged, exe); err != nil {
+		_ = robustio.Rename(old, exe)
 		_ = os.Remove(staged)
 		return "", fmt.Errorf("replacing %s: %w", exe, err)
 	}

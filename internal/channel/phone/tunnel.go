@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/cyqlelabs/factor/internal/upgrade"
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 // The carrier reaches a quick tunnel through cloudflared, which Patter runs
@@ -100,7 +101,7 @@ func ensureCloudflared(ctx context.Context, home string) (string, error) {
 			return "", fmt.Errorf("unpacking cloudflared: %w", err)
 		}
 	}
-	if err := os.Rename(program, path); err != nil {
+	if err := robustio.Rename(program, path); err != nil {
 		return "", err
 	}
 	slog.Info("cloudflared installed", "version", cloudflaredTag, "path", path)

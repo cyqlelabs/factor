@@ -16,6 +16,7 @@ import (
 
 	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/cyqlelabs/factor/internal/tools"
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 // A tool's description is text its server writes into every request the model
@@ -60,7 +61,7 @@ func (p pins) save() error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, pinsPath())
+	return robustio.Rename(tmp, pinsPath())
 }
 
 func same(a, b ToolSpec) bool {

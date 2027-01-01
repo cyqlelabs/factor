@@ -25,6 +25,7 @@ import (
 
 	"github.com/cyqlelabs/factor/internal/childproc"
 	"github.com/cyqlelabs/factor/internal/config"
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 // The headless engine is an npm package and a Firefox build it downloads on
@@ -238,7 +239,7 @@ func standIns(ctx context.Context, node, dir string, progress Progress) error {
 		}
 		progress("%s does not load here (%s); standing in for it, since Factor never needs what it does", si.module, firstLine(out))
 		_ = os.Remove(path + ".orig")
-		if err := os.Rename(path, path+".orig"); err != nil {
+		if err := robustio.Rename(path, path+".orig"); err != nil {
 			return err
 		}
 		if err := os.WriteFile(path, []byte(si.body), 0o644); err != nil {
@@ -360,7 +361,7 @@ func ensureNode(ctx context.Context, home string, progress Progress) (string, er
 		return "", err
 	}
 	_ = os.RemoveAll(nodeDir(home))
-	if err := os.Rename(root, nodeDir(home)); err != nil {
+	if err := robustio.Rename(root, nodeDir(home)); err != nil {
 		return "", err
 	}
 	node := provisionedNode(home)

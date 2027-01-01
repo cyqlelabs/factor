@@ -14,6 +14,7 @@ import (
 	"github.com/caarlos0/env/v11"
 
 	"github.com/cyqlelabs/factor/internal/machine"
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 const Version = 1
@@ -903,7 +904,7 @@ func (c *Config) Save() error {
 	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return robustio.Rename(tmp, path)
 }
 
 // ApplyLogLevel installs log_level process-wide. It moves the default

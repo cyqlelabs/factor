@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/config"
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 // A browser is not optional garnish: without one the whole suite is dead
@@ -138,7 +139,7 @@ func installHelium(ctx context.Context, home string, progress Progress) (string,
 	if err := os.RemoveAll(target); err != nil {
 		return "", err
 	}
-	if err := os.Rename(unpacked, target); err != nil {
+	if err := robustio.Rename(unpacked, target); err != nil {
 		return "", fmt.Errorf("installing Helium into %s: %w", target, err)
 	}
 

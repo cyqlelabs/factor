@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 // Grant is what one member's tasks may do on this machine. Each agent keeps
@@ -111,7 +113,7 @@ func (b *Book) Update(edit func(*State) error) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, b.path); err != nil {
+	if err := robustio.Rename(tmp, b.path); err != nil {
 		return err
 	}
 	b.st = next

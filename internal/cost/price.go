@@ -27,6 +27,7 @@ import (
 
 	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/cyqlelabs/factor/internal/provider"
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 // Price is what one model charges, in USD per million tokens.
@@ -391,5 +392,5 @@ func (c *Catalog) saveCache(models map[string]Model) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, c.path)
+	return robustio.Rename(tmp, c.path)
 }
