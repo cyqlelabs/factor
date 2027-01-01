@@ -1,0 +1,17 @@
+sequenceDiagram
+    actor U as You
+    participant A as Claude
+    participant P as Factor page
+    participant F as your Factor
+    U->>F: "Let Claude connect"
+    F-->>U: a note to paste, with code 47-3829-1506
+    U->>A: "Connect with my Factor" and the note
+    A-->>U: a link, "Connect to Office"
+    U->>P: tap the link, then Connect
+    P->>F: SPAKE2 through the rendezvous
+    Note over P,F: both work out 7120
+    P-->>U: shows 7120
+    F-->>U: "Claude wants to connect. What number do you see?"
+    U->>F: 7120
+    F->>F: admit as a guest
+    F-->>P: connected
