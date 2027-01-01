@@ -54,6 +54,41 @@ func TestATextTheCarrierDidNotConfirmIsNotCalledUnsent(t *testing.T) {
 	}
 }
 
+// A gateway in front of the carrier gives up before Factor does.
+func TestATextThatAGatewayGaveUpOnIsNotCalledUnsent(t *testing.T) {
+	for _, carrier := range []string{carrierTwilio, carrierTelnyx} {
+		for status, unconfirmed := range map[int]bool{502: true, 504: true, 500: false, 503: false, 429: false} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "upstream", status)
+			}))
+			p, _, _ := newTestPhone(t, func(cfg *Config) {
+				cfg.Carrier, cfg.APIBase = carrier, srv.URL
+				cfg.TelnyxAPIKey, cfg.TelnyxConnectionID, cfg.TelnyxPublicKey = "KEY-secret", "1", "key"
+			})
+			err := p.sendSMS(context.Background(), "+15550001111", "hi")
+			srv.Close()
+			if err == nil || errors.Is(err, channel.ErrUnconfirmed) != unconfirmed {
+				t.Errorf("%s, HTTP %d: %v", carrier, status, err)
+			}
+		}
+	}
+}
+
+// The shell heard the carrier refuse, so nothing is ringing.
+func TestACallTheCarrierRefusedIsNotCalledUnconfirmed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"error":"the carrier refused the call"}`, http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	p, _, _ := newTestPhone(t, nil)
+	p.shell.control.base = srv.URL
+	p.shell.healthy.Store(true)
+	res := (&callTool{p}).Execute(context.Background(), map[string]any{"to": "owner", "goal": "say hi"})
+	if !res.IsError || !strings.Contains(res.ForLLM, "could not place the call") {
+		t.Errorf("the model was told %q", res.ForLLM)
+	}
+}
+
 func TestATextThatNeverLeftMayBeSentAgain(t *testing.T) {
 	gone := httptest.NewServer(http.NotFoundHandler())
 	gone.Close()

@@ -88,6 +88,17 @@ func post(client *http.Client, req *http.Request) (status int, body []byte, err 
 	return 0, nil, err
 }
 
+// postToCarrier is post to the carrier's own API, where a 502 or a 504 is the
+// word of a gateway that got no usable answer from what sends the texts. The
+// voice shell says 502 itself, of a call that the carrier refused.
+func postToCarrier(client *http.Client, req *http.Request) (status int, body []byte, err error) {
+	status, body, err = post(client, req)
+	if status == http.StatusBadGateway || status == http.StatusGatewayTimeout {
+		return 0, nil, fmt.Errorf("%w (HTTP %d %s)", channel.ErrUnconfirmed, status, bytes.TrimSpace(body))
+	}
+	return status, body, err
+}
+
 // readBody reads a carrier's answer, capped: a carrier that starts streaming
 // megabytes at us is a bug, not a message id.
 func readBody(resp *http.Response) ([]byte, error) {
@@ -125,7 +136,7 @@ func (t *twilioClient) sendSMS(ctx context.Context, from, to, body string) (stri
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.SetBasicAuth(t.sid, t.token)
 
-	status, data, err := post(t.client, req)
+	status, data, err := postToCarrier(t.client, req)
 	if err != nil {
 		return "", t.redact(err)
 	}
@@ -182,7 +193,7 @@ func (t *telnyxClient) sendSMS(ctx context.Context, from, to, body string) (stri
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+t.key)
 
-	status, data, err := post(t.client, req)
+	status, data, err := postToCarrier(t.client, req)
 	if err != nil {
 		return "", t.redact(err)
 	}
