@@ -44,9 +44,19 @@ type skillRead struct {
 // how many uses of it in a row were corrected. It lives on disk because two
 // uses are rarely one process apart.
 type skillUse struct {
-	Hash string `json:"hash"`
-	Bad  int    `json:"bad"`
+	Hash string    `json:"hash"`
+	Bad  int       `json:"bad"`
+	Last time.Time `json:"last,omitzero"` // when a turn last read it, whatever the version
 }
+
+// sinceKey is the entry that says when uses began to be dated. No skill can
+// have the name, and without it every skill learned before then would read as
+// one that nobody ever used.
+const sinceKey = ""
+
+// skillIdleAfter is how long a learned skill goes unread before it may give up
+// its place to a new one. What comes up once a month is worth keeping.
+const skillIdleAfter = 45 * 24 * time.Hour
 
 func skillUsePath() string { return filepath.Join(config.Home(), "skill-uses.json") }
 
@@ -107,11 +117,15 @@ func (l *Loop) judgeSkillUses(reads map[string]skillRead, steered int, outcome s
 	l.skillUseMu.Lock()
 	defer l.skillUseMu.Unlock()
 	uses := loadSkillUses()
+	now := time.Now()
+	dated(uses, now)
 	for dir, r := range reads {
 		u := uses[dir]
 		if u.Hash != r.hash {
 			u = skillUse{Hash: r.hash}
 		}
+		u.Last = now
+		uses[dir] = u
 		switch {
 		case steered > r.steeredAt:
 			if l.revertSkill(dir, r.hash) {
@@ -150,6 +164,57 @@ func (l *Loop) judgeSkillUses(reads map[string]skillRead, steered int, outcome s
 		delete(uses, dir)
 	}
 	saveSkillUses(uses)
+}
+
+// dated makes sure the record says since when it holds dates.
+func dated(uses map[string]skillUse, now time.Time) {
+	if uses[sinceKey].Last.IsZero() {
+		uses[sinceKey] = skillUse{Last: now}
+	}
+}
+
+// idleSkill is the learned skill that has gone unread the longest, where that
+// is long enough for it to give up its place. The library is capped, and a
+// full one used to learn nothing more: forty recipes from the first months kept
+// out everything that came after, read or not.
+func (l *Loop) idleSkill(learned []skills.Skill) (idle skills.Skill, last time.Time, ok bool) {
+	l.skillUseMu.Lock()
+	defer l.skillUseMu.Unlock()
+	uses := loadSkillUses()
+	if uses[sinceKey].Last.IsZero() {
+		dated(uses, time.Now())
+		saveSkillUses(uses)
+	}
+	for _, s := range learned {
+		used := uses[sinceKey].Last
+		if at := uses[s.Name].Last; at.After(used) {
+			used = at
+		}
+		info, err := os.Stat(s.Path)
+		if err != nil {
+			continue
+		}
+		if info.ModTime().After(used) { // learned, or refined, since
+			used = info.ModTime()
+		}
+		if !ok || used.Before(last) {
+			idle, last, ok = s, used, true
+		}
+	}
+	return idle, last, ok && time.Since(last) > skillIdleAfter
+}
+
+// retireSkill takes an idle skill out of the catalog to make room. The file
+// stays, as a quarantined one does, and deleting one line brings it back.
+func (l *Loop) retireSkill(s skills.Skill, last time.Time) {
+	_, hash, _ := skills.LearnedFile(l.skillsRoot(), s.Path)
+	reason := fmt.Sprintf("not read since %s, and the library was full, %s", last.Format("2006-01-02"), time.Now().Format("2006-01-02"))
+	if err := skills.Quarantine(l.skillsRoot(), s.Name, hash, reason); err != nil {
+		slog.Warn("could not retire a learned skill nobody reads", "skill", s.Name, "error", err)
+		return
+	}
+	slog.Info("learned skill retired to make room for a new one", "skill", s.Name, "last_read", last.Format("2006-01-02"), "review", s.Path)
+	l.noteWorkspaceChange("retired learned skill " + s.Name)
 }
 
 // revertSkill brings back the version a new one replaced, if there is one.
