@@ -239,6 +239,27 @@ func TestAPhoneToolIsToldWhoseNumberIsMissing(t *testing.T) {
 	}
 }
 
+// A delay under a name the tool does not have is not dropped: the phone would
+// ring at once, and the model would report the call as arranged.
+func TestAMisnamedArgumentDoesNotRingThePhone(t *testing.T) {
+	e := newEnv(t, callThen("phone_call", map[string]any{"to": "owner", "goal": "wake them up", "delay_seconds": 600.0}, "let me fix that"))
+	withPhone(t, e)
+	if _, err := e.say("telegram:7", "call me in ten minutes"); err != nil {
+		t.Fatal(err)
+	}
+	var told string
+	for _, m := range e.lastRequest().Messages {
+		if m.Role == "tool" {
+			told = m.Content
+		}
+	}
+	for _, want := range []string{"no argument called delay_seconds", "after_seconds", "Nothing was done"} {
+		if !strings.Contains(told, want) {
+			t.Errorf("the answer does not say %q: %q", want, told)
+		}
+	}
+}
+
 // phone_call answers the user's turn as it dials, and another agent's task once
 // the call is over. Its description is all a model knows of that beforehand, and
 // says both to everybody, since the tool list is part of the cached prefix.
