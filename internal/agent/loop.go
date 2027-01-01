@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/bus"
@@ -15,6 +16,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/cyqlelabs/factor/internal/cost"
 	"github.com/cyqlelabs/factor/internal/decision"
+	"github.com/cyqlelabs/factor/internal/ledger"
 	"github.com/cyqlelabs/factor/internal/memory"
 	"github.com/cyqlelabs/factor/internal/provider"
 	"github.com/cyqlelabs/factor/internal/session"
@@ -107,6 +109,14 @@ type Loop struct {
 	sessions   *session.Store
 	builder    *ContextBuilder
 	ambient    *memory.Ambient
+
+	// open is the messages being answered, on disk for the process after this
+	// one, and reloading says that it starts as soon as this one is gone. See
+	// KeepTurns.
+	open      *ledger.Ledger[openTurn]
+	unheard   atomic.Int64
+	reloading atomic.Bool
+	left      []ledger.Entry[openTurn]
 
 	mu        sync.Mutex
 	active    map[string]*turn
@@ -258,6 +268,7 @@ func (l *Loop) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			l.keepQueued()
 			l.wg.Wait()
 			return
 		case <-sweep.C:
@@ -372,7 +383,7 @@ func (l *Loop) claim(key string, msg *bus.InboundMessage, steer, busDriven bool)
 				"session", key, "turn_audience", live.audience, "message_audience", msg.Audience)
 			return nil, false, false
 		}
-		if live.ask != nil && !msg.System {
+		if live.ask != nil && !msg.System && msg.Resume == "" {
 			// The turn has a question standing on this chat, and this is the
 			// user's next word there: it is the answer, not steering. A
 			// subsystem's message never is — a job finishing while the user
@@ -463,17 +474,35 @@ func (l *Loop) dispatch(ctx context.Context, msg bus.InboundMessage) {
 		defer l.wg.Done()
 		defer func() {
 			for _, missed := range l.release(key, t) {
+				if ctx.Err() != nil {
+					l.keepUnheard(missed)
+					continue
+				}
 				l.bus.PublishInbound(missed)
 			}
 		}()
 		select {
 		case l.sem <- struct{}{}:
-			defer func() { <-l.sem }()
-		case <-ctx.Done():
+		default:
+			// Behind other turns, so nothing has been done for it yet.
+			l.open.Put(key, openTurn{Message: msg, At: time.Now()})
+			select {
+			case l.sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+		}
+		defer func() { <-l.sem }()
+
+		l.open.Put(key, openTurn{Message: msg, At: time.Now(), Begun: true})
+		reply, err := l.runTurn(ctx, msg, t, outlet, nil)
+		if ctx.Err() != nil && l.open != nil {
+			// The process is going, and nothing said now would be delivered.
+			// The next one goes on from here.
+			l.open.Put(key, openTurn{Message: msg, At: time.Now(), Begun: true, Reload: l.reloading.Load()})
 			return
 		}
-
-		reply, err := l.runTurn(ctx, msg, t, outlet, nil)
+		defer l.open.Close(key)
 		if err != nil {
 			slog.Error("turn failed", "session", key, "error", err)
 			reply = fmt.Sprintf("Something went wrong: %v", err)
@@ -610,6 +639,9 @@ func (l *Loop) ProcessEphemeral(ctx context.Context, content string) (string, er
 type turnInput struct {
 	sessionKey string
 	content    string
+	// resume is what the model reads in place of content, for a message whose
+	// first turn was cut off by a restart.
+	resume string
 	// speaker names who said content, where the channel can tell. Blank is
 	// the ordinary case: the chat is one person.
 	speaker string
@@ -638,6 +670,7 @@ func (l *Loop) runTurn(ctx context.Context, msg bus.InboundMessage, t *turn, out
 	reply, err := l.execute(ctx, turnInput{
 		sessionKey: msg.SessionKey(),
 		content:    msg.Content,
+		resume:     msg.Resume,
 		speaker:    msg.Speaker,
 		trigger:    triggerOf(msg),
 		notice:     notice,
@@ -789,11 +822,19 @@ func (l *Loop) execute(ctx context.Context, in turnInput, t *turn) (reply string
 	}
 	// The gap is read before the turn's own message is written, since writing
 	// it is what makes the session recent again.
-	turnContext := l.builder.TurnContext(ctx, history, in.content, l.gapSince(in))
+	gap := l.gapSince(in)
+	if in.resume != "" {
+		gap = 0 // the message says itself how long ago it was, and that it is not over
+	}
+	turnContext := l.builder.TurnContext(ctx, history, in.content, gap)
 	// The speaker is marked on the message rather than in the prompt head:
 	// the head is shared by every session and cached, and a name that
 	// changes per utterance would fork it for the price of one line.
-	userMsg := provider.Message{Role: "user", Content: markSpeaker(in.speaker, in.content)}
+	told := in.content
+	if in.resume != "" {
+		told = in.resume
+	}
+	userMsg := provider.Message{Role: "user", Content: markSpeaker(in.speaker, told)}
 
 	// The per-turn block sits between the conversation so far and this turn,
 	// and a mid-turn rebuild has to put it back in the same seam. Counting
@@ -1527,7 +1568,7 @@ func (l *Loop) drainSteering(in turnInput, t *turn, record func(provider.Message
 			// Who said it travels with a steered message too: on voice the
 			// turn's own speaker is whoever opened it, and the person who
 			// spoke over it may not be the same one.
-			userMsg := provider.Message{Role: "user", Content: markSpeaker(msg.Speaker, msg.Content)}
+			userMsg := provider.Message{Role: "user", Content: markSpeaker(msg.Speaker, msg.ForModel())}
 			if err := record(userMsg); err != nil {
 				slog.Error("persist steering message", "error", err)
 			}
@@ -1536,7 +1577,7 @@ func (l *Loop) drainSteering(in turnInput, t *turn, record func(provider.Message
 				t.heard.Report()
 			} else {
 				t.heard.Mark(msg.Content)
-				if tools.Corrects(msg.Content) {
+				if msg.Resume == "" && tools.Corrects(msg.Content) {
 					corrects++
 				}
 			}

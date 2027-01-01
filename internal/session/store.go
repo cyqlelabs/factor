@@ -69,6 +69,9 @@ func sanitizeKey(key string) string {
 	return out
 }
 
+// Path is the file a session's history is in.
+func (s *Store) Path(key string) string { return s.historyPath(key) }
+
 func (s *Store) historyPath(key string) string {
 	return filepath.Join(s.dir, sanitizeKey(key)+".jsonl")
 }

@@ -36,6 +36,20 @@ type InboundMessage struct {
 	// turn like anything else, but it can never answer a question ask_user
 	// has standing on the chat: an answer is something only a person gives.
 	System bool
+
+	// Resume is set on a message that was being answered when the process
+	// before this one ended. It is what the model is told: where that left
+	// things, with the message in it. Content stays what was said, which is
+	// what memory and the user's consent go by.
+	Resume string
+}
+
+// ForModel is the message as the model reads it.
+func (m InboundMessage) ForModel() string {
+	if m.Resume != "" {
+		return m.Resume
+	}
+	return m.Content
 }
 
 type OutboundMessage struct {
