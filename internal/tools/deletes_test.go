@@ -17,16 +17,17 @@ import (
 // it, neither of them scratch.
 func deleteWorld(t *testing.T) (g *CommandGuard, home, workspace string) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the paths here are a POSIX shell's")
-	}
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	home = filepath.Join(root, "home", "ana")
-	t.Setenv("HOME", home)
-	t.Setenv("TMPDIR", filepath.Join(root, "tmp"))
+	for _, name := range []string{"HOME", "USERPROFILE"} {
+		t.Setenv(name, home)
+	}
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, filepath.Join(root, "tmp"))
+	}
 	t.Setenv("FACTOR_HOME", filepath.Join(home, ".factor"))
 	workspace = filepath.Join(home, ".factor", "workspace")
 	for _, file := range []string{
@@ -55,6 +56,9 @@ func spokenTo(session string) (context.Context, *Heard) {
 }
 
 func TestSomeThingsAreNeverDeleted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the paths here are a POSIX shell's")
+	}
 	g, home, workspace := deleteWorld(t)
 	for _, command := range []string{
 		"rm -r /", "rm -r /usr", "rm -r /usr/lib/modules/6.8.0", "rm /boot/vmlinuz-6.8.0", "rm -r /home/", "rm -r ~", "rm -r $HOME/", "rm -r ${HOME}", "rm -r " + filepath.Dir(home),
@@ -132,6 +136,9 @@ func TestAFileTheUserNamedGoesAtOnce(t *testing.T) {
 }
 
 func TestADeletionAfterMovingIsJudgedWhereItHappens(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the paths here are a POSIX shell's")
+	}
 	g, _, workspace := deleteWorld(t)
 	ctx, _ := spokenTo("phone:+1")
 	for _, command := range []string{
@@ -158,6 +165,9 @@ func TestAnOldAgreementHasLapsed(t *testing.T) {
 }
 
 func TestWhatNeedsNoAsking(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the paths here are a POSIX shell's")
+	}
 	g, _, workspace := deleteWorld(t)
 	ctx, _ := spokenTo("phone:+1")
 	for _, command := range []string{
