@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/rogpeppe/go-internal/robustio"
 )
@@ -167,6 +168,49 @@ func (s State) Label(id string) string {
 		return name
 	}
 	return id[:min(len(id), 8)]
+}
+
+// maxName is how long a name may be.
+const maxName = 40
+
+// cleanName is the name an agent gives itself as far as it may be shown: one
+// printable line. An agent writes it, and it lands in front of the model and the
+// user, so nothing in it may end the line or reorder it, and the brackets that
+// mark who wrote a message are taken out.
+func cleanName(name string) string {
+	kept := strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case r == '[' || r == ']' || !unicode.IsPrint(r):
+			return -1
+		}
+		return r
+	}, name)
+	runes := []rune(strings.Join(strings.Fields(kept), " "))
+	return strings.TrimSpace(string(runes[:min(len(runes), maxName)]))
+}
+
+// call records what this agent calls a member, and returns it. A name another
+// member already goes by gets a letter, so each can be told from the other.
+func (s *State) call(id, name string) string {
+	name = cleanName(name)
+	if name == "" {
+		return s.Label(id)
+	}
+	taken := func(name string) bool {
+		return slices.ContainsFunc(s.Members(id), func(m Member) bool { return strings.EqualFold(m.Name, name) })
+	}
+	free := name
+	for letter := 'B'; taken(free); letter++ {
+		if letter > 'Z' {
+			free = id
+			break
+		}
+		free = name + " " + string(letter)
+	}
+	s.peer(id).Name = free
+	return free
 }
 
 // Member is one other agent, resolved for display and dispatch.

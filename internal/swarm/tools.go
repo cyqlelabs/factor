@@ -214,7 +214,7 @@ func (t *adminTool) rename(args map[string]any) *tools.Result {
 		return tools.Errorf("say what to call it")
 	}
 	if err := s.book.Update(func(st *State) error {
-		st.peer(m.ID).Name = name
+		name = st.call(m.ID, name)
 		return nil
 	}); err != nil {
 		return tools.Errorf("%v", err)

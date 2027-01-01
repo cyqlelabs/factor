@@ -70,7 +70,7 @@ func (s *Service) Admit(ctx context.Context, key, name, role string) error {
 	}
 	if name != "" {
 		if err := s.book.Update(func(st *State) error {
-			st.peer(peer).Name = name
+			st.call(peer, name)
 			return nil
 		}); err != nil {
 			return err
