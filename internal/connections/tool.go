@@ -131,7 +131,7 @@ func (s *Service) activity(who string, days int) *tools.Result {
 		if e.Via != via || !strings.Contains(strings.ToLower(e.Name), strings.ToLower(strings.TrimSpace(who))) {
 			continue
 		}
-		lines = append(lines, entryText(e))
+		lines = append(lines, e.String())
 	}
 	if len(lines) == 0 {
 		return tools.Textf("Nothing from outside agents in the last %d days.", days)
@@ -141,29 +141,6 @@ func (s *Service) activity(who string, days int) *tools.Result {
 		lines, head = lines[more:], fmt.Sprintf("The last %d of %d events; what was asked and answered is not kept.\n", most, len(lines))
 	}
 	return tools.Text(head + strings.Join(lines, "\n"))
-}
-
-func entryText(e activity.Entry) string {
-	text := e.At.Format("2006-01-02 15:04 ") + strings.TrimSpace(e.Name+" "+e.Event)
-	if e.Event == activity.Request {
-		text += fmt.Sprintf(" %s in %.0f s", e.Outcome, e.Seconds)
-		if e.USD > 0 {
-			text += " for " + cost.FormatUSD(e.USD)
-		}
-		if len(e.Tools) > 0 {
-			text += ", using " + strings.Join(e.Tools, ", ")
-		}
-		if e.Replaced > 0 {
-			text += fmt.Sprintf(", with %d private details taken out", e.Replaced)
-		}
-	}
-	if e.Event == activity.Access || e.Event == activity.Approved {
-		text += ": " + e.Access
-	}
-	if e.Reason != "" {
-		text += ": " + e.Reason
-	}
-	return text
 }
 
 func (s *Service) allow(ctx context.Context, id string, a *Agent, args map[string]any) *tools.Result {

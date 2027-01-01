@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -33,6 +34,9 @@ type world struct {
 	phones   *carrier // nil without a phone
 	room     *room    // nil without a microphone
 	home     string
+	env      []string // the gateway's
+	health   string   // where it says it is up
+	stop     func()   // ends the gateway
 }
 
 // setting is what a user's config would say.
@@ -40,6 +44,7 @@ type setting struct {
 	phone, voice map[string]any // merged over a section that works
 	noPhone      bool
 	noVoice      bool
+	more         map[string]any // other sections
 }
 
 // start runs `factor gateway` on a config a user could have written, and
@@ -96,7 +101,7 @@ func start(t *testing.T, s setting, think func(asked) answer) *world {
 		env = append(env, w.room.env()...)
 	}
 	port := freePorts(t, 1)
-	config, err := json.Marshal(map[string]any{
+	config, err := json.Marshal(merged(map[string]any{
 		"log_level": "debug",
 		"agent":     map[string]any{"workspace": workspace, "version_workspace": false},
 		"provider": map[string]any{"type": "openai", "api_key": "key", "api_base": w.model.URL, "model": "test",
@@ -108,16 +113,16 @@ func start(t *testing.T, s setting, think func(asked) answer) *world {
 		"tools":    map[string]any{"allow_install": false},
 		"gateway":  map[string]any{"host": "127.0.0.1", "port": port},
 		"channels": channels,
-	})
+	}, s.more))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(w.home, "config.json"), config, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	w.run(env)
-
-	eventually(t, "the gateway coming up", func() bool { return answers(fmt.Sprintf("http://127.0.0.1:%d/health", port)) })
+	w.env, w.health = env, fmt.Sprintf("http://127.0.0.1:%d/health", port)
+	w.show()
+	w.run()
 	if w.phones != nil {
 		w.canCall()
 	}
@@ -135,14 +140,14 @@ func (w *world) canCall() {
 
 // run starts the gateway and stops it with the test, whose failure shows what
 // Factor logged.
-func (w *world) run(env []string) {
+func (w *world) run() {
 	w.Helper()
-	log, err := os.Create(filepath.Join(w.home, "gateway.log"))
+	log, err := os.OpenFile(filepath.Join(w.home, "gateway.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		w.Fatal(err)
 	}
 	cmd := exec.Command(factorBin, "gateway")
-	cmd.Env, cmd.Stdout, cmd.Stderr = env, log, log
+	cmd.Env, cmd.Stdout, cmd.Stderr = w.env, log, log
 	if err := cmd.Start(); err != nil {
 		w.Fatal(err)
 	}
@@ -151,7 +156,7 @@ func (w *world) run(env []string) {
 		_ = cmd.Wait()
 		close(gone)
 	}()
-	w.Cleanup(func() {
+	w.stop = sync.OnceFunc(func() {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		select {
 		case <-gone:
@@ -160,6 +165,14 @@ func (w *world) run(env []string) {
 			w.Error("the gateway did not stop when it was asked to")
 		}
 		_ = log.Close()
+	})
+	w.Cleanup(w.stop)
+	eventually(w.T, "the gateway coming up", func() bool { return answers(w.health) })
+}
+
+// show says what Factor logged, once a test has failed.
+func (w *world) show() {
+	w.Cleanup(func() {
 		if !w.Failed() {
 			return
 		}

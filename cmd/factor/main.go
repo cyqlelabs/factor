@@ -50,6 +50,7 @@ Usage:
   factor connect CODE    connect this computer's agents to a Factor elsewhere
   factor ask "REQUEST"   send that Factor a request (factor ask -h)
   factor connections     list and remove such connections
+  factor activity        what other agents did here (factor activity -h)
   factor rendezvous      serve a swarm rendezvous (factor rendezvous -h)
   factor version         print version
 
@@ -85,18 +86,20 @@ func main() {
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		cmd, args = args[0], args[1:]
 	}
-	if cmd == "rendezvous" {
-		// A server with flags of its own, and nothing of an agent's to load.
-		if err := runRendezvous(args); err != nil {
-			fmt.Fprintf(os.Stderr, "factor: %v\n", err)
-			os.Exit(1)
-		}
-		return
+	// Commands with flags of their own, which load nothing of an agent's.
+	own := map[string]func() error{
+		"rendezvous": func() error {
+			ctx, stop := signalContext()
+			defer stop()
+			return runRendezvous(ctx, args)
+		},
+		"activity":    func() error { return runActivity(args, os.Stdout, os.Stderr) },
+		"connect":     func() error { return runConnected(cmd, args) },
+		"ask":         func() error { return runConnected(cmd, args) },
+		"connections": func() error { return runConnected(cmd, args) },
 	}
-	switch cmd {
-	case "connect", "ask", "connections":
-		// An agent's way to somebody's Factor elsewhere, which needs none here.
-		if err := runConnected(cmd, args); err != nil {
+	if run := own[cmd]; run != nil {
+		if err := run(); err != nil {
 			fmt.Fprintf(os.Stderr, "factor: %v\n", err)
 			os.Exit(1)
 		}
