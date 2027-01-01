@@ -168,6 +168,7 @@ func (m *Manager) CloseAll() {
 // mcpTool adapts one remote tool to the tools.Tool seam.
 type mcpTool struct {
 	tools.Outside
+	tools.Forwards
 	client *Client
 	server string
 	spec   ToolSpec

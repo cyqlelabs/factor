@@ -119,7 +119,8 @@ func (r *Registry) ParallelSafe(name string, args map[string]any) bool {
 }
 
 func (r *Registry) Execute(ctx context.Context, name string, args map[string]any) (result *Result) {
-	var tool Tool // set once it has run
+	var tool Tool   // set once it has run
+	var note string // what it was asked and does not do
 	defer func() {
 		if rec := recover(); rec != nil {
 			slog.Error("tool panicked", "tool", name, "panic", rec)
@@ -127,7 +128,7 @@ func (r *Registry) Execute(ctx context.Context, name string, args map[string]any
 		}
 		if result != nil {
 			result.ForLLM = capResult(name, r.filter(result.ForLLM))
-			result.ForLLM = labelled(tool, result)
+			result.ForLLM = note + labelled(tool, result)
 			result.ForUser = r.filter(result.ForUser)
 			result.Reply = r.filter(result.Reply)
 		}
@@ -143,8 +144,24 @@ func (r *Registry) Execute(ctx context.Context, name string, args map[string]any
 	if args == nil {
 		args = map[string]any{}
 	}
-	if err := ValidateArgs(t.Parameters(), args); err != nil {
+	schema := t.Parameters()
+	args = fitArgs(schema, args)
+	unknown := unknownArgs(t, schema, args)
+	if err := ValidateArgs(schema, args); err != nil {
+		if len(unknown) > 0 {
+			err = fmt.Errorf("%w; %s", err, doesNotTake(name, unknown, schema))
+		}
 		return Errorf("invalid arguments for %s: %v", name, err)
+	}
+	if len(unknown) > 0 {
+		// Something that acts is not run on half of what it was asked. What
+		// only looks may run, with the answer saying what it left out.
+		p, looks := t.(Parallel)
+		if looks = looks && p.ParallelSafe(args); !looks && !onlyRemarks(unknown) {
+			return Errorf("invalid arguments for %s: %s. Nothing was done; call it again without that, or do it another way",
+				name, doesNotTake(name, unknown, schema))
+		}
+		note = "[" + doesNotTake(name, unknown, schema) + ", so this is the answer without it.]\n\n"
 	}
 	res := t.Execute(ctx, args)
 	if res == nil {
@@ -218,6 +235,16 @@ func ValidateArgs(schema, args map[string]any) error {
 		}
 		if !typeMatches(want, raw) {
 			return fmt.Errorf("argument %q must be a %s", key, want)
+		}
+		if list, ok := raw.([]any); ok {
+			items, _ := spec["items"].(map[string]any)
+			if kind, _ := items["type"].(string); kind != "" {
+				for _, item := range list {
+					if !typeMatches(kind, item) {
+						return fmt.Errorf("argument %q must be a list of %ss, and %v is not one", key, kind, item)
+					}
+				}
+			}
 		}
 		// An unenforced enum is worse than no enum: the bad value reaches the
 		// tool's switch, falls through to a default, and the model never learns
