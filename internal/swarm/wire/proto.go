@@ -30,12 +30,15 @@ type Control struct {
 	ID     string   `json:"id,omitempty"`
 	Roster *Roster  `json:"roster,omitempty"`
 	Online []string `json:"online,omitempty"`
-	Error  string   `json:"error,omitempty"`
+	// Notices say who a commit removes from a door, or tell one agent that it
+	// was it.
+	Notices []Notice `json:"notices,omitempty"`
+	Error   string   `json:"error,omitempty"`
 }
 
 // Control types.
 const (
-	CtlChallenge = "challenge" // server: a nonce to sign, and the work a new key owes
+	CtlChallenge = "challenge" // server: a nonce to sign, and the work a new key owes; again every hour at a door
 	CtlHello     = "hello"     // agent: its key, the signed nonce, the work, its swarm
 	CtlWelcome   = "welcome"   // server: the agent's id and its swarm's roster
 	CtlCommit    = "commit"    // agent: the next roster

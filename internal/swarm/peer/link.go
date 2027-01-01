@@ -37,6 +37,8 @@ type Link struct {
 	swarm func() string
 
 	onRoster func(*wire.Roster)
+	onLet    func()
+	onNotice func(wire.Notice)
 	onAccept func(net.Conn, string)
 	// rostered says whether this agent holds a roster listing it, which is
 	// when the rendezvous already knows its key.
@@ -75,6 +77,14 @@ func NewLink(url string, id *Identity, swarmID func() string) *Link {
 // OnRoster is told every roster the rendezvous sends: pushed after a change,
 // or the current one on connecting.
 func (l *Link) OnRoster(fn func(*wire.Roster)) { l.onRoster = fn }
+
+// OnLetIn is told when the roster lists this agent. Only the rendezvous says so:
+// at a door, what proves it is the Factor behind it answering.
+func (l *Link) OnLetIn(fn func()) { l.onLet = fn }
+
+// OnNotice is told that this agent was removed from the door, by the key the
+// notice verifies as its signer.
+func (l *Link) OnNotice(fn func(wire.Notice)) { l.onNotice = fn }
 
 // OnAccept is handed every stream another member opens to this agent, with
 // the id the rendezvous says it came from. The TLS inside is what proves it.
@@ -202,10 +212,12 @@ func (l *Link) connect(ctx context.Context) error {
 	cancel()
 	if welcome.Type != wire.CtlWelcome {
 		_ = ws.CloseNow()
-		// A refusal for removal carries the roster that removed this agent.
+		// A refusal for removal carries the roster that removed this agent, or a
+		// notice from the door that did.
 		if welcome.Roster != nil && l.onRoster != nil {
 			l.onRoster(welcome.Roster)
 		}
+		l.takeNotices(welcome.Notices)
 		return fmt.Errorf("the rendezvous refused this agent: %s", welcome.Error)
 	}
 	sctx, scancel := context.WithCancel(ctx)
@@ -215,6 +227,9 @@ func (l *Link) connect(ctx context.Context) error {
 	slog.Info("swarm link up", "rendezvous", l.url)
 	if welcome.Roster != nil && l.onRoster != nil {
 		l.onRoster(welcome.Roster)
+	}
+	if l.onLet != nil && (welcome.Roster != nil || len(welcome.Online) > 0) {
+		l.onLet()
 	}
 	go s.writeLoop()
 	go s.watchSleep()
@@ -341,8 +356,31 @@ func (s *session) onControl(m wire.Control) {
 		w <- m
 		return
 	}
-	if m.Type == wire.CtlRoster && m.Roster != nil && s.l.onRoster != nil {
-		s.l.onRoster(m.Roster)
+	switch m.Type {
+	case wire.CtlRoster, wire.CtlPresence:
+		if m.Roster != nil && s.l.onRoster != nil {
+			s.l.onRoster(m.Roster)
+		}
+		if s.l.onLet != nil {
+			s.l.onLet()
+		}
+	case wire.CtlError:
+		s.l.takeNotices(m.Notices)
+	case wire.CtlChallenge:
+		data, _ := json.Marshal(wire.Control{Type: wire.CtlHello, Key: wire.EncodeKey(s.l.id.Public), Sig: s.l.id.SignHello(m.Nonce)})
+		select {
+		case s.outText <- data:
+		case <-s.ctx.Done():
+		}
+	}
+}
+
+// takeNotices hands on the notices that are about this agent and verify.
+func (l *Link) takeNotices(notices []wire.Notice) {
+	for _, n := range notices {
+		if l.onNotice != nil && n.Key == wire.EncodeKey(l.id.Public) && n.Verify() == nil {
+			l.onNotice(n)
+		}
 	}
 }
 
@@ -450,9 +488,10 @@ func (l *Link) Request(ctx context.Context, m wire.Control) (wire.Control, error
 }
 
 // Commit asks the rendezvous to make r the swarm's roster. It succeeds only
-// when r follows the head the rendezvous holds.
-func (l *Link) Commit(ctx context.Context, r *wire.Roster) error {
-	_, err := l.Request(ctx, wire.Control{Type: wire.CtlCommit, Roster: r})
+// when r follows the head the rendezvous holds. At a door, notices tell the
+// agents it removes.
+func (l *Link) Commit(ctx context.Context, r *wire.Roster, notices ...wire.Notice) error {
+	_, err := l.Request(ctx, wire.Control{Type: wire.CtlCommit, Roster: r, Notices: notices})
 	return err
 }
 

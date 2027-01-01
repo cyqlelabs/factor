@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -112,7 +113,9 @@ func (s *Store) Swarms() int {
 // for a swarm the store has never seen, if it is a valid first roster. The
 // compare and the write happen under one lock, so two members committing at
 // once cannot both win.
-func (s *Store) Commit(r *wire.Roster) error {
+//
+// At a door, notices are what the agents it removes will be told.
+func (s *Store) Commit(r *wire.Roster, notices ...wire.Notice) error {
 	if s.refusing != "" {
 		return errors.New(s.refusing)
 	}
@@ -125,6 +128,11 @@ func (s *Store) Commit(r *wire.Roster) error {
 		return fmt.Errorf("this swarm's stored roster is damaged (%s); its membership cannot change", why)
 	}
 	head := s.heads[r.Swarm]
+	if head != nil && !head.CanSign(r.Signer) {
+		// Said before anything about the roster there is, which is not for an
+		// agent at a door to know.
+		return errors.New("only a member can change who belongs to a swarm")
+	}
 	if err := r.Valid(head); err != nil {
 		if head != nil {
 			return fmt.Errorf("%w (the current roster is epoch %d)", err, head.Epoch)
@@ -135,7 +143,12 @@ func (s *Store) Commit(r *wire.Roster) error {
 	if err != nil {
 		return err
 	}
-	if err := s.keepRemovals(head, r, data); err != nil {
+	if wire.IsDoor(r.Swarm) {
+		err = s.keepNotices(r, notices)
+	} else {
+		err = s.keepRemovals(head, r, data)
+	}
+	if err != nil {
 		return fmt.Errorf("the roster could not be stored: %w", err)
 	}
 	if err := writeDurable(filepath.Join(s.dir, "rosters", r.Swarm+".json"), data); err != nil {
@@ -158,14 +171,54 @@ func (s *Store) keepRemovals(head, r *wire.Roster, data []byte) error {
 		if head.WasRemoved(id) {
 			continue
 		}
-		if err := os.MkdirAll(filepath.Join(s.dir, "removals"), 0o700); err != nil {
-			return err
-		}
-		if err := writeDurable(s.removalPath(r.Swarm, id), data); err != nil {
+		if err := s.writeRemoval(r.Swarm, id, data); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// keepNotices stores what each agent removed from a door will be shown in place
+// of the roster, which lists the others.
+func (s *Store) keepNotices(r *wire.Roster, notices []wire.Notice) error {
+	for _, n := range notices {
+		pub, err := wire.DecodeKey(n.Key)
+		if err != nil || n.Swarm != r.Swarm || n.Signer != r.Signer || !slices.Contains(r.Removed, n.Key) || n.Verify() != nil {
+			return errors.New("a notice does not match the roster it came with")
+		}
+		data, err := json.Marshal(n)
+		if err != nil {
+			return err
+		}
+		if err := s.writeRemoval(r.Swarm, wire.IDOf(pub), data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) writeRemoval(swarm, id string, data []byte) error {
+	if err := os.MkdirAll(filepath.Join(s.dir, "removals"), 0o700); err != nil {
+		return err
+	}
+	return writeDurable(s.removalPath(swarm, id), data)
+}
+
+// NoticeFor is what an agent removed from a door is told, if its Factor sent
+// word.
+func (s *Store) NoticeFor(swarm, id string) []wire.Notice {
+	if !validID(swarm) || !validID(id) {
+		return nil
+	}
+	data, err := os.ReadFile(s.removalPath(swarm, id))
+	if err != nil {
+		return nil
+	}
+	var n wire.Notice
+	if json.Unmarshal(data, &n) != nil || n.Verify() != nil {
+		return nil
+	}
+	return []wire.Notice{n}
 }
 
 // RemovedBy is the roster that removed an agent from a swarm, or nil.

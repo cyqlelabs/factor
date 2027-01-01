@@ -67,7 +67,10 @@ func newMailboxes(s *Server) *mailboxes {
 
 // serveWork hands out a proof-of-work challenge for opening a mailbox. It is
 // stateless: the nonce carries its own time and a MAC.
-func (m *mailboxes) serveWork(w http.ResponseWriter, _ *http.Request) {
+func (m *mailboxes) serveWork(w http.ResponseWriter, r *http.Request) {
+	if m.s.knownPage(r) {
+		w.Header().Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"nonce": m.nonce(m.s.now()), "bits": m.s.cfg.WorkBits})
 }
@@ -201,7 +204,7 @@ func (m *mailboxes) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "a mailbox needs a fresh proof of work from /v1/work", http.StatusForbidden)
 		return
 	}
-	ws, err := websocket.Accept(w, r, nil)
+	ws, err := m.s.accept(w, r)
 	if err != nil {
 		return
 	}
