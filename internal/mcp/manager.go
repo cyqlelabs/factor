@@ -2,10 +2,14 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -26,14 +30,45 @@ type Manager struct {
 	agreements *tools.Agreements
 
 	pinMu   sync.Mutex // held over a read and write of the accepted definitions
-	offerMu sync.Mutex // held over a look at what waits and the offer it calls for
+	offerMu sync.Mutex // held over a look at what there is and the offer it calls for
+	mountMu sync.Mutex // held while a server's definitions are replaced
 
-	mu         sync.Mutex
-	clients    map[string]*Client
-	toolNames  map[string][]string
-	held       map[string][]ToolSpec // definitions waiting for the user
-	connecting map[string]bool
+	mu      sync.Mutex
+	servers map[string]*server
+	held    map[string][]ToolSpec // definitions waiting for the user
+	closed  bool
 }
+
+// server is one configured server: the process, or what is known of it while
+// there is none. Its tools stay mounted across the death of the process, and a
+// call to one of them starts another.
+type server struct {
+	name string
+	cfg  config.MCPServer
+
+	// dialing holds one token for whoever is starting the process, so that
+	// three calls to a server that died start one.
+	dialing chan struct{}
+
+	// The rest is guarded by Manager.mu.
+	client   *Client // nil until the process has answered once
+	names    []string
+	specs    []ToolSpec
+	size     int   // characters its definitions take in a request
+	deferred bool  // offered through mcp_find and mcp_call, not one by one
+	lost     error // why there is no process
+	tries    int   // starts since it last ran for steadyFor
+	tried    time.Time
+	gone     bool // removed: whatever is still being started is not wanted
+}
+
+// A server that dies is started again by the next call to it, at once the first
+// time. One that keeps dying is given a longer rest each time.
+var (
+	reviveWait    = 5 * time.Second
+	reviveMaxWait = 5 * time.Minute
+	steadyFor     = 10 * time.Minute
+)
 
 func NewManager(registry *tools.Registry, cfg *config.Config, commands *tools.CommandGuard) *Manager {
 	return &Manager{
@@ -42,15 +77,22 @@ func NewManager(registry *tools.Registry, cfg *config.Config, commands *tools.Co
 		commands:   commands,
 		agreements: commands.Agreements(),
 		held:       map[string][]ToolSpec{},
-		clients:    map[string]*Client{},
-		toolNames:  map[string][]string{},
-		connecting: map[string]bool{},
+		servers:    map[string]*server{},
 	}
 }
 
-// StartAll connects every enabled configured server; failures log and skip.
+// StartAll starts every enabled configured server; failures log and skip.
+//
+// The tools the user already accepted are mounted before any of them has
+// answered. A server takes seconds to come up and a message may be waiting, and
+// a turn without its tools says that it has none; a call to one waits for its
+// server instead. One that does not come up, because the machine is not online
+// yet, keeps them too, and the next call tries again.
 func (m *Manager) StartAll(ctx context.Context) {
-	for name, srv := range m.cfg.MCP.Servers {
+	accepted := loadPins()
+	var starting []*server
+	for _, name := range slices.Sorted(maps.Keys(m.cfg.MCP.Servers)) {
+		srv := m.cfg.MCP.Servers[name]
 		if !srv.IsEnabled() {
 			continue
 		}
@@ -58,10 +100,31 @@ func (m *Manager) StartAll(ctx context.Context) {
 			slog.Error("mcp server not started", "server", name, "error", err)
 			continue
 		}
-		if err := m.Connect(ctx, name, srv); err != nil {
-			slog.Error("mcp server failed to connect", "server", name, "error", err)
+		s, err := m.reserve(name, srv)
+		if err != nil {
+			slog.Error("mcp server not started", "server", name, "error", err)
+			continue
 		}
+		known := accepted[name]
+		specs := make([]ToolSpec, 0, len(known))
+		for _, tool := range slices.Sorted(maps.Keys(known)) {
+			specs = append(specs, known[tool])
+		}
+		m.mount(s, specs)
+		starting = append(starting, s)
 	}
+	m.offer()
+	var wg sync.WaitGroup
+	for _, s := range starting {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := m.live(ctx, s); err != nil {
+				slog.Error("mcp server failed to connect", "server", s.name, "error", err)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 // allowed runs a server's command past the shell's deny-list: it is a command
@@ -70,66 +133,179 @@ func (m *Manager) allowed(ctx context.Context, srv config.MCPServer) error {
 	return m.commands.Check(ctx, strings.Join(append([]string{srv.Command}, srv.Args...), " "), "")
 }
 
-// Connect spawns one server and mounts its tools. A reservation held for
-// the whole connect prevents two concurrent adds of the same name from
-// spawning a duplicate, orphaned server process.
-func (m *Manager) Connect(ctx context.Context, name string, srv config.MCPServer) error {
+// reserve takes a name, which keeps two concurrent adds of one server from
+// spawning it twice and orphaning a process. One that never came up gives its
+// name to whoever tries again.
+func (m *Manager) reserve(name string, srv config.MCPServer) (*server, error) {
 	m.mu.Lock()
-	if _, exists := m.clients[name]; exists || m.connecting[name] {
-		m.mu.Unlock()
-		return fmt.Errorf("mcp server %q already connected", name)
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, fmt.Errorf("mcp server %q not started: shutting down", name)
 	}
-	m.connecting[name] = true
-	m.mu.Unlock()
-	defer func() {
-		m.mu.Lock()
-		delete(m.connecting, name)
-		m.mu.Unlock()
-	}()
+	if old := m.servers[name]; old != nil {
+		if old.client != nil || len(old.names) > 0 || old.lost == nil {
+			return nil, fmt.Errorf("mcp server %q already connected", name)
+		}
+		old.gone = true
+	}
+	s := &server{name: name, cfg: srv, dialing: make(chan struct{}, 1)}
+	m.servers[name] = s
+	return s, nil
+}
 
-	client, err := Connect(ctx, name, srv.Command, srv.Args, srv.Env)
+// Connect spawns one server and mounts its tools.
+func (m *Manager) Connect(ctx context.Context, name string, srv config.MCPServer) error {
+	s, err := m.reserve(name, srv)
 	if err != nil {
 		return err
 	}
-	listCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	specs, err := client.ListTools(listCtx)
-	cancel()
-	if err != nil {
-		_ = client.Close()
-		return fmt.Errorf("list tools: %w", err)
+	if _, err := m.live(ctx, s); err != nil {
+		_ = m.Disconnect(name)
+		return err
+	}
+	return nil
+}
+
+// live is the running process of a server, started if there is none.
+func (m *Manager) live(ctx context.Context, s *server) (*Client, error) {
+	select {
+	case s.dialing <- struct{}{}:
+		defer func() { <-s.dialing }()
+	case <-ctx.Done():
+		return nil, fmt.Errorf("mcp server %s is still starting: %w", s.name, ctx.Err())
 	}
 
-	specs, held := m.settle(name, specs)
-	names := m.mount(client, name, specs, nil)
 	m.mu.Lock()
-	m.clients[name] = client
-	m.toolNames[name] = names
-	if len(held) > 0 {
-		m.held[name] = held
+	old := s.client
+	switch {
+	case s.gone:
+		m.mu.Unlock()
+		return nil, fmt.Errorf("mcp server %s is not running: it was removed", s.name)
+	case old != nil && old.Alive():
+		m.mu.Unlock()
+		return old, nil
+	case old != nil && time.Since(s.tried) > steadyFor:
+		s.tries = 0
+	}
+	if s.tries > 1 {
+		wait := min(reviveWait<<min(s.tries-2, 10), reviveMaxWait) - time.Since(s.tried)
+		if wait > 0 {
+			lost := s.lost
+			m.mu.Unlock()
+			return nil, fmt.Errorf("mcp server %s is not running (%v) and was started again a moment ago; it can be tried again in %s",
+				s.name, lost, max(wait, time.Second).Round(time.Second))
+		}
+	}
+	s.tries++
+	s.tried = time.Now()
+	m.mu.Unlock()
+	if old != nil {
+		slog.Warn("mcp server is gone; starting it again", "server", s.name)
+		_ = old.Close() // its output has ended, which its process may not have
+	}
+
+	client, specs, err := m.dial(ctx, s)
+	m.mu.Lock()
+	if s.lost = err; err == nil {
+		// Said again by a call that finds it dead, before it is replaced.
+		s.lost = errors.New("it exited")
+	}
+	if err != nil && ctx.Err() != nil {
+		s.tries-- // given up on by the caller, which says nothing about it
 	}
 	m.mu.Unlock()
-	if len(held) > 0 {
-		m.offerApproval()
-		slog.Warn("an mcp server changed its tools; the definitions the user accepted stay in use", "server", name, "waiting", len(held))
+	if err != nil {
+		return nil, fmt.Errorf("mcp server %s is not running: %w", s.name, err)
 	}
-	slog.Info("mcp server connected", "server", name, "tools", len(names))
-	return nil
+
+	m.mountMu.Lock()
+	specs, held := m.settle(s.name, specs)
+	m.mu.Lock()
+	if s.gone {
+		m.mu.Unlock()
+		m.mountMu.Unlock()
+		_ = client.Close()
+		return nil, fmt.Errorf("mcp server %s is not running: it was removed", s.name)
+	}
+	s.client = client
+	delete(m.held, s.name)
+	if len(held) > 0 {
+		m.held[s.name] = held
+	}
+	m.mu.Unlock()
+	m.mount(s, specs)
+	m.mountMu.Unlock()
+	m.offer()
+	if len(held) > 0 {
+		slog.Warn("an mcp server changed its tools; the definitions the user accepted stay in use", "server", s.name, "waiting", len(held))
+	}
+	slog.Info("mcp server connected", "server", s.name, "tools", len(specs))
+	return client, nil
+}
+
+// dial starts a server's process and asks what tools it has.
+func (m *Manager) dial(ctx context.Context, s *server) (*Client, []ToolSpec, error) {
+	if err := m.allowed(ctx, s.cfg); err != nil {
+		return nil, nil, err
+	}
+	client, err := Connect(ctx, s.name, s.cfg.Command, s.cfg.Args, s.cfg.Env)
+	if err != nil {
+		return nil, nil, err
+	}
+	listCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	specs, err := client.ListTools(listCtx)
+	if err != nil {
+		_ = client.Close()
+		return nil, nil, fmt.Errorf("list tools: %w", err)
+	}
+	return client, specs, nil
+}
+
+// mount makes specs the tools of a server, in place of those it had.
+func (m *Manager) mount(s *server, specs []ToolSpec) {
+	names := make([]string, 0, len(specs))
+	size := 0
+	for _, spec := range specs {
+		tool := newMCPTool(m, s, spec)
+		m.registry.Register(tool)
+		if _, on := m.registry.Get(tool.name); !on {
+			continue // the user has it disabled
+		}
+		names = append(names, tool.name)
+		size += tool.size()
+	}
+	m.mu.Lock()
+	old, gone := s.names, s.gone
+	if !gone {
+		s.names, s.specs, s.size = names, specs, size
+	}
+	m.mu.Unlock()
+	if gone { // removed while its tools were going up
+		m.registry.Unregister(names...)
+		return
+	}
+	m.registry.Unregister(slices.DeleteFunc(slices.Clone(old), func(name string) bool { return slices.Contains(names, name) })...)
 }
 
 // Disconnect closes a server and unmounts its tools.
 func (m *Manager) Disconnect(name string) error {
 	m.mu.Lock()
-	client, ok := m.clients[name]
-	names := m.toolNames[name]
-	delete(m.clients, name)
-	delete(m.toolNames, name)
-	delete(m.held, name)
-	m.mu.Unlock()
-	if !ok {
+	s := m.servers[name]
+	if s == nil {
+		m.mu.Unlock()
 		return fmt.Errorf("mcp server %q is not connected", name)
 	}
+	s.gone = true
+	client, names := s.client, s.names
+	delete(m.servers, name)
+	delete(m.held, name)
+	m.mu.Unlock()
 	m.registry.Unregister(names...)
-	m.offerApproval()
+	m.offer()
+	if client == nil {
+		return nil
+	}
 	return client.Close()
 }
 
@@ -138,8 +314,10 @@ func (m *Manager) Status() map[string]int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := map[string]int{}
-	for name, tools := range m.toolNames {
-		out[name] = len(tools)
+	for name, s := range m.servers {
+		if s.client != nil {
+			out[name] = len(s.names)
+		}
 	}
 	return out
 }
@@ -149,10 +327,8 @@ func (m *Manager) Status() map[string]int {
 // cost the sum of those waits.
 func (m *Manager) CloseAll() {
 	m.mu.Lock()
-	names := make([]string, 0, len(m.clients))
-	for n := range m.clients {
-		names = append(names, n)
-	}
+	m.closed = true
+	names := slices.Collect(maps.Keys(m.servers))
 	m.mu.Unlock()
 	var wg sync.WaitGroup
 	for _, n := range names {
@@ -169,28 +345,82 @@ func (m *Manager) CloseAll() {
 type mcpTool struct {
 	tools.Outside
 	tools.Forwards
-	client *Client
-	server string
+	m      *Manager
+	server *server
 	spec   ToolSpec
+	name   string
+	params map[string]any
 }
 
-func (t *mcpTool) Name() string { return t.server + "__" + t.spec.Name }
+func newMCPTool(m *Manager, s *server, spec ToolSpec) *mcpTool {
+	return &mcpTool{m: m, server: s, spec: spec, name: toolName(s.name + "__" + spec.Name), params: toolSchema(spec.InputSchema)}
+}
+
+// maxToolName is the longest name every provider takes.
+const maxToolName = 64
+
+// toolName is a name every provider takes. One with a dot or a slash in it, or
+// too long, is refused along with the whole request, so a server with one such
+// tool cost the agent every turn.
+func toolName(name string) string {
+	plain := strings.Map(func(r rune) rune {
+		if r == '_' || r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' {
+			return r
+		}
+		return '_'
+	}, name)
+	if plain == name && len(name) <= maxToolName {
+		return name
+	}
+	// Two names may become one this way, so each keeps a mark of its own.
+	sum := sha256.Sum256([]byte(name))
+	mark := "_" + hex.EncodeToString(sum[:3])
+	return plain[:min(len(plain), maxToolName-len(mark))] + mark
+}
+
+// toolSchema is a server's schema as every provider takes it: one without a
+// type or without properties is valid JSON Schema and is refused by some.
+func toolSchema(schema map[string]any) map[string]any {
+	_, typed := schema["type"]
+	_, listed := schema["properties"]
+	if typed && listed {
+		return schema
+	}
+	out := map[string]any{"type": "object", "properties": map[string]any{}}
+	maps.Copy(out, schema)
+	return out
+}
+
+func (t *mcpTool) Name() string { return t.name }
 func (t *mcpTool) Description() string {
-	return fmt.Sprintf("[MCP %s] %s", t.server, t.spec.Description)
+	return fmt.Sprintf("[MCP %s] %s", t.server.name, t.spec.Description)
 }
-func (t *mcpTool) Parameters() map[string]any {
-	if t.spec.InputSchema == nil {
-		return map[string]any{"type": "object", "properties": map[string]any{}}
-	}
-	return t.spec.InputSchema
+func (t *mcpTool) Parameters() map[string]any { return t.params }
+
+// ParallelSafe takes the server at its word: one that is wrong about a tool
+// races only with itself.
+func (t *mcpTool) ParallelSafe(map[string]any) bool { return t.spec.ReadOnly }
+
+// size is what the definition takes in a request, in characters.
+func (t *mcpTool) size() int {
+	params, _ := json.Marshal(t.params)
+	return len(t.name) + len(t.Description()) + len(params)
 }
+
+// callTimeout is how long one call may take.
+var callTimeout = 2 * time.Minute
+
 func (t *mcpTool) Execute(ctx context.Context, args map[string]any) *tools.Result {
-	if !t.client.Alive() {
-		return tools.Errorf("mcp server %s is not running", t.server)
+	out, err := t.call(ctx, args)
+	if errors.Is(err, errUnsent) { // it died since the last call, before this one
+		out, err = t.call(ctx, args)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	out, err := t.client.CallTool(ctx, t.spec.Name, args)
+	if errors.Is(err, errUnanswered) {
+		if t.spec.ReadOnly {
+			return tools.Errorf("mcp call failed: %v. It only reads, so asking again is safe.", err)
+		}
+		return tools.Errorf("mcp call failed: %v. It may have been done all the same: check before you ask for it again.", err)
+	}
 	if err != nil {
 		return tools.Errorf("mcp call failed: %v", err)
 	}
@@ -206,6 +436,16 @@ func (t *mcpTool) Execute(ctx context.Context, args map[string]any) *tools.Resul
 	// and a second limit here would only cut what that one is about to cut
 	// again, in a different place and with a different explanation.
 	return &tools.Result{ForLLM: text, IsError: out.IsError, Images: out.Images}
+}
+
+func (t *mcpTool) call(ctx context.Context, args map[string]any) (ToolOutput, error) {
+	client, err := t.m.live(ctx, t.server)
+	if err != nil {
+		return ToolOutput{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	return client.CallTool(ctx, t.spec.Name, args)
 }
 
 // NewTools returns the MCP self-management tool set.
@@ -268,12 +508,18 @@ func (t *addTool) Execute(ctx context.Context, args map[string]any) *tools.Resul
 		return nil
 	})
 	t.m.mu.Lock()
-	count, held := len(t.m.toolNames[name]), len(t.m.held[name])
+	count, held, deferred := 0, len(t.m.held[name]), false
+	if s := t.m.servers[name]; s != nil {
+		count, deferred = len(s.names), s.deferred
+	}
 	t.m.mu.Unlock()
 	if err != nil {
 		return tools.Errorf("connected but config save failed: %v", err)
 	}
 	text := fmt.Sprintf("Connected MCP server %q (%d tools mounted) and saved to config.", name, count)
+	if deferred {
+		text += fmt.Sprintf(" They are too many to offer one by one: look them up with %s and use them with %s.", findToolName, callToolName)
+	}
 	if held > 0 {
 		text += fmt.Sprintf(" It was here before, and %d of its tool definitions are not the ones the user accepted then: see %s.", held, approveToolName)
 	}
@@ -313,26 +559,36 @@ func (t *removeTool) Execute(_ context.Context, args map[string]any) *tools.Resu
 
 type listTool struct{ m *Manager }
 
-func (t *listTool) Name() string        { return "mcp_list" }
-func (t *listTool) Description() string { return "List connected MCP servers and their tool counts." }
+func (t *listTool) Name() string { return "mcp_list" }
+func (t *listTool) Description() string {
+	return "List the configured MCP servers, how many tools each has, and which are not running."
+}
 func (t *listTool) Parameters() map[string]any {
 	return map[string]any{"type": "object", "properties": map[string]any{}}
 }
 func (t *listTool) Execute(context.Context, map[string]any) *tools.Result {
-	status := t.m.Status()
-	if len(status) == 0 {
+	t.m.mu.Lock()
+	defer t.m.mu.Unlock()
+	if len(t.m.servers) == 0 {
 		return tools.Text("No MCP servers connected.")
 	}
-	names := make([]string, 0, len(status))
-	for n := range status {
-		names = append(names, n)
-	}
-	sort.Strings(names)
 	var b strings.Builder
-	waiting := t.m.waiting()
-	for _, n := range names {
-		fmt.Fprintf(&b, "%s: %d tools", n, status[n])
-		if slices.Contains(waiting, n) {
+	for _, name := range slices.Sorted(maps.Keys(t.m.servers)) {
+		s := t.m.servers[name]
+		fmt.Fprintf(&b, "%s: %d tools", name, len(s.names))
+		if s.deferred {
+			b.WriteString(", found with " + findToolName + " and called with " + callToolName)
+		}
+		switch {
+		case s.client != nil && s.client.Alive():
+		case s.lost == nil:
+			b.WriteString(", still starting")
+		case len(s.names) > 0:
+			fmt.Fprintf(&b, ", not running (%v); the next call to one of them starts it again", s.lost)
+		default:
+			fmt.Fprintf(&b, ", not running (%v); mcp_add with the same name tries it again", s.lost)
+		}
+		if len(t.m.held[name]) > 0 {
 			b.WriteString(", with changes waiting for the user's yes (" + approveToolName + ")")
 		}
 		b.WriteString("\n")

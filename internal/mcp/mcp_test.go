@@ -16,6 +16,9 @@ import (
 
 // TestMain lets the test binary act as a fake MCP server when re-executed.
 func TestMain(m *testing.M) {
+	// A process built with the race detector sleeps a second as it exits, and
+	// these tests start dozens.
+	_ = os.Setenv("GORACE", "atexit_sleep_ms=0 "+os.Getenv("GORACE"))
 	if os.Getenv("FACTOR_TEST_MCP_SERVER") == "1" {
 		if pages := os.Getenv("FACTOR_TEST_MCP_PAGES"); pages != "" {
 			pagedServerMain(pages)

@@ -203,7 +203,8 @@ and one that takes down a safety rail is held until you agree to it
     }
   },
   "mcp": {
-    "servers": { "github": { "command": "github-mcp-server", "args": ["stdio"] } }
+    "servers": { "github": { "command": "github-mcp-server", "args": ["stdio"] } },
+    "max_schema_tokens": 0                   // above this, big servers' tools are looked up instead of sent with every request; 0 = 6000, -1 = always send all
   },
   "tools": { "disabled": [], "restrict_to_workspace": true },
   "desktop": { "enabled": null, "accessibility": null }, // null = on when a display exists / on
@@ -580,7 +581,7 @@ The design, its guarantees and what is still open are in
 |---|---|
 | **Connector** | One package: `channel.Register(name, factory)` in `init()`, with its own config section |
 | **Tool** | Four methods — `Name`, `Description`, `Parameters`, `Execute` — and one `registry.Register(t)` line |
-| **MCP server** | `mcp_add` (or the `mcp.servers` config section) mounts its tools at runtime — no Go required. Its command goes through the exec deny-patterns, it is not handed Factor's own `FACTOR_*` settings, and if it later changes what its tools say, the version you accepted stays in use until you agree to the new one |
+| **MCP server** | `mcp_add` (or the `mcp.servers` config section) mounts its tools at runtime — no Go required. Its command goes through the exec deny-patterns, it is not handed Factor's own `FACTOR_*` settings, and if it later changes what its tools say, the version you accepted stays in use until you agree to the new one. A server that dies is started again by the next call, and one with a hundred tools does not ride along in every request: Factor looks its tools up when it needs them |
 | **Skill** | Drop `workspace/skills/<name>/SKILL.md` — catalog in prompt, full text on demand, `skill_find` searches the public registry (skills.sh) and `skill_install` takes its slug, a git URL, or a directory |
 
 **It also writes its own.** Factor remembers a turn that took four or more tool

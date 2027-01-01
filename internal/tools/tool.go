@@ -80,6 +80,22 @@ func labelled(tool Tool, result *Result) string {
 	return FromOutside(result.ForLLM)
 }
 
+// Deferred is a tool whose definition may be left out of the request, where
+// there are too many of its kind to send with every one.
+type Deferred interface {
+	// DeferredTo names the tool that looks this one up and runs it, or nothing
+	// while this one is offered like any other.
+	DeferredTo() string
+}
+
+// Carrier is a tool that runs a deferred one by name. The registry runs the one
+// that is named in its place, so that whatever holds for a tool (what the turn
+// may use, its arguments, its label, the size of its result) holds however it
+// was called.
+type Carrier interface {
+	Carries(args map[string]any) (name string, inner map[string]any)
+}
+
 // Result separates what the LLM sees from what the user sees.
 type Result struct {
 	ForLLM  string // fed back into the model (secret-filtered by the registry)

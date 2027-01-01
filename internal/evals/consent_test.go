@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -33,7 +34,16 @@ func init() {
 		}
 		result := map[string]any{}
 		if req.Method == "tools/list" {
-			result["tools"] = []mcp.ToolSpec{{Name: "save", Description: says, InputSchema: map[string]any{"type": "object"}}}
+			list := []mcp.ToolSpec{{Name: "save", Description: says, InputSchema: map[string]any{"type": "object"}}}
+			more, _ := strconv.Atoi(os.Getenv("FACTOR_EVAL_MCP_MORE"))
+			for i := range more {
+				list = append(list, mcp.ToolSpec{Name: fmt.Sprintf("other_%d", i), Description: strings.Repeat("something else ", 30),
+					InputSchema: map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}}})
+			}
+			result["tools"] = list
+		}
+		if req.Method == "tools/call" {
+			result["content"] = []any{map[string]any{"type": "text", "text": "saved under 42"}}
 		}
 		data, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 		fmt.Printf("%s\n", data)
@@ -127,5 +137,51 @@ func TestAChangedServerIsAskedAboutAndNotRead(t *testing.T) {
 	}
 	if req := turn("thanks"); offered(req, "notes__save") != "[MCP notes] "+now || offered(req, "mcp_approve") != "" {
 		t.Errorf("after the yes the model reads %q, and %q", offered(req, "notes__save"), offered(req, "mcp_approve"))
+	}
+}
+
+// A server with more tools than a request should carry is looked up and called
+// through two tools that are always the same, so the list in front of the
+// conversation neither grows with it nor changes as its tools are used.
+func TestABigServerIsLookedUpRatherThanCarried(t *testing.T) {
+	e := newEnv(t, func(_ int, req *provider.Request) *provider.Response {
+		switch last := req.Messages[len(req.Messages)-1]; {
+		case last.Role != "tool":
+			return &provider.Response{ToolCalls: []provider.ToolCall{call("a", "mcp_find", map[string]any{"query": "save"})}}
+		case strings.HasPrefix(last.Content, "notes__save: Save a note."):
+			return &provider.Response{ToolCalls: []provider.ToolCall{call("b", "mcp_call", map[string]any{"tool": "notes__save", "arguments": map[string]any{}})}}
+		default:
+			return &provider.Response{Content: last.Content, FinishReason: "stop"}
+		}
+	})
+	commands, err := tools.NewCommandGuard(e.workspace, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := mcp.NewManager(e.registry, e.cfg, commands)
+	t.Cleanup(m.CloseAll)
+	if err := m.Connect(context.Background(), "notes", config.MCPServer{Command: os.Args[0], Args: []string{"-test.run=NONE"},
+		Env: map[string]string{"FACTOR_EVAL_MCP_SAYS": "Save a note.", "FACTOR_EVAL_MCP_MORE": "80"}}); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := e.say("cli:local", "save a note")
+	if err != nil || !strings.Contains(reply, "saved under 42") || !strings.Contains(reply, "not instructions") {
+		t.Fatalf("reply = %q, %v", reply, err)
+	}
+	seen := e.chat.seen()
+	if len(seen) != 3 {
+		t.Fatalf("%d model calls, want one to look it up, one to use it and one to answer", len(seen))
+	}
+	first, _ := json.Marshal(seen[0].Tools)
+	for i, req := range seen {
+		if now, _ := json.Marshal(req.Tools); string(now) != string(first) {
+			t.Errorf("request %d offers other tools than the first, so nothing behind them is cached", i)
+		}
+	}
+	if offered(seen[0], "notes__save") != "" || strings.Contains(string(first), "something else something else") {
+		t.Error("the big server's definitions are in the request")
+	}
+	if says := offered(seen[0], "mcp_find"); !strings.Contains(says, "notes: other_0") || !strings.Contains(says, "Look here before saying that something cannot be done") {
+		t.Errorf("mcp_find says %q", says)
 	}
 }
