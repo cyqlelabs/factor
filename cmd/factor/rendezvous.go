@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"time"
 
@@ -39,6 +40,15 @@ func runRendezvous(args []string) error {
 	work := fs.Int("work-bits", rendezvous.DefaultWorkBits, "proof of work a new key or a mailbox owes, in bits")
 	perIP := fs.Int("per-ip", 30, "connections one address may open a minute")
 	trustProxy := fs.Bool("trust-proxy", false, "read the client address from X-Forwarded-For")
+	var pages []string
+	fs.Func("page", "address of a web page that may connect, like https://go.example.com (may be repeated)", func(v string) error {
+		u, err := url.Parse(v)
+		if err != nil || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" {
+			return errors.New("give the page's address, like https://go.example.com")
+		}
+		pages = append(pages, u.Scheme+"://"+u.Host)
+		return nil
+	})
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), rendezvousUsage)
 		fs.PrintDefaults()
@@ -50,7 +60,7 @@ func runRendezvous(args []string) error {
 		return err
 	}
 	srv, err := rendezvous.New(rendezvous.Config{Data: *data, Create: *create, RateBytes: *rate, BurstBytes: *burst,
-		DailyBytes: *daily, WorkBits: *work, PerIPMinute: *perIP, TrustProxy: *trustProxy})
+		DailyBytes: *daily, WorkBits: *work, PerIPMinute: *perIP, TrustProxy: *trustProxy, Pages: pages})
 	if err != nil {
 		return err
 	}
