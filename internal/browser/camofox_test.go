@@ -55,6 +55,7 @@ type fakeCamofox struct {
 	snapshot string
 	title    string
 	failWith map[string]string // path suffix -> JSON error body
+	opens    string            // where a click takes its tab, whatever it answers
 }
 
 func newFakeCamofox(t *testing.T) (*fakeCamofox, *httptest.Server) {
@@ -78,6 +79,11 @@ func (f *fakeCamofox) record(r *http.Request) map[string]any {
 
 func (f *fakeCamofox) serve(w http.ResponseWriter, r *http.Request) {
 	body := f.record(r)
+	if tab, clicked := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/tabs/"), "/click"); clicked && f.opens != "" {
+		f.mu.Lock()
+		f.tabs[tab] = f.opens
+		f.mu.Unlock()
+	}
 	for suffix, errBody := range f.failWith {
 		if strings.HasSuffix(r.URL.Path, suffix) {
 			w.WriteHeader(http.StatusUnprocessableEntity)
@@ -145,8 +151,8 @@ func (f *fakeCamofox) serve(w http.ResponseWriter, r *http.Request) {
 			snap, _ := json.Marshal(f.snapshot)
 			_, _ = fmt.Fprintf(w, `{"url":%q,"snapshot":%s,"refsCount":2,"truncated":false,"totalChars":%d}`, url, snap, len(f.snapshot))
 		case "evaluate":
-			if body["expression"] == "document.title" {
-				_, _ = fmt.Fprintf(w, `{"ok":true,"result":%q}`, f.title)
+			if about, ok := map[any]string{"document.title": f.title, pageAddress: url}[body["expression"]]; ok {
+				_, _ = fmt.Fprintf(w, `{"ok":true,"result":%q}`, about)
 				return
 			}
 			_, _ = w.Write([]byte(`{"ok":true,"result":{"answer":42}}`))
@@ -332,12 +338,20 @@ func TestCamofoxErrorAfterAnActionIsNotProofItFailed(t *testing.T) {
 		t.Errorf("same page after the error = %+v, want a warning and the page", res)
 	}
 
-	f.mu.Lock()
-	f.tabs["tab-1"] = "https://example.com/paid"
-	f.mu.Unlock()
+	f.opens = "https://example.com/paid"
 	res = run(t, suite["browser_click"], map[string]any{"target": "e1"})
 	if res.IsError || !strings.Contains(res.ForLLM, "moved on from https://example.com/cart since") || !strings.Contains(res.ForLLM, "Hello") {
 		t.Errorf("another page after the error = %+v, want it taken as done", res)
+	}
+
+	// The page moved by itself after it was read, and the click did nothing.
+	f.opens = ""
+	f.mu.Lock()
+	f.tabs["tab-1"] = "https://example.com/login"
+	f.mu.Unlock()
+	res = run(t, suite["browser_click"], map[string]any{"target": "e1"})
+	if !res.IsError || strings.Contains(res.ForLLM, "moved on") {
+		t.Errorf("a page that moved before the click = %+v, want the click left open", res)
 	}
 
 	f.failWith["/snapshot"] = `{"error":"Browser session expired"}`
@@ -346,11 +360,12 @@ func TestCamofoxErrorAfterAnActionIsNotProofItFailed(t *testing.T) {
 		t.Errorf("no page after the error = %+v, want both causes and a warning", res)
 	}
 
-	// The address last read is no longer known, so nothing says the page moved.
+	// Where the page was cannot be told, so nothing says that it moved.
 	delete(f.failWith, "/snapshot")
+	f.failWith["/evaluate"] = `{"error":"evaluate failed"}`
 	res = run(t, suite["browser_click"], map[string]any{"target": "e1"})
 	if !res.IsError || !strings.Contains(res.ForLLM, "may have gone through") {
-		t.Errorf("an error after a read that failed = %+v, want it left open", res)
+		t.Errorf("an error from an unknown address = %+v, want it left open", res)
 	}
 }
 
