@@ -2,6 +2,7 @@ package channel
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sort"
 	"strings"
@@ -240,7 +241,14 @@ func (m *Manager) deliver(ctx context.Context, msg bus.OutboundMessage) {
 			if ctx.Err() != nil {
 				return
 			}
+			if errors.Is(err, ErrUnconfirmed) {
+				break
+			}
 			m.sleep(ctx, time.Duration(attempt+1)*2*time.Second)
+		}
+		if errors.Is(err, ErrUnconfirmed) {
+			slog.Warn("a message was handed over and not confirmed; not sending it twice", "channel", msg.Channel, "error", err)
+			continue
 		}
 		if err != nil {
 			slog.Error("send failed after retries", "channel", msg.Channel, "error", err)

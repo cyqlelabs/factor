@@ -499,3 +499,25 @@ func TestSomebodyIsPutOnTheList(t *testing.T) {
 	w.telegram.write("llamá a Marta")
 	w.phones.rings(martaNumber).hears(opening)
 }
+
+// A text that the carrier took and did not confirm may be on Marta's phone. It
+// is not sent a second time, and the user hears that nobody knows.
+func TestATextNobodyConfirmedGoesOutOnce(t *testing.T) {
+	w := start(t, setting{noVoice: true}, func(a asked) answer {
+		switch {
+		case a.says("escribile a Marta"):
+			return use("phone_sms", map[string]any{"to": martaNumber, "message": "Llego a las diez"})
+		case a.result && strings.Contains(a.told, "may or may not have arrived"):
+			return say("No sé si le llegó.")
+		}
+		return say("¿Cómo?")
+	})
+	w.telegram.write("escribile a Marta que llego a las diez")
+	w.telegram.next(t, "Ana", "No sé si le llegó")
+	w.telegram.nothingMore(t, "Ana")
+	w.phones.mu.Lock()
+	defer w.phones.mu.Unlock()
+	if want := martaNumber + ": Llego a las diez"; len(w.phones.texts) != 1 || w.phones.texts[0] != want {
+		t.Errorf("the carrier was given %q, want %q once", w.phones.texts, want)
+	}
+}

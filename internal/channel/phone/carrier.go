@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"github.com/cyqlelabs/factor/internal/channel"
 )
 
 // telnyxAPIBase is the carrier's REST root, shared by the SMS client here and
@@ -51,7 +56,36 @@ func redactSecret(err error, secret string) error {
 	if secret != "" {
 		msg = strings.ReplaceAll(msg, secret, "[token]")
 	}
+	if errors.Is(err, channel.ErrUnconfirmed) {
+		return unconfirmed{msg}
+	}
 	return fmt.Errorf("%s", msg)
+}
+
+// unconfirmed is a redacted error that is still channel.ErrUnconfirmed.
+type unconfirmed struct{ msg string }
+
+func (u unconfirmed) Error() string { return u.msg }
+func (u unconfirmed) Unwrap() error { return channel.ErrUnconfirmed }
+
+// post makes a request that sends or dials something, and tells a request that
+// never left from one that was made and not answered. The first can be made
+// again, and the second is channel.ErrUnconfirmed.
+func post(client *http.Client, req *http.Request) (status int, body []byte, err error) {
+	var made atomic.Bool
+	resp, err := client.Do(req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) { made.Store(info.Err == nil) },
+	})))
+	if err == nil {
+		defer resp.Body.Close()
+		if body, err = readBody(resp); err == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return resp.StatusCode, body, nil // a refusal is one, however it ends
+		}
+	}
+	if made.Load() {
+		err = fmt.Errorf("%w (%w)", channel.ErrUnconfirmed, err)
+	}
+	return 0, nil, err
 }
 
 // readBody reads a carrier's answer, capped: a carrier that starts streaming
@@ -91,12 +125,7 @@ func (t *twilioClient) sendSMS(ctx context.Context, from, to, body string) (stri
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.SetBasicAuth(t.sid, t.token)
 
-	resp, err := t.client.Do(req)
-	if err != nil {
-		return "", t.redact(err)
-	}
-	defer resp.Body.Close()
-	data, err := readBody(resp)
+	status, data, err := post(t.client, req)
 	if err != nil {
 		return "", t.redact(err)
 	}
@@ -107,15 +136,15 @@ func (t *twilioClient) sendSMS(ctx context.Context, from, to, body string) (stri
 		Code    int    `json:"code"`
 	}
 	_ = json.Unmarshal(data, &parsed)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if status < 200 || status >= 300 {
 		detail := parsed.Message
 		if detail == "" {
 			detail = strings.TrimSpace(string(data))
 		}
-		return "", t.redact(fmt.Errorf("twilio rejected the message: HTTP %d %s", resp.StatusCode, detail))
+		return "", t.redact(fmt.Errorf("twilio rejected the message: HTTP %d %s", status, detail))
 	}
 	if parsed.SID == "" {
-		return "", fmt.Errorf("twilio accepted the message but returned no sid")
+		return "", fmt.Errorf("twilio accepted the message but returned no sid: %w", channel.ErrUnconfirmed)
 	}
 	return parsed.SID, nil
 }
@@ -153,12 +182,7 @@ func (t *telnyxClient) sendSMS(ctx context.Context, from, to, body string) (stri
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+t.key)
 
-	resp, err := t.client.Do(req)
-	if err != nil {
-		return "", t.redact(err)
-	}
-	defer resp.Body.Close()
-	data, err := readBody(resp)
+	status, data, err := post(t.client, req)
 	if err != nil {
 		return "", t.redact(err)
 	}
@@ -169,12 +193,12 @@ func (t *telnyxClient) sendSMS(ctx context.Context, from, to, body string) (stri
 		Errors []telnyxError `json:"errors"`
 	}
 	_ = json.Unmarshal(data, &parsed)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if status < 200 || status >= 300 {
 		return "", t.redact(fmt.Errorf("telnyx rejected the message: HTTP %d %s",
-			resp.StatusCode, telnyxDetail(parsed.Errors, data)))
+			status, telnyxDetail(parsed.Errors, data)))
 	}
 	if parsed.Data.ID == "" {
-		return "", fmt.Errorf("telnyx accepted the message but returned no id")
+		return "", fmt.Errorf("telnyx accepted the message but returned no id: %w", channel.ErrUnconfirmed)
 	}
 	return parsed.Data.ID, nil
 }

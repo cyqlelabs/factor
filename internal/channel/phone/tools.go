@@ -2,10 +2,12 @@ package phone
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/cyqlelabs/factor/internal/channel"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
 
@@ -49,7 +51,10 @@ func (t *smsTool) Execute(ctx context.Context, args map[string]any) *tools.Resul
 	if err != nil {
 		return tools.Errorf("%v", err)
 	}
-	if err := t.phone.sendSMS(ctx, to, message); err != nil {
+	if err := t.phone.sendSMS(ctx, to, message); errors.Is(err, channel.ErrUnconfirmed) {
+		return tools.Errorf("the carrier was given the text and did not confirm it: %v. Do not send it again by yourself: "+
+			"tell the user that it may or may not have arrived", t.phone.redact(err))
+	} else if err != nil {
 		return tools.Errorf("could not send the text: %v", t.phone.redact(err))
 	}
 	return tools.Textf("Text sent to %s.", to)
@@ -119,6 +124,10 @@ func (t *callTool) Execute(ctx context.Context, args map[string]any) *tools.Resu
 			t.phone.bridge.describe(to, ""), int(after.Seconds()))
 	} else {
 		callID, err := t.phone.placeCall(ctx, to, goal, first, asked)
+		if errors.Is(err, channel.ErrUnconfirmed) {
+			return tools.Errorf("the phone may be ringing: %v. Do not call again by yourself: tell the user that "+
+				"the call was asked for and not confirmed", t.phone.redact(err))
+		}
 		if err != nil {
 			return tools.Errorf("could not place the call: %v", t.phone.redact(err))
 		}

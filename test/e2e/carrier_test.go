@@ -28,12 +28,14 @@ type carrier struct {
 	*httptest.Server
 	t       *testing.T
 	key     ed25519.PrivateKey
+	texts   []string      // guarded by mu
 	webhook string        // where the voice shell listens
 	ahead   time.Duration // how far its clock is ahead of this machine's
 	speech  *speech
 
 	mu     sync.Mutex
 	calls  map[string]*line
+	texts  []string
 	dialed chan *line
 }
 
@@ -62,10 +64,24 @@ func newCarrier(t *testing.T, speech *speech) *carrier {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v2/calls", c.dial)
 	mux.HandleFunc("POST /v2/calls/{id}/actions/{action}", c.act)
+	mux.HandleFunc("POST /v2/messages", c.text)
 	mux.HandleFunc("/v2/", func(w http.ResponseWriter, _ *http.Request) { reply(w, map[string]any{}) })
 	c.Server = httptest.NewServer(mux)
 	t.Cleanup(c.Close)
 	return c
+}
+
+// text takes a message and hangs up without a word, as a carrier does on a bad
+// day. Whether it goes out is anybody's guess.
+func (c *carrier) text(w http.ResponseWriter, r *http.Request) {
+	var req struct{ To, Text string }
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	c.mu.Lock()
+	c.texts = append(c.texts, req.To+": "+req.Text)
+	c.mu.Unlock()
+	if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+		_ = conn.Close()
+	}
 }
 
 func (c *carrier) publicKey() string {
