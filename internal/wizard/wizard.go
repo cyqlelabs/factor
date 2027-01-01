@@ -2225,7 +2225,7 @@ func (w *wiz) setupCamofox(ctx context.Context) error {
 	}
 	progress := w.ui.Progress()
 	var path string
-	if err := w.ui.Task("installing Camofox, the headless engine (Node 22 and a 300 MB Firefox build)", func() error {
+	if err := w.ui.Task("installing Camofox, the headless engine (Node 22 and a Firefox build of over 1 GB)", func() error {
 		p, _, err := w.opts.EnsureCamofox(ctx, progress)
 		path = p
 		return err

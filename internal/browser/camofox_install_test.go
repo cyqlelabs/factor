@@ -52,6 +52,13 @@ func stubCommands(t *testing.T, nodeMajor int, impitLoads bool) *[]string {
 			if err := os.WriteFile(server, []byte("// server"), 0o644); err != nil {
 				return "", err
 			}
+			for _, pkg := range argv {
+				if name, version, ok := strings.Cut(pkg, "@"); ok && name == driverPackage {
+					if err := writeDriver(dir, version); err != nil {
+						return "", err
+					}
+				}
+			}
 			for _, si := range standInList {
 				native := filepath.Join(dir, "node_modules", si.file)
 				if err := os.MkdirAll(filepath.Dir(native), 0o755); err != nil {
@@ -109,7 +116,7 @@ func TestEnsureCamofoxInstallsWithTheMachinesNode(t *testing.T) {
 		t.Errorf("server = %q installed = %v", server, installed)
 	}
 	joined := strings.Join(*calls, "\n")
-	if !strings.Contains(joined, "npm install --prefix "+CamofoxDir(home)) || !strings.Contains(joined, camofoxPackage+"@"+camofoxVersion) {
+	if !strings.Contains(joined, npmFor("node")+" install --prefix "+CamofoxDir(home)) || !strings.Contains(joined, camofoxPackage+"@"+camofoxVersion) {
 		t.Errorf("npm was not asked for the pinned package:\n%s", joined)
 	}
 	if !strings.Contains(joined, "--ignore-scripts") {
@@ -143,6 +150,42 @@ func TestEnsureCamofoxInstallsWithTheMachinesNode(t *testing.T) {
 	if _, installed, err := EnsureCamofox(context.Background(), home, nil); err != nil || installed || len(*calls) != before {
 		t.Errorf("second call: installed=%v err=%v calls=%d→%d", installed, err, before, len(*calls))
 	}
+}
+
+// The package takes any driver newer than its own, and one release of it
+// stopped talking to the browser: pages opened and read back blank. An install
+// holding such a driver is put right, without fetching the browser again.
+func TestEnsureCamofoxReplacesADriverTheBrowserDoesNotAnswer(t *testing.T) {
+	home := t.TempDir()
+	calls := stubCommands(t, 22, true)
+	if _, _, err := EnsureCamofox(context.Background(), home, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		version string
+		repair  bool
+	}{{"1.66.1", true}, {"1.65.0", true}, {"1.64.1", false}, {"1.63.0", false}} {
+		if err := writeDriver(CamofoxDir(home), c.version); err != nil {
+			t.Fatal(err)
+		}
+		before := len(*calls)
+		if _, installed, err := EnsureCamofox(context.Background(), home, nil); err != nil || installed != c.repair {
+			t.Errorf("driver %s: installed=%v err=%v, want installed=%v", c.version, installed, err, c.repair)
+		}
+		ran := strings.Join((*calls)[before:], "\n")
+		if c.repair != strings.Contains(ran, driverPackage+"@"+driverVersion) || strings.Contains(ran, "__main__.js fetch") {
+			t.Errorf("driver %s ran:\n%s", c.version, ran)
+		}
+	}
+}
+
+// writeDriver lays down the driver as npm does, which is to say its version.
+func writeDriver(dir, version string) error {
+	file := filepath.Join(dir, "node_modules", driverPackage, "package.json")
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(file, []byte(`{"version":"`+version+`"}`), 0o644)
 }
 
 func TestEnsureCamofoxLeavesLoadableBindingsAlone(t *testing.T) {
@@ -708,6 +751,59 @@ func TestEnsureCamofoxCatchesAFetchThatFetchedNothing(t *testing.T) {
 	_, _, err := EnsureCamofox(context.Background(), t.TempDir(), nil)
 	if err == nil || !strings.Contains(err.Error(), "Camoufox build failed") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// The fetcher prints its progress before it prints what went wrong, and a
+// disk that filled up was reported as "Fetching Camoufox binaries...".
+func TestEnsureCamofoxSaysWhyTheFetchFailed(t *testing.T) {
+	stubCommands(t, 22, true)
+	inner := runCmdEnv
+	runCmdEnv = func(ctx context.Context, argv, env []string, dir string) (string, error) {
+		if len(argv) > 2 && argv[2] == "fetch" {
+			return "Fetching Camoufox binaries...\nDownloading 3%\rDownloading 67%\n" +
+				"Error installing Camoufox: Error: ENOSPC: no space left on device, write\n    at async install\n", errors.New("exit status 1")
+		}
+		return inner(ctx, argv, env, dir)
+	}
+
+	_, _, err := EnsureCamofox(context.Background(), t.TempDir(), nil)
+	if err == nil || !strings.HasSuffix(err.Error(), "ENOSPC: no space left on device, write") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A fetch that a reload cut short never gets to delete its download, so the
+// next one starts by clearing it, and none of it is in the system's folder.
+func TestEnsureCamofoxClearsWhatAFetchLeftBehind(t *testing.T) {
+	stubCommands(t, 22, true)
+	home := t.TempDir()
+	left := filepath.Join(CamofoxDir(home), "fetch", "camoufox-abc", "camoufox.zip")
+	if err := os.MkdirAll(filepath.Dir(left), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(left, []byte("half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inner := runCmdEnv
+	runCmdEnv = func(ctx context.Context, argv, env []string, dir string) (string, error) {
+		if len(argv) > 2 && argv[2] == "fetch" {
+			if _, err := os.Stat(left); !os.IsNotExist(err) {
+				t.Errorf("the last fetch's download is still there: %v", err)
+			}
+			staging := filepath.Join(dir, "fetch")
+			if got := strings.Join(env[len(env)-3:], " "); got != "TMPDIR="+staging+" TMP="+staging+" TEMP="+staging {
+				t.Errorf("the fetch's temporary folder = %q, want %s", got, staging)
+			}
+		}
+		return inner(ctx, argv, env, dir)
+	}
+
+	if _, _, err := EnsureCamofox(context.Background(), home, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(CamofoxDir(home), "fetch")); !os.IsNotExist(err) {
+		t.Errorf("the download outlived the install: %v", err)
 	}
 }
 
