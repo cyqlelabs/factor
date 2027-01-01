@@ -260,6 +260,28 @@ func TestMessagesNoTurnReadAreAnsweredByTheNextProcess(t *testing.T) {
 	}
 }
 
+// A message read off the queue as the process stops finds the turn before it
+// gone. Starting a turn of its own put it on record in place of that one, and
+// what the user had asked for first was never heard of again.
+func TestAMessageReadAsTheProcessStopsLeavesTheCutTurnOnRecord(t *testing.T) {
+	h, path := cutOff(t, true)
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	h.loop.dispatch(stopped, bus.InboundMessage{Channel: "telegram", ChatID: "7", Content: "for four people"})
+	h.loop.wg.Wait()
+
+	n := h.next(t, path)
+	n.loop.CarryOn()
+	got := map[string]string{}
+	for len(n.bus.Inbound()) > 0 {
+		msg := <-n.bus.Inbound()
+		got[msg.Content] = msg.Resume
+	}
+	if resume, kept := got["for four people"]; len(got) != 2 || got[inbound.Content] == "" || !kept || resume != "" {
+		t.Errorf("taken up: %q", got)
+	}
+}
+
 // A crash gives no chance to write anything down. What was said while a tool ran
 // was in memory until the tool returned, and went with it.
 func TestAMessageSentDuringATurnOutlivesACrash(t *testing.T) {
