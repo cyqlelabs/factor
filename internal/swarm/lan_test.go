@@ -67,6 +67,34 @@ func TestDirectPathOnOneNetwork(t *testing.T) {
 	}
 }
 
+// Right after pairing a member may not be online yet when it is asked for its name and
+// its address. It is asked again once it announces itself.
+func TestAMemberIsAskedAgain(t *testing.T) {
+	r := newRelay(t)
+	desk, home := r.lanAgent("desk"), r.lanAgent("home")
+	code, done := invite(t, desk)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, err := home.Join(ctx, code, ""); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	waitFor(t, "a direct path", func() bool { return desk.directCount() == 1 && home.directCount() == 1 })
+	lan := desk.lanState()
+	lan.mu.Lock()
+	clear(lan.good)
+	clear(lan.asked)
+	lan.mu.Unlock()
+	_ = desk.Book().Update(func(st *State) error {
+		st.peer(home.ID()).Name = ""
+		return nil
+	})
+	home.exchangeReach()
+	waitFor(t, "desk to find home again", func() bool {
+		return desk.directCount() == 1 && desk.Book().Read().Peer(home.ID()).Name == "home"
+	})
+}
+
 func TestDirectPathRules(t *testing.T) {
 	n := newNode(t, "desk")
 	if _, err := n.svc.dialDirect(context.Background(), "x"); err == nil {
@@ -77,7 +105,7 @@ func TestDirectPathRules(t *testing.T) {
 	if n.svc.directCount() != 0 {
 		t.Error("direct count with the path off")
 	}
-	lan := &lanPath{good: map[string]string{"x": "127.0.0.1:1"}}
+	lan := &lanPath{good: map[string]string{"x": "127.0.0.1:1"}, asked: map[string]bool{}}
 	n.svc.lan = lan
 	if _, err := n.svc.dialDirect(context.Background(), "x"); err == nil || lan.good["x"] != "" {
 		t.Error("a dead direct address was kept")

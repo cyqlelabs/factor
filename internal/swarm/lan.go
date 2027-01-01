@@ -52,8 +52,9 @@ type lanPath struct {
 	port  int
 	addrs func(port int) []string
 
-	mu   sync.Mutex
-	good map[string]string
+	mu    sync.Mutex
+	good  map[string]string
+	asked map[string]bool // members asked for their addresses, unless that failed
 }
 
 // startLAN listens on the local network and teaches the tunnel to dial
@@ -70,7 +71,7 @@ func (s *Service) startLAN(ctx context.Context, tunnel *Tunnel) {
 	if addrs == nil {
 		addrs = localAddrs
 	}
-	lan := &lanPath{ln: ln, port: ln.Addr().(*net.TCPAddr).Port, addrs: addrs, good: map[string]string{}}
+	lan := &lanPath{ln: ln, port: ln.Addr().(*net.TCPAddr).Port, addrs: addrs, good: map[string]string{}, asked: map[string]bool{}}
 	s.netMu.Lock()
 	s.lan = lan
 	s.netMu.Unlock()
@@ -171,8 +172,14 @@ func (s *Service) discover(peer string) {
 	}
 	ctx, cancel := context.WithTimeout(s.bg, 15*time.Second)
 	defer cancel()
+	lan.mu.Lock()
+	lan.asked[peer] = true
+	lan.mu.Unlock()
 	rec, err := s.fetchAddrs(ctx, tunnel, peer)
 	if err != nil {
+		lan.mu.Lock()
+		delete(lan.asked, peer)
+		lan.mu.Unlock()
 		slog.Debug("swarm: no address record", "peer", peer, "error", err)
 		return
 	}

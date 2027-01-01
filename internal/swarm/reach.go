@@ -182,9 +182,28 @@ func (s *Service) serveReach(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.heard(peer, *in.Reach)
+	s.spawn(func() { s.askAgain(peer) })
 	mine := s.reachFor(s.book.Read(), peer)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(reachMessage{Reach: &mine})
+}
+
+// askAgain asks a member that has just announced itself for its name and its addresses,
+// if it has not given them: one just paired with is not online yet when it is first asked.
+func (s *Service) askAgain(peer string) {
+	if s.book.Read().Peer(peer).Name == "" {
+		s.learnName(peer)
+	}
+	lan := s.lanState()
+	if lan == nil {
+		return
+	}
+	lan.mu.Lock()
+	asked := lan.asked[peer]
+	lan.mu.Unlock()
+	if !asked {
+		s.discover(peer)
+	}
 }
 
 // reachText lists what each member last said its tasks can reach, for

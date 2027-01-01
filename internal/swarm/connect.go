@@ -299,20 +299,24 @@ func (s *Service) learnNames() {
 		s.wg.Add(1)
 		go func(peer string) {
 			defer s.wg.Done()
-			ctx, cancel := context.WithTimeout(s.bg, 10*time.Second)
-			defer cancel()
-			name, err := s.askName(ctx, peer)
-			if err != nil || name == "" {
-				return
-			}
-			_ = s.book.Update(func(st *State) error {
-				if st.Peer(peer).Name == "" {
-					st.call(peer, name)
-				}
-				return nil
-			})
+			s.learnName(peer)
 		}(m.ID)
 	}
+}
+
+func (s *Service) learnName(peer string) {
+	ctx, cancel := context.WithTimeout(s.bg, 10*time.Second)
+	defer cancel()
+	name, err := s.askName(ctx, peer)
+	if err != nil || name == "" {
+		return
+	}
+	_ = s.book.Update(func(st *State) error {
+		if st.Peer(peer).Name == "" {
+			st.call(peer, name)
+		}
+		return nil
+	})
 }
 
 func (s *Service) askName(ctx context.Context, peer string) (string, error) {
