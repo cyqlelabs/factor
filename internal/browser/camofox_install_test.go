@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -778,20 +779,14 @@ func TestEnsureCamofoxSaysWhyTheFetchFailed(t *testing.T) {
 func TestEnsureCamofoxClearsWhatAFetchLeftBehind(t *testing.T) {
 	stubCommands(t, 22, true)
 	home := t.TempDir()
-	left := filepath.Join(CamofoxDir(home), "fetch", "camoufox-abc", "camoufox.zip")
-	if err := os.MkdirAll(filepath.Dir(left), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(left, []byte("half"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	left := halfFetched(t, home, strconv.Itoa(1<<30)) // no process has this pid
 	inner := runCmdEnv
 	runCmdEnv = func(ctx context.Context, argv, env []string, dir string) (string, error) {
 		if len(argv) > 2 && argv[2] == "fetch" {
 			if _, err := os.Stat(left); !os.IsNotExist(err) {
 				t.Errorf("the last fetch's download is still there: %v", err)
 			}
-			staging := filepath.Join(dir, "fetch")
+			staging := filepath.Join(dir, "fetch", strconv.Itoa(os.Getpid()))
 			if got := strings.Join(env[len(env)-3:], " "); got != "TMPDIR="+staging+" TMP="+staging+" TEMP="+staging {
 				t.Errorf("the fetch's temporary folder = %q, want %s", got, staging)
 			}
@@ -805,6 +800,46 @@ func TestEnsureCamofoxClearsWhatAFetchLeftBehind(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(CamofoxDir(home), "fetch")); !os.IsNotExist(err) {
 		t.Errorf("the download outlived the install: %v", err)
 	}
+}
+
+// The gateway may be fetching as somebody runs factor init. Each used to clear
+// away the other's download, and both failed.
+func TestEnsureCamofoxLeavesAnotherProcessesFetchAlone(t *testing.T) {
+	stubCommands(t, 22, true)
+	home := t.TempDir()
+	other := exec.Command(os.Args[0])
+	other.Env = append(os.Environ(), "FACTOR_TEST_CAMOFOX_SERVE=ok", "CAMOFOX_PORT="+strconv.Itoa(mustFreePort(t)))
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = other.Process.Kill()
+		_ = other.Wait()
+	})
+	theirs := halfFetched(t, home, strconv.Itoa(other.Process.Pid))
+	if _, _, err := EnsureCamofox(context.Background(), home, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(theirs); err != nil {
+		t.Errorf("the other process lost its download: %v", err)
+	}
+	if left, _ := os.ReadDir(filepath.Join(CamofoxDir(home), "fetch")); len(left) != 1 {
+		t.Errorf("left in the folder they share: %v, want only the other process's", left)
+	}
+}
+
+// halfFetched lays down a download that the process of that pid is part way
+// through, and returns its path.
+func halfFetched(t *testing.T, home, pid string) string {
+	t.Helper()
+	zip := filepath.Join(CamofoxDir(home), "fetch", pid, "camoufox-abc", "camoufox.zip")
+	if err := os.MkdirAll(filepath.Dir(zip), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(zip, []byte("half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return zip
 }
 
 // Every platform Factor builds for has to name an archive nodejs.org

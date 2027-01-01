@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -175,17 +176,41 @@ func EnsureCamofox(ctx context.Context, home string, progress Progress) (string,
 // fetchStaged runs the fetcher with its temporary files in a folder of
 // Factor's own. The fetcher deletes what it downloaded as it ends, which it
 // does not get to do when Factor stops or reloads halfway, and each fetch cut
-// short left over a gigabyte in the system's temporary folder.
+// short left over a gigabyte in the system's temporary folder. Each process has
+// one to itself, named by its pid, because the gateway and `factor init` can be
+// fetching at the same time.
 func fetchStaged(ctx context.Context, argv, env []string, dir string) (string, error) {
-	staging := filepath.Join(dir, "fetch")
-	if err := os.RemoveAll(staging); err != nil {
+	shared := filepath.Join(dir, "fetch")
+	if err := clearFetches(shared); err != nil {
 		return "", err
 	}
+	staging := filepath.Join(shared, strconv.Itoa(os.Getpid()))
 	if err := os.MkdirAll(staging, 0o755); err != nil {
 		return "", err
 	}
-	defer func() { _ = os.RemoveAll(staging) }()
+	defer func() {
+		_ = os.RemoveAll(staging)
+		_ = os.Remove(shared) // stays where another process is fetching into it
+	}()
 	return runCmdEnv(ctx, argv, append(env, "TMPDIR="+staging, "TMP="+staging, "TEMP="+staging), dir)
+}
+
+// clearFetches removes what earlier fetches left in the folder they share, which
+// is everything but the downloads of other processes still running.
+func clearFetches(shared string) error {
+	left, err := os.ReadDir(shared)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, entry := range left {
+		if pid, err := strconv.Atoi(entry.Name()); err == nil && pid != os.Getpid() && childproc.Alive(pid) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(shared, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // A stand-in replaces a native module the machine cannot load with a pure
