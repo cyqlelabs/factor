@@ -232,7 +232,7 @@ func TestLapseWaitsOutARenewedLease(t *testing.T) {
 func TestLeaseLetsGoOfTheLockWhenItLapses(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "desktop.lock")
 	first := newInputLease(path)
-	first.ttl = 40 * time.Millisecond
+	first.ttl = 500 * time.Millisecond // longer than a busy machine pauses before the second asks
 	t.Cleanup(func() { dropLease(first) })
 	second := newInputLease(path)
 	t.Cleanup(func() { dropLease(second) })

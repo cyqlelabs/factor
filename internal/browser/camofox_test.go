@@ -423,7 +423,11 @@ func TestCamofoxUploadHandsOverAWorkspaceRelativePath(t *testing.T) {
 	if !f.saw(`POST /tabs/tab-1/upload {"path":"cv.pdf","ref":"e2","userId":"factor"}`) {
 		t.Errorf("upload sent %v", f.requests)
 	}
-	res = run(t, byName["browser_upload"], map[string]any{"path": "/etc/hosts"})
+	outside := filepath.Join(t.TempDir(), "hosts")
+	if err := os.WriteFile(outside, []byte("127.0.0.1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res = run(t, byName["browser_upload"], map[string]any{"path": outside})
 	if !res.IsError {
 		t.Errorf("a file outside the workspace was accepted: %+v", res)
 	}
@@ -666,7 +670,7 @@ func TestWithNodePutsTheInterpreterFirstOnPath(t *testing.T) {
 			kept++
 		}
 	}
-	if path != "/opt/node/bin"+sep+"/usr/bin"+sep+"/bin" {
+	if path != filepath.FromSlash("/opt/node/bin")+sep+"/usr/bin"+sep+"/bin" {
 		t.Fatalf("PATH = %q", path)
 	}
 	if kept != 2 {
@@ -679,7 +683,7 @@ func TestWithNodePutsTheInterpreterFirstOnPath(t *testing.T) {
 
 func TestWithNodeHandlesAnEmptyPathAndABareName(t *testing.T) {
 	got := withNode([]string{"HOME=/home/x"}, "/opt/node/bin/node")
-	if !slices.Contains(got, "PATH=/opt/node/bin") {
+	if !slices.Contains(got, "PATH="+filepath.FromSlash("/opt/node/bin")) {
 		t.Fatalf("env = %v", got)
 	}
 	// A node found on PATH under its bare name has no directory to add.
