@@ -44,13 +44,13 @@ type Manager struct {
 // call to one of them starts another.
 type server struct {
 	name string
-	cfg  config.MCPServer
 
 	// dialing holds one token for whoever is starting the process, so that
 	// three calls to a server that died start one.
 	dialing chan struct{}
 
 	// The rest is guarded by Manager.mu.
+	cfg      config.MCPServer
 	client   *Client // nil until the process has answered once
 	names    []string
 	specs    []ToolSpec
@@ -139,27 +139,34 @@ func (m *Manager) allowed(ctx context.Context, srv config.MCPServer) error {
 }
 
 // reserve takes a name, which keeps two concurrent adds of one server from
-// spawning it twice and orphaning a process. One that never came up gives its
-// name to whoever tries again.
+// spawning it twice and orphaning a process.
 func (m *Manager) reserve(name string, srv config.MCPServer) (*server, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
 		return nil, fmt.Errorf("mcp server %q not started: shutting down", name)
 	}
-	if old := m.servers[name]; old != nil {
-		if old.client != nil || len(old.names) > 0 || old.lost == nil {
-			return nil, fmt.Errorf("mcp server %q already connected", name)
-		}
-		old.gone = true
+	if m.servers[name] != nil {
+		return nil, fmt.Errorf("mcp server %q already connected", name)
 	}
 	s := &server{name: name, cfg: srv, dialing: make(chan struct{}, 1)}
 	m.servers[name] = s
 	return s, nil
 }
 
-// Connect spawns one server and mounts its tools.
+// Connect spawns one server and mounts its tools. One that is there and not
+// running is started with the settings given, which is how a wrong token is put
+// right.
 func (m *Manager) Connect(ctx context.Context, name string, srv config.MCPServer) error {
+	if s, was := m.reconfigure(name, srv); s != nil {
+		if _, err := m.live(ctx, s); err != nil {
+			m.mu.Lock()
+			s.cfg = was
+			m.mu.Unlock()
+			return err
+		}
+		return nil
+	}
 	s, err := m.reserve(name, srv)
 	if err != nil {
 		return err
@@ -169,6 +176,20 @@ func (m *Manager) Connect(ctx context.Context, name string, srv config.MCPServer
 		return err
 	}
 	return nil
+}
+
+// reconfigure gives a server that is not running other settings, and returns it
+// with those it had. It returns none where there is no such server.
+func (m *Manager) reconfigure(name string, srv config.MCPServer) (s *server, was config.MCPServer) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s = m.servers[name]
+	if s == nil || s.lost == nil || s.client != nil && s.client.Alive() {
+		return nil, was
+	}
+	was, s.cfg = s.cfg, srv
+	s.tries = 0 // the rest it was given was for the settings before
+	return s, was
 }
 
 // live is the running process of a server, started if there is none.
@@ -203,13 +224,14 @@ func (m *Manager) live(ctx context.Context, s *server) (*Client, error) {
 	}
 	s.tries++
 	s.tried = time.Now()
+	srv := s.cfg
 	m.mu.Unlock()
 	if old != nil {
 		slog.Warn("mcp server is gone; starting it again", "server", s.name)
 		_ = old.Close() // its output has ended, which its process may not have
 	}
 
-	client, specs, err := m.dial(ctx, s)
+	client, specs, err := m.dial(ctx, s.name, srv)
 	m.mu.Lock()
 	if s.lost = err; err == nil {
 		// Said again by a call that finds it dead, before it is replaced.
@@ -250,11 +272,11 @@ func (m *Manager) live(ctx context.Context, s *server) (*Client, error) {
 }
 
 // dial starts a server's process and asks what tools it has.
-func (m *Manager) dial(ctx context.Context, s *server) (*Client, []ToolSpec, error) {
-	if err := m.allowed(ctx, s.cfg); err != nil {
+func (m *Manager) dial(ctx context.Context, name string, srv config.MCPServer) (*Client, []ToolSpec, error) {
+	if err := m.allowed(ctx, srv); err != nil {
 		return nil, nil, err
 	}
-	client, err := Connect(ctx, s.name, s.cfg.Command, s.cfg.Args, s.cfg.Env)
+	client, err := Connect(ctx, name, srv.Command, srv.Args, srv.Env)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -590,7 +612,7 @@ func (t *listTool) Execute(context.Context, map[string]any) *tools.Result {
 		case s.lost == nil:
 			b.WriteString(", still starting")
 		case len(s.names) > 0:
-			fmt.Fprintf(&b, ", not running (%v); the next call to one of them starts it again", s.lost)
+			fmt.Fprintf(&b, ", not running (%v); the next call to one of them starts it again, and mcp_add with the same name changes its settings", s.lost)
 		default:
 			fmt.Fprintf(&b, ", not running (%v); mcp_add with the same name tries it again", s.lost)
 		}

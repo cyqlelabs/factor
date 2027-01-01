@@ -277,6 +277,46 @@ func TestAServerThatNeverCameUpCanBeAddedAgain(t *testing.T) {
 	}
 }
 
+// A token runs out: the server worked, and now it does not come up until it is
+// given another one. It was "already connected" until somebody removed it.
+func TestAServerThatIsDownCanBeGivenOtherSettings(t *testing.T) {
+	m, registry, _ := newTestManager(t)
+	t.Cleanup(m.CloseAll)
+	registry.Register(NewTools(m)...)
+	srv, _, down := moody(t)
+	if err := m.Connect(context.Background(), "moody", srv); err != nil {
+		t.Fatal(err)
+	}
+	add := func(dir string) *tools.Result {
+		return registry.Execute(context.Background(), "mcp_add", map[string]any{"name": "moody", "command": srv.Command,
+			"args": []any{srv.Args[0]}, "env": map[string]any{"FACTOR_TEST_MCP_MOODY": dir}})
+	}
+	other := t.TempDir()
+	if res := add(other); !res.IsError || !strings.Contains(res.ForLLM, "already connected") {
+		t.Errorf("a server that is up was given other settings: %+v", res)
+	}
+	down(true)
+	run(registry, "moody__die")
+	run(registry, "moody__echo") // and it is down for a while now
+
+	// Settings that do no better change nothing.
+	if res := add(srv.Env["FACTOR_TEST_MCP_MOODY"]); !res.IsError || !strings.Contains(res.ForLLM, "is not running") {
+		t.Errorf("with the same settings: %+v", res)
+	}
+	if _, mounted := registry.Get("moody__echo"); !mounted {
+		t.Error("a failed mcp_add took the tools that were there")
+	}
+	if res := add(other); res.IsError || !strings.Contains(res.ForLLM, "6 tools") {
+		t.Fatalf("with other settings: %+v", res)
+	}
+	if res := run(registry, "moody__echo"); res.IsError {
+		t.Errorf("result = %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(other, "log")); err != nil {
+		t.Error("it runs with the settings it had")
+	}
+}
+
 // A server went on working at a call that had timed out, behind the next one,
 // and a model that was told only of a deadline asked for the same thing twice.
 func TestACallThatIsGivenUpOnIsCancelled(t *testing.T) {
