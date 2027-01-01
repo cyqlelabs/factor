@@ -44,15 +44,26 @@ const (
 // somebody on the phone or at the microphone notices, and asks again.
 func (l *Loop) KeepTurns(path string) {
 	l.open, l.left = ledger.Open[openTurn](path)
+	// The names of waiting messages go on from here, clear of those the
+	// process before gave.
+	l.waiting.Store(time.Now().UnixNano())
 }
 
 // Reloading tells the loop that the process is about to end and come straight
 // back, so that what is cut off now is carried on with rather than asked about.
 func (l *Loop) Reloading() { l.reloading.Store(true) }
 
-// keepUnheard leaves a message that no turn has read to the next process.
-func (l *Loop) keepUnheard(msg bus.InboundMessage) {
-	l.open.Put(fmt.Sprintf("%s+%d", msg.SessionKey(), l.unheard.Add(1)), openTurn{Message: msg, At: time.Now()})
+// keepUnheard holds a message that no turn has read for the next process, and
+// returns it under the name it is held by. Whoever reads it closes that entry.
+func (l *Loop) keepUnheard(msg bus.InboundMessage) bus.InboundMessage {
+	if l.open == nil {
+		return msg
+	}
+	if msg.Kept == "" {
+		msg.Kept = fmt.Sprintf("%s+%d", msg.SessionKey(), l.waiting.Add(1))
+	}
+	l.open.Put(msg.Kept, openTurn{Message: msg, At: time.Now()})
+	return msg
 }
 
 // keepQueued does the same for what is still in the queue as the loop stops

@@ -2,7 +2,10 @@ package agent
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -229,6 +232,80 @@ func TestMessagesNoTurnReadAreAnsweredByTheNextProcess(t *testing.T) {
 	if len(got) != 3 || got[inbound.Content] == "" || got["for four people"] != "" || got["hello?"] != "" {
 		t.Errorf("taken up: %q", got)
 	}
+}
+
+// A crash gives no chance to write anything down. What was said while a tool ran
+// was in memory until the tool returned, and went with it.
+func TestAMessageSentDuringATurnOutlivesACrash(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "turns.json")
+	stuck := &stuckTool{started: make(chan struct{}, 1)}
+	h := newHarness(t)
+	h.registry.Register(stuck)
+	h = h.next(t, path, toolCall("stuck", map[string]any{}))
+	h.run(t)
+	h.bus.PublishInbound(inbound)
+	<-stuck.started
+	for _, said := range []string{"for four people", "at nine"} {
+		h.bus.PublishInbound(bus.InboundMessage{Channel: "telegram", ChatID: "7", Content: said})
+	}
+	waitFor(t, func() bool { return len(stillOpen(path)) == 3 })
+	crashed := filepath.Join(t.TempDir(), "turns.json")
+	data, err := os.ReadFile(path)
+	if err == nil {
+		err = os.WriteFile(crashed, data, 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	n := h.next(t, crashed)
+	n.loop.CarryOn()
+	var got []string
+	for len(n.bus.Inbound()) > 0 {
+		msg := <-n.bus.Inbound()
+		got = append(got, msg.Content)
+		if (msg.Resume != "") != (msg.Content == inbound.Content) {
+			t.Errorf("%q is taken up with %q", msg.Content, msg.Resume)
+		}
+	}
+	if want := []string{inbound.Content, "for four people", "at nine"}; !slices.Equal(got, want) {
+		t.Errorf("taken up %q, want %q", got, want)
+	}
+}
+
+// Once a turn has read it, the history has it, and the next process must not
+// answer it again. That holds for one the turn read and for one it was too late
+// for, which has a turn of its own.
+func TestAMessageSentDuringATurnIsLetGoOnceItIsRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "turns.json")
+	h := newHarness(t)
+	var n *harness
+	say := func(content string) {
+		n.bus.PublishInbound(bus.InboundMessage{Channel: "telegram", ChatID: "7", Content: content})
+		waitFor(t, func() bool { return len(stillOpen(path)) == 2 })
+	}
+	n = h.next(t, path,
+		func(*provider.Request) (*provider.Response, error) {
+			say("for four people")
+			return toolCall("probe", map[string]any{})(nil)
+		},
+		func(req *provider.Request) (*provider.Response, error) {
+			if left := stillOpen(path); len(left) != 1 || lastUser(req) != "for four people" {
+				t.Errorf("the turn read %q and the file says %+v", lastUser(req), left)
+			}
+			say("at nine")
+			return nil, errors.New("the provider is down")
+		},
+		final("nine it is"))
+	n.run(t)
+	n.bus.PublishInbound(inbound)
+	if got := n.reply(t); !strings.Contains(got, "the provider is down") {
+		t.Errorf("reply = %q", got)
+	}
+	if got := n.reply(t); got != "nine it is" {
+		t.Errorf("reply = %q", got)
+	}
+	waitFor(t, func() bool { return len(stillOpen(path)) == 0 })
 }
 
 func TestCarryOnSortsWhatWasLeft(t *testing.T) {
