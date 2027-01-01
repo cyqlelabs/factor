@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"log/slog"
 	"os"
 
 	"golang.org/x/term"
@@ -17,6 +18,9 @@ func runConnected(cmd string, args []string) error {
 	if cfg, err := config.Load(""); err == nil {
 		rendezvous = cmp.Or(cfg.Swarm.Rendezvous, rendezvous)
 	}
+	// An agent reads what these commands print, and the link's comings and goings are
+	// nothing to it.
+	slog.SetLogLoggerLevel(slog.LevelWarn)
 	c := &cli.Commands{Connections: cli.Open(cli.Dir()), In: os.Stdin, Out: os.Stdout, Err: os.Stderr,
 		Person:     term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())),
 		Rendezvous: rendezvous, Version: version.Version}

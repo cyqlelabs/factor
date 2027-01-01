@@ -271,7 +271,7 @@ func TestACodeThatLeadsNowhere(t *testing.T) {
 
 func TestTheMCPServer(t *testing.T) {
 	d := doortest.New(t, "Office")
-	c := newComputer(t, d.Rendezvous)
+	c := newComputer(t, "ws://127.0.0.1:1") // the Factor is at another rendezvous
 	here, there := mcp.NewInMemoryTransports()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -304,7 +304,7 @@ func TestTheMCPServer(t *testing.T) {
 	code, asked := d.Code()
 	connected := make(chan string, 1)
 	go func() {
-		got, _ := call("connect", map[string]any{"code": code, "name": "Claude Desktop"})
+		got, _ := call("connect", map[string]any{"code": code, "name": "Claude Desktop", "rendezvous": d.Rendezvous})
 		connected <- got
 	}()
 	a := <-asked

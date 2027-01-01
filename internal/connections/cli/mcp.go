@@ -32,6 +32,8 @@ type (
 	connectIn struct {
 		Code string `json:"code" jsonschema:"the code the user got from their Factor, like 47-3829-1506"`
 		Name string `json:"name" jsonschema:"what you are called, such as Claude Desktop: the user is asked about you by this name"`
+		// Rendezvous is somewhere else than the public one for a company that runs its own.
+		Rendezvous string `json:"rendezvous,omitempty" jsonschema:"the --rendezvous address in what the user pasted, if it names one"`
 	}
 	askIn struct {
 		Message string `json:"message" jsonschema:"the request, complete in itself: Factor does not see this conversation"`
@@ -64,7 +66,7 @@ func (c *Commands) server() *mcp.Server {
 		func(ctx context.Context, in connectIn) (string, error) {
 			ctx, cancel := context.WithTimeout(ctx, mcpWait)
 			defer cancel()
-			conn, knock, err := c.Connections.enter(ctx, c.Rendezvous, in.Code, in.Name)
+			conn, knock, err := c.Connections.enter(ctx, cmp.Or(in.Rendezvous, c.Rendezvous), in.Code, in.Name)
 			if err != nil {
 				return "", err
 			}

@@ -249,19 +249,22 @@ func (s *Service) wanted() bool {
 	return pairing || len(s.book.read().Agents) > 0
 }
 
+// home is the rendezvous the door is at.
+func (s *Service) home() string {
+	if r := s.book.read().Roster; r != nil {
+		return r.Home
+	}
+	return s.opts.Rendezvous
+}
+
 // open is the link to the rendezvous, connected now if it was not.
 func (s *Service) open() *peer.Link {
-	st := s.book.read()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.link != nil {
 		return s.link
 	}
-	home := s.opts.Rendezvous
-	if st.Roster != nil {
-		home = st.Roster.Home
-	}
-	link := peer.NewLink(home, s.id, func() string {
+	link := peer.NewLink(s.home(), s.id, func() string {
 		if r := s.book.read().Roster; r != nil {
 			return r.Swarm
 		}

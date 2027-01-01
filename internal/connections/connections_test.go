@@ -535,8 +535,12 @@ func TestNames(t *testing.T) {
 // its reader knows.
 func TestTheNote(t *testing.T) {
 	r := newRig(t)
-	if note := r.svc.noteFor("47-38291506"); strings.Contains(note, "link") || !strings.Contains(note, "Run: factor connect 47-38291506 --as") {
+	if note := r.svc.noteFor("47-38291506"); strings.Contains(note, "link") || !strings.Contains(note, "Run: factor connect 47-38291506 --rendezvous "+r.opts.Rendezvous+" --as") {
 		t.Errorf("without a page: %s", note)
+	}
+	public := Service{opts: Options{Name: "Office", Rendezvous: config.DefaultRendezvous}, book: r.svc.book}
+	if note := public.noteFor("47-38291506"); !strings.Contains(note, "Run: factor connect 47-38291506 --as") {
+		t.Errorf("through the public rendezvous: %s", note)
 	}
 	r.svc.Close()
 	at := func(page string) error {

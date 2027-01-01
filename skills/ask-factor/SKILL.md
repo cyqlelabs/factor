@@ -28,7 +28,8 @@ for ten minutes.
 factor connect 47-3829-1506 --as "Claude Code"
 ```
 
-`--as` is what you are called, and the user is asked about you by that name. The
+`--as` is what you are called, and the user is asked about you by that name. If
+what they pasted names a `--rendezvous`, keep it: that is where their Factor is. The
 command prints a four-digit number. Show it to them and say: "Type this into your
 Factor." Nobody else can, so wait for them to say they have. Then run
 `factor connections`, which says whether you are in and what you may do.
