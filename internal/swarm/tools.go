@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	fa2a "github.com/cyqlelabs/factor/internal/a2a"
+	"github.com/cyqlelabs/factor/internal/activity"
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
@@ -247,6 +248,7 @@ func (t *adminTool) grant(args map[string]any) *tools.Result {
 	}); err != nil {
 		return tools.Errorf("%v", err)
 	}
+	s.note(activity.Access, m.ID, "")
 	return tools.Text(grantText(m.Name, m.Role, g))
 }
 

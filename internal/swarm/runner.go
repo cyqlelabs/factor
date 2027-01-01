@@ -9,6 +9,7 @@ import (
 	"time"
 
 	fa2a "github.com/cyqlelabs/factor/internal/a2a"
+	"github.com/cyqlelabs/factor/internal/activity"
 	"github.com/cyqlelabs/factor/internal/agent"
 	"github.com/cyqlelabs/factor/internal/cost"
 	"github.com/cyqlelabs/factor/internal/provider"
@@ -86,7 +87,7 @@ func chainFrom(ctx context.Context) (fa2a.Meta, bool) {
 
 // Run implements a2a.Runner: one task, as a turn under the member's grant.
 func (s *Service) Run(ctx context.Context, t fa2a.Turn) (string, error) {
-	if s.turns == nil {
+	if s.record.Turns == nil {
 		return "", errors.New("this agent is not running yet; its gateway takes tasks")
 	}
 	st := s.book.Read()
@@ -102,7 +103,7 @@ func (s *Service) Run(ctx context.Context, t fa2a.Turn) (string, error) {
 	if t.HasMeta {
 		ctx = context.WithValue(ctx, chainKey{}, t.Meta)
 	}
-	reply, err := s.turns.ProcessRemote(ctx, agent.RemoteTurn{
+	reply, err := s.record.Run(ctx, agent.RemoteTurn{
 		Peer:    t.Peer,
 		Name:    st.Label(t.Peer),
 		Context: t.Context,
@@ -112,9 +113,9 @@ func (s *Service) Run(ctx context.Context, t fa2a.Turn) (string, error) {
 		Ask:     remoteAsker{ask: t.Ask},
 		Allowed: allowed(peer.Grant, rm.Role, t.HasMeta),
 		Guest:   rm.Role == RoleGuest,
-	})
+	}, activity.Entry{Via: via, Access: grantText("its", rm.Role, peer.Grant)})
 	if err != nil {
-		return "", failure(err)
+		return "", err
 	}
 	if strings.TrimSpace(reply) == "" {
 		return "", errors.New("the turn ended without an answer")
@@ -124,6 +125,15 @@ func (s *Service) Run(ctx context.Context, t fa2a.Turn) (string, error) {
 
 // failure turns an error into the reason the other agent reads.
 func failure(err error) error {
+	if known := knownFailure(err); known != nil {
+		return known
+	}
+	return fmt.Errorf("the turn failed: %v", err)
+}
+
+// knownFailure is the failures Factor words itself. Any other may quote what
+// was asked, which a provider does when it refuses a prompt.
+func knownFailure(err error) error {
 	var budget *cost.BudgetError
 	if errors.As(err, &budget) {
 		return errors.New(budget.Message())
@@ -135,5 +145,5 @@ func failure(err error) error {
 	if errors.Is(err, context.Canceled) {
 		return errors.New("the task was cancelled")
 	}
-	return fmt.Errorf("the turn failed: %v", err)
+	return nil
 }

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	fa2a "github.com/cyqlelabs/factor/internal/a2a"
+	"github.com/cyqlelabs/factor/internal/activity"
 	"github.com/cyqlelabs/factor/internal/agent"
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/config"
@@ -224,6 +227,67 @@ func TestDelegateQuickAnswer(t *testing.T) {
 	call(t, sendTo(desk), shared, map[string]any{"agent": "home", "message": "in company"})
 	if got := home.turns.turns(); got[2].Context == rt.Context || got[2].Private {
 		t.Error("a shared room reused the private context")
+	}
+}
+
+func TestActivity(t *testing.T) {
+	desk, home := newNode(t, "desk"), newNode(t, "home")
+	pair(t, map[string]*node{"desk": desk, "home box": home})
+	dir := t.TempDir()
+	log := activity.Open(dir, 90)
+	spent := 1.0
+	home.svc.SetActivity(log, func(session string) float64 {
+		if !strings.HasPrefix(session, "a2a:"+desk.svc.ID()+":") {
+			t.Errorf("asked what %q spent", session)
+		}
+		return spent
+	})
+	ask := func(run func(ctx context.Context, rt agent.RemoteTurn) (string, error)) activity.Entry {
+		t.Helper()
+		home.turns.run = run
+		call(t, sendTo(desk), telegram, map[string]any{"agent": "home box", "message": "the safe code is 9000"})
+		all, err := log.Since(time.Time{})
+		if err != nil || len(all) == 0 {
+			t.Fatalf("the record reads %v %v", all, err)
+		}
+		return all[len(all)-1]
+	}
+
+	got := ask(func(_ context.Context, rt agent.RemoteTurn) (string, error) {
+		rt.Used("recall")
+		rt.Used("exec")
+		rt.Used("recall")
+		spent += 0.25
+		return "9000 opens the safe", nil
+	})
+	if got.Via != "swarm" || got.Event != activity.Request || got.Agent != desk.svc.ID() || got.Name != "desk" ||
+		got.Task == "" || !strings.Contains(got.Access, "every tool") || !slices.Equal(got.Tools, []string{"recall", "exec"}) ||
+		got.USD != 0.25 || got.Outcome != activity.Answered || got.Reason != "" {
+		t.Errorf("an answered request is recorded as %+v", got)
+	}
+	got = ask(func(context.Context, agent.RemoteTurn) (string, error) {
+		return "", &cost.BudgetError{Scope: "member", Spent: 1, Limit: 1}
+	})
+	if got.Outcome != activity.Failed || !strings.Contains(got.Reason, "Budget cap") {
+		t.Errorf("a request over its cap is recorded as %+v", got)
+	}
+	got = ask(func(context.Context, agent.RemoteTurn) (string, error) {
+		return "", errors.New("the provider refused: the safe code is 9000")
+	})
+	if got.Outcome != activity.Failed || got.Reason != "" {
+		t.Errorf("a failed request is recorded as %+v", got)
+	}
+
+	call(t, adminOf(home), telegram, map[string]any{"action": "grant", "agent": "desk", "tools": []any{"web_search"}})
+	all, _ := log.Since(time.Time{})
+	if last := all[len(all)-1]; last.Event != activity.Access || last.Name != "desk" || !strings.Contains(last.Access, "web_search") {
+		t.Errorf("a new grant is recorded as %+v", last)
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	for _, file := range files {
+		if raw, err := os.ReadFile(file); err != nil || strings.Contains(string(raw), "9000") {
+			t.Errorf("the record holds what was said: %s %v", raw, err)
+		}
 	}
 }
 

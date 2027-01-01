@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cyqlelabs/factor/internal/activity"
 	"github.com/cyqlelabs/factor/internal/agent"
 	"github.com/cyqlelabs/factor/internal/browser"
 	"github.com/cyqlelabs/factor/internal/bus"
@@ -517,6 +518,8 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 			// it reaches the chat the user is in — and goes to the pairing,
 			// not to the model.
 			swarmSvc.SetAsker(askTool.AskerFor)
+			swarmSvc.SetActivity(activity.Open(activity.Dir(), cfg.Connections.LogDays),
+				func(sessionKey string) float64 { return meter.Snapshot(sessionKey).Session.USD })
 			swarmSvc.SetPairingGate(swarm.TelegramGate(cfg.Channels["telegram"]))
 		}
 	}
