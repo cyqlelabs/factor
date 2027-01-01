@@ -33,7 +33,7 @@ func privateCtx() context.Context {
 func TestScopeIsOneDirectional(t *testing.T) {
 	p := audiencePolicy()
 
-	shared, ok := p.Scope("voice", tools.AudienceShared)
+	shared, ok := p.Scope("voice", "", tools.AudienceShared)
 	if !ok {
 		t.Fatal("a shared turn was refused with a shared space configured")
 	}
@@ -41,7 +41,7 @@ func TestScopeIsOneDirectional(t *testing.T) {
 		t.Errorf("shared scope = %+v, want write and read shared only", shared)
 	}
 
-	private, ok := p.Scope("voice", "")
+	private, ok := p.Scope("voice", "", "")
 	if !ok {
 		t.Fatal("a private turn was refused")
 	}
@@ -61,7 +61,7 @@ func TestScopeIsOneDirectional(t *testing.T) {
 func TestMachineTurnsKeepTheSystemSplitWhilePrivate(t *testing.T) {
 	p := audiencePolicy()
 	for _, channel := range []string{"cron", "job", "system"} {
-		got, ok := p.Scope(channel, "")
+		got, ok := p.Scope(channel, "", "")
 		if !ok || got.Space != "system" {
 			t.Errorf("Scope(%q, private) = %+v, %v, want the system space", channel, got, ok)
 		}
@@ -77,7 +77,7 @@ func TestMachineTurnsKeepTheSystemSplitWhilePrivate(t *testing.T) {
 func TestMachineTurnsObeyASharedAudience(t *testing.T) {
 	p := audiencePolicy()
 	for _, channel := range []string{"cron", "job", "system"} {
-		got, ok := p.Scope(channel, tools.AudienceShared)
+		got, ok := p.Scope(channel, "", tools.AudienceShared)
 		if !ok {
 			t.Fatalf("Scope(%q, shared) refused recall with a shared space configured", channel)
 		}
@@ -90,7 +90,7 @@ func TestMachineTurnsObeyASharedAudience(t *testing.T) {
 	// exactly as a spoken one is, rather than falling back to main.
 	noShared := testPolicy()
 	for _, channel := range []string{"cron", "job", "system"} {
-		if _, ok := noShared.Scope(channel, tools.AudienceShared); ok {
+		if _, ok := noShared.Scope(channel, "", tools.AudienceShared); ok {
 			t.Errorf("Scope(%q, shared) was served with no shared space to isolate into", channel)
 		}
 	}
@@ -101,18 +101,18 @@ func TestMachineTurnsObeyASharedAudience(t *testing.T) {
 // stop, so recall is refused instead of quietly widened.
 func TestSharedTurnWithNothingToIsolateIntoRefusesRecall(t *testing.T) {
 	noShared := testPolicy() // Shared unset
-	if _, ok := noShared.Scope("voice", tools.AudienceShared); ok {
+	if _, ok := noShared.Scope("voice", "", tools.AudienceShared); ok {
 		t.Error("a shared turn was served from the private space")
 	}
-	if _, ok := noShared.Scope("voice", ""); !ok {
+	if _, ok := noShared.Scope("voice", "", ""); !ok {
 		t.Error("a private turn was refused for no reason")
 	}
 
 	single := SpacePolicy{Strategy: "single", Main: "main", System: "system", Shared: "shared"}
-	if _, ok := single.Scope("voice", tools.AudienceShared); ok {
+	if _, ok := single.Scope("voice", "", tools.AudienceShared); ok {
 		t.Error("single-space strategy served a shared turn")
 	}
-	if _, ok := (SpacePolicy{}).Scope("voice", tools.AudienceShared); ok {
+	if _, ok := (SpacePolicy{}).Scope("voice", "", tools.AudienceShared); ok {
 		t.Error("a zero policy served a shared turn")
 	}
 }
@@ -148,7 +148,7 @@ func TestSharedRecallReadsOnlyTheSharedSpace(t *testing.T) {
 func TestSharedTurnStoresWhereTheRoomCanReadIt(t *testing.T) {
 	eng := newScopeEngine()
 	a := NewAmbient(eng, 5, 0.1, 5, 500, 500, nil, audiencePolicy())
-	a.StoreExchange("voice", tools.AudienceShared, "Roxana", "we're going on Friday", "noted")
+	a.StoreExchange("voice", "", tools.AudienceShared, "Roxana", "we're going on Friday", "noted")
 	if len(eng.remembered) == 0 {
 		t.Fatal("nothing was stored")
 	}
@@ -164,7 +164,7 @@ func TestSharedTurnStoresWhereTheRoomCanReadIt(t *testing.T) {
 func TestSharedTurnStillStoresWhenItCannotIsolate(t *testing.T) {
 	eng := newScopeEngine()
 	a := NewAmbient(eng, 5, 0.1, 5, 500, 500, nil, testPolicy()) // no shared space
-	a.StoreExchange("voice", tools.AudienceShared, "Roxana", "we're going on Friday", "noted")
+	a.StoreExchange("voice", "", tools.AudienceShared, "Roxana", "we're going on Friday", "noted")
 	if len(eng.remembered) == 0 {
 		t.Fatal("the exchange was dropped rather than stored unpartitioned")
 	}
@@ -173,7 +173,7 @@ func TestSharedTurnStillStoresWhenItCannotIsolate(t *testing.T) {
 func TestPrivateTurnStoresToMain(t *testing.T) {
 	eng := newScopeEngine()
 	a := NewAmbient(eng, 5, 0.1, 5, 500, 500, nil, audiencePolicy())
-	a.StoreExchange("voice", "", "", "a secret", "noted")
+	a.StoreExchange("voice", "", "", "", "a secret", "noted")
 	for i, req := range eng.remembered {
 		if req.Space != "main" {
 			t.Errorf("remembered[%d].Space = %q, want main", i, req.Space)
@@ -261,7 +261,7 @@ func TestASharedMachineTurnRecallsAndStoresInTheRoom(t *testing.T) {
 				channel, eng.recallScope.ReadSpaces)
 		}
 
-		a.StoreExchange(channel, tools.AudienceShared, "", "the build finished", "told you")
+		a.StoreExchange(channel, "", tools.AudienceShared, "", "the build finished", "told you")
 		for i, req := range eng.remembered {
 			if req.Space != "shared" {
 				t.Errorf("a shared %s turn stored remembered[%d] into %q, want shared", channel, i, req.Space)

@@ -45,7 +45,7 @@ func requestedSpace(ctx context.Context, engine Engine, spaces SpacePolicy, args
 		}
 		return s, nil
 	}
-	scope, ok := scopeFor(engine, spaces, tc.Channel, tc.Audience)
+	scope, ok := scopeFor(engine, spaces, tc.Channel, tc.ChatID, tc.Audience)
 	if !ok && tc.Audience == tools.AudienceGuest {
 		// With no guest space to write to, the default is the private graph.
 		return "", tools.Errorf("a guest's task has no memory space to write to here")
@@ -60,10 +60,10 @@ func requestedSpace(ctx context.Context, engine Engine, spaces SpacePolicy, args
 // in the graph says which side of the room a space belongs to.
 func refuseCrossAudience(spaces SpacePolicy, tc tools.ToolContext, space string) *tools.Result {
 	if tc.Audience == tools.AudienceGuest {
-		if space == spaces.Guest && space != "" {
+		if own, ok := spaces.Scope(tc.Channel, tc.ChatID, tc.Audience); ok && space == own.Space {
 			return nil
 		}
-		return tools.Errorf("a guest's task reaches only the %q memory space", spaces.Guest)
+		return tools.Errorf("a guest's task reaches only its own memory space: leave out the space parameter")
 	}
 	if tc.Audience != tools.AudienceShared || spaces.Shared == "" || space == spaces.Shared {
 		return nil
@@ -207,7 +207,7 @@ func (t *recallTool) Execute(ctx context.Context, args map[string]any) *tools.Re
 	// An explicit space narrows the search to exactly that space; otherwise
 	// the turn reads its usual overlay.
 	tc := tools.ToolContextFrom(ctx)
-	scope, allowed := scopeFor(t.engine, t.spaces, tc.Channel, tc.Audience)
+	scope, allowed := scopeFor(t.engine, t.spaces, tc.Channel, tc.ChatID, tc.Audience)
 	if !allowed {
 		// A deliberate search is answered out loud like any other, so with a
 		// guest present and no way to scope the graph to the room, there is

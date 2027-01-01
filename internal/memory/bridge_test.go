@@ -160,14 +160,14 @@ func TestStoringTheLastSharedTurnSignalsABridge(t *testing.T) {
 	eng := newMergeEngine()
 	a := bridgeAmbient(eng)
 
-	a.StoreExchange("voice", tools.AudienceShared, "Roxana", "see you friday", "noted")
+	a.StoreExchange("voice", "", tools.AudienceShared, "Roxana", "see you friday", "noted")
 	select {
 	case <-a.bridgeNow:
 		t.Fatal("a gathering starting asked for a merge")
 	default:
 	}
 
-	a.StoreExchange("voice", "", "", "just us again", "indeed")
+	a.StoreExchange("voice", "", "", "", "just us again", "indeed")
 	select {
 	case <-a.bridgeNow:
 	default:

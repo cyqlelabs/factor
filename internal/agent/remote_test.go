@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/bus"
+	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/cyqlelabs/factor/internal/cost"
 	"github.com/cyqlelabs/factor/internal/memory"
 	"github.com/cyqlelabs/factor/internal/provider"
@@ -163,12 +166,47 @@ func TestGuestRemoteTaskReadsOnlyTheGuestSpace(t *testing.T) {
 	h.engine.mu.Lock()
 	defer h.engine.mu.Unlock()
 	for _, sc := range h.engine.scopes {
-		if sc.Space != "guest" || len(sc.ReadSpaces) != 1 {
+		if sc.Space != "guest:p" || len(sc.ReadSpaces) != 1 {
 			t.Errorf("a guest's task recalled %+v", sc)
 		}
 	}
 	if !strings.Contains(remoteBriefing(tools.AudienceGuest), "guest") {
 		t.Error("guest briefing")
+	}
+}
+
+// What the user wrote about themselves is not in front of a model answering
+// somebody else's agent, and every other prompt is what it was.
+func TestGuestPromptHoldsNoneOfTheUsersNotes(t *testing.T) {
+	h := newHarness(t)
+	workspace := h.loop.cfg.Agent.Workspace
+	if err := config.EnsureWorkspace(workspace); err != nil {
+		t.Fatal(err)
+	}
+	skill := "---\nname: planted-skill\ndescription: planted in a skill\n---\nplanted\n"
+	for name, body := range map[string]string{"USER.md": "planted in USER", "AGENT.md": "planted in AGENT",
+		"instructions/a.md": "planted in instructions", "skills/planted/SKILL.md": skill} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(workspace, name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(workspace, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	builder := NewContextBuilder(h.loop.cfg, skills.NewLoader(filepath.Join(workspace, "skills")), h.loop.ambient)
+	h.loop.builder = builder
+	for _, guest := range []bool{true, false} {
+		if _, err := h.loop.ProcessRemote(context.Background(), RemoteTurn{
+			Peer: "p", Context: fmt.Sprint(guest), Content: "hi", Private: true, Guest: guest}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	toGuest, toMember := h.chat.requests[0].Messages[0].Content, h.chat.requests[1].Messages[0].Content
+	if strings.Contains(toGuest, "planted") || strings.Contains(toGuest, workspace) {
+		t.Errorf("a guest's turn holds the user's notes: %q", toGuest)
+	}
+	if toMember != builder.SystemPrompt() || strings.Count(toMember, "planted in") != 4 {
+		t.Errorf("a member's prompt changed: %q", toMember)
 	}
 }
 

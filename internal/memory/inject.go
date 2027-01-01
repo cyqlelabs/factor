@@ -181,8 +181,8 @@ func NewAmbient(engine Engine, topK int, minConfidence float64, queryMsgs, query
 // served from the one space holding everything would read the user's private
 // graph into a room with a guest in it. Losing recall for that turn is the
 // cheap failure; the other one cannot be taken back.
-func (a *Ambient) scope(channel, audience string) (Scope, bool) {
-	scope, recall := scopeFor(a.Engine, a.Spaces, channel, audience)
+func (a *Ambient) scope(channel, chat, audience string) (Scope, bool) {
+	scope, recall := scopeFor(a.Engine, a.Spaces, channel, chat, audience)
 	if scope.Space == "" && a.Spaces.Strategy != "single" && a.Spaces.Main != "" {
 		if ok, engineSpace := a.Engine.SpaceSupport(); ok && engineSpace != a.Spaces.Main {
 			a.skewOnce.Do(func() {
@@ -317,7 +317,7 @@ func (a *Ambient) startLookup(ctx context.Context, history []provider.Message, c
 	// The loop stamps the turn's ToolContext on ctx before building the
 	// system prompt, so the channel is already here — no signature change.
 	tc := tools.ToolContextFrom(ctx)
-	scope, recall := a.scope(tc.Channel, tc.Audience)
+	scope, recall := a.scope(tc.Channel, tc.ChatID, tc.Audience)
 	if !recall {
 		return nil
 	}
@@ -504,19 +504,19 @@ func interleave(first, second []Memory, limit int) []Memory {
 // block a reply. If the memory engine is still cold-booting (first sidecar
 // start downloads models), it waits for health rather than dropping the very
 // first memories.
-func (a *Ambient) StoreExchange(channel, audience, speaker, userText, assistantText string) {
-	a.storeExchange(channel, audience, speaker, SourceUser, userText, assistantText)
+func (a *Ambient) StoreExchange(channel, chat, audience, speaker, userText, assistantText string) {
+	a.storeExchange(channel, chat, audience, speaker, SourceUser, userText, assistantText)
 }
 
 // StoreAgentExchange is StoreExchange for a request no person made: another
 // agent's, a job's, a subsystem's. Its words are recorded as an agent's, which
 // the engine weighs below a person's and may prune, and attributed to that
 // agent by name where there is one. A blank request stores the reply alone.
-func (a *Ambient) StoreAgentExchange(channel, audience, agent, request, reply string) {
-	a.storeExchange(channel, audience, agent, SourceAgent, request, reply)
+func (a *Ambient) StoreAgentExchange(channel, chat, audience, agent, request, reply string) {
+	a.storeExchange(channel, chat, audience, agent, SourceAgent, request, reply)
 }
 
-func (a *Ambient) storeExchange(channel, audience, speaker, requestSource, userText, assistantText string) {
+func (a *Ambient) storeExchange(channel, chat, audience, speaker, requestSource, userText, assistantText string) {
 	if a == nil || a.Engine == nil || !a.Engine.Enabled() {
 		return
 	}
@@ -541,7 +541,7 @@ func (a *Ambient) storeExchange(channel, audience, speaker, requestSource, userT
 	// The write happens whether or not recall was possible: what was said in
 	// company is not a secret from anyone who was there, and dropping it
 	// would lose the conversation for both of them.
-	space, ok := a.scope(channel, audience)
+	space, ok := a.scope(channel, chat, audience)
 	if !ok && audience == tools.AudienceGuest {
 		// A guest with no space of its own stores nothing: the default space
 		// is the private graph.

@@ -42,7 +42,7 @@ second process holding the same key would knock the first off the rendezvous.
 | `swarm.member_daily_usd` | `1` | Daily spending cap per member; negative turns it off |
 | `swarm.lan` | `false` | The direct path on a shared network, which opens a listening port |
 | `swarm.agents` | none | Agents outside the swarm, by name: `url`, `token`, and the `private` grant |
-| `memory.guest_space` | `guest` | The only memory space a guest's tasks read and write |
+| `memory.guest_space` | `guest` | What guests' memory spaces are named after. Each guest has one, `guest:<its id>`, and reads and writes nothing else |
 
 ## How it fits together
 
@@ -392,8 +392,8 @@ and which gets its own memory space. Third-party A2A agents over plain HTTPS,
 with explicit grants for what Factor may tell them. The REST binding and push
 notifications.
 
-As built, a guest's tasks may ask, search the web and use the guest memory
-space unless granted more, and never pass work on. An agent outside the swarm
+As built, a guest's tasks may ask, search the web and use a memory space of
+their own unless granted more, and never pass work on. An agent outside the swarm
 is reached only from a turn the user started, and from a private conversation
 only when `swarm.agents.<name>.private` grants it. A worker pushes a task's
 changes to `https://<caller>.swarm/swarm/v1/push` over the tunnel and nowhere
