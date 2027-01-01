@@ -48,6 +48,7 @@ What the command prints decides what you do next:
 |---|---|
 | An answer | Use it. `factor ask --chat ID "…"` goes on in the same conversation |
 | `Factor asks: …` | Answer with `factor ask --answer ID "…"` within 15 minutes. If the user has not told you the answer, ask them |
+| `… may have got the request all the same` | Do not send it again by yourself. Tell the user, or ask Factor whether it was done |
 | `Factor is still working on it.` | Get the answer later with `factor ask --request ID`. Do not send the request again |
 | An error | Tell the user what it says |
 

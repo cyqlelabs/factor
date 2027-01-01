@@ -61,6 +61,7 @@ section + section { padding-top: 24px; border-top: 1px solid var(--edge); }
   font-size: 1.1875rem;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  overflow: hidden;
 }
 .who { font-size: 1.0625rem; }
 .small { color: var(--ink-2); font-size: 1rem; }

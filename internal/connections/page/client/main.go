@@ -54,6 +54,7 @@ func failure(err error) js.Value {
 			e.Set("kind", kind)
 		}
 	}
+	e.Set("unsure", errors.As(err, new(guest.Unsure)))
 	return e
 }
 
@@ -184,5 +185,6 @@ func answer(r guest.Reply) js.Value {
 	for i, o := range r.Options {
 		options[i] = o
 	}
-	return js.ValueOf(map[string]any{"id": r.Request, "chat": r.Chat, "state": string(r.State), "text": r.Text, "options": options})
+	return js.ValueOf(map[string]any{"id": r.Request, "chat": r.Chat, "state": string(r.State), "text": r.Text,
+		"options": options, "question": r.Question})
 }

@@ -66,13 +66,23 @@ func TestAConnection(t *testing.T) {
 	if r, err := again.Collect(t.Context(), q.Request); err != nil || r.Text != "which?" || len(r.Options) != 2 {
 		t.Errorf("collected %+v, %v", r, err)
 	}
-	if r, err := again.Answer(t.Context(), q.Request, "2"); err != nil || r.State != guest.Answered || r.Text != "sent April" {
+	if r, err := again.Answer(t.Context(), q.Question, "2"); err != nil || r.State != guest.Answered || r.Text != "sent April" {
 		t.Errorf("answered: %+v, %v", r, err)
 	}
 	if r, err := again.Ask(t.Context(), "fail", q.Chat, nil); err != nil || r.State != guest.Failed || !strings.Contains(r.Text, "no disk") || r.Chat != q.Chat {
 		t.Errorf("a failure: %+v, %v", r, err)
 	}
-	q, _ = again.Ask(t.Context(), "send it", "", nil)
+	d.Answer(func(ctx context.Context, rt agent.RemoteTurn) (string, error) {
+		_, _ = rt.Ask.Ask(ctx, tools.Question{Prompt: "delete the copy?"})
+		_, err := rt.Ask.Ask(ctx, tools.Question{Prompt: "delete the original?"})
+		return "", err
+	})
+	q, _ = again.Ask(t.Context(), "tidy up", "", nil)
+	for range 2 {
+		if r, err := again.Answer(t.Context(), q.Question, "yes"); err != nil || r.Text != "delete the original?" {
+			t.Errorf("one answer, sent twice: %+v, %v", r, err)
+		}
+	}
 	if r, err := again.Cancel(t.Context(), q.Request); err != nil || r.State != guest.Cancelled {
 		t.Errorf("cancelled: %+v, %v", r, err)
 	}
@@ -116,6 +126,23 @@ func TestLeaving(t *testing.T) {
 		if err == nil || time.Now().After(end) {
 			t.Fatalf("after leaving: %v", err)
 		}
+	}
+}
+
+// Somebody waiting for an answer hears that there will be none.
+func TestRemovedWhileWaiting(t *testing.T) {
+	d := doortest.New(t, "Office")
+	_, k := enter(t, d, true)
+	c, err := k.Wait(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	d.Answer(func(ctx context.Context, _ agent.RemoteTurn) (string, error) { <-ctx.Done(); return "", ctx.Err() })
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := c.Ask(ctx, "slow", "", func(guest.Reply) { go d.Remove("Claude") }); !errors.Is(err, guest.ErrGone) {
+		t.Errorf("removed while it waited: %v", err)
 	}
 }
 

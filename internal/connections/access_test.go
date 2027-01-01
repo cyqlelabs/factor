@@ -511,7 +511,7 @@ func TestPrivateDetailsStayHere(t *testing.T) {
 	if err != nil || q.Text != "Write to {email}?" || !slices.Equal(q.Options, []string{"Yes, {email}", "No"}) {
 		t.Fatalf("the question arrived as %+v, %v", q, err)
 	}
-	got, err := c.Answer(t.Context(), q.Request, "1")
+	got, err := c.Answer(t.Context(), q.Question, "1")
 	if err != nil || got.Text != "[secret], {phone number} and true" {
 		t.Errorf("the answer arrived as %+v, %v", got, err)
 	}
@@ -582,7 +582,7 @@ func TestEachHasItsShare(t *testing.T) {
 		t.Errorf("a fifth question: %+v", got)
 	}
 	ok("while four questions wait")
-	if got, err := claude.Answer(t.Context(), asked[0].Request, "this"); err != nil || got.Text != "asked" {
+	if got, err := claude.Answer(t.Context(), asked[0].Question, "this"); err != nil || got.Text != "asked" {
 		t.Errorf("the answer: %+v, %v", got, err)
 	}
 

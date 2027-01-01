@@ -38,7 +38,7 @@ func build(out, rendezvous string) error {
 	}
 	dir, release, _ := strings.Cut(strings.TrimSpace(string(module)), " go")
 	// Another release of Go compiles to other bytes, and its glue fits only itself.
-	env := append(os.Environ(), "GOTOOLCHAIN=go"+release, "GOOS=js", "GOARCH=wasm", "CGO_ENABLED=0", "GOFLAGS=", "GOWASM=", "GOEXPERIMENT=")
+	env := append(os.Environ(), "GOTOOLCHAIN=go"+release, "GOOS=js", "GOARCH=wasm", "CGO_ENABLED=0", "GOFLAGS=", "GOWASM=", "GOEXPERIMENT=", "GOFIPS140=off")
 	if version.Compare(runtime.Version(), "go"+release) < 0 {
 		return fmt.Errorf("building the page takes Go %s", release)
 	}

@@ -13,8 +13,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/swarm/peer"
@@ -186,6 +188,11 @@ func (k *Knock) Done() { k.pairing.Done() }
 // the rendezvous does not tell a stranger which.
 var ErrAway = errors.New("that Factor is not connected right now; its computer may be off or asleep")
 
+// Unsure is an error that came after a request was on its way: the Factor may have it.
+type Unsure struct{ error }
+
+func (u Unsure) Unwrap() error { return u.error }
+
 // ErrGone is a Factor that no longer lets this agent in.
 var ErrGone = errors.New("the Factor disconnected this agent; it takes a new code to come back")
 
@@ -197,7 +204,7 @@ func (c *Client) online(ctx context.Context) error {
 	go func() { up <- c.link.WaitOnline(ctx) }()
 	select {
 	case <-c.gone:
-		signal(c.gone)
+		signal(c.gone) // for whoever asks next
 		return ErrGone
 	case err := <-up:
 		if err != nil {
@@ -205,6 +212,17 @@ func (c *Client) online(ctx context.Context) error {
 			return fmt.Errorf("%w: %s", peer.ErrUnreachable, state)
 		}
 		return nil
+	}
+}
+
+// removed reports whether the rendezvous has said that the Factor removed this agent.
+func (c *Client) removed() bool {
+	select {
+	case <-c.gone:
+		signal(c.gone)
+		return true
+	default:
+		return false
 	}
 }
 
@@ -334,22 +352,30 @@ func (c *Client) openPath() (*peer.Path, error) {
 }
 
 // plain turns a refusal into the sentence the Factor gives for it, and says when a
-// request went through.
+// request went through, or may have.
 type plain struct {
 	http.RoundTripper
 	through func()
 }
 
 func (p plain) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := p.RoundTripper.RoundTrip(req)
-	if err != nil && (strings.Contains(err.Error(), wire.NotOnline) || strings.Contains(err.Error(), wire.Left)) {
-		return nil, ErrAway
+	// Why a connection ended is the rendezvous's word for it, and proves nothing about
+	// what had arrived.
+	var sent atomic.Bool
+	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { sent.Store(true) }}
+	resp, err := p.RoundTripper.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+	changes := req.Method == http.MethodPost
+	if err != nil && changes && sent.Load() {
+		return nil, cutOff(err)
 	}
 	if err != nil {
-		return nil, err
+		return nil, away(err)
 	}
 	if resp.StatusCode == http.StatusOK {
 		p.through()
+		if changes {
+			resp.Body = answer{resp.Body}
+		}
 		return resp, nil
 	}
 	defer resp.Body.Close()
@@ -358,4 +384,25 @@ func (p plain) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, ErrGone
 	}
 	return nil, errors.New(strings.TrimSpace(string(body)))
+}
+
+// answer is what the Factor sends back, which may break off.
+type answer struct{ io.ReadCloser }
+
+func (a answer) Read(p []byte) (int, error) {
+	n, err := a.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		err = cutOff(err)
+	}
+	return n, err
+}
+
+func cutOff(err error) error { return Unsure{away(err)} }
+
+// away is the sentence for a connection that ended because the Factor's did.
+func away(err error) error {
+	if strings.Contains(err.Error(), wire.NotOnline) || strings.Contains(err.Error(), wire.Left) {
+		return ErrAway
+	}
+	return err
 }

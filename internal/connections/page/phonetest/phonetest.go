@@ -58,6 +58,19 @@ func New(t *testing.T, at string) *Phone {
 	return p
 }
 
+// Tab is the same browser with another tab open.
+func (p *Phone) Tab() *Phone {
+	p.t.Helper()
+	ctx, stop := chromedp.NewContext(p.Ctx)
+	p.t.Cleanup(stop)
+	if err := chromedp.Run(ctx); err != nil { // Run would close it again
+		p.t.Fatal(err)
+	}
+	q := &Phone{t: p.t, Ctx: ctx, At: p.At}
+	q.Run("focus", emulation.SetFocusEmulationEnabled(true))
+	return q
+}
+
 // Run does something in the browser, and fails with what the page says.
 func (p *Phone) Run(what string, actions ...chromedp.Action) {
 	p.t.Helper()

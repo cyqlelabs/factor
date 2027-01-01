@@ -3,8 +3,10 @@ package guest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +33,8 @@ type Reply struct {
 	State   State    `json:"state"`
 	Text    string   `json:"text"`
 	Options []string `json:"options,omitempty"`
+	// Question is what Answer takes: the request, and which of its questions Text is.
+	Question string `json:"question,omitempty"`
 }
 
 // Ask sends a request and waits for its answer, or its question. started hears of
@@ -41,10 +45,19 @@ func (c *Client) Ask(ctx context.Context, text, chat string, started func(Reply)
 	return c.send(ctx, msg, started)
 }
 
-// Answer answers the question a request has, and waits for what comes next.
-func (c *Client) Answer(ctx context.Context, request, text string) (Reply, error) {
+// extension names what Factor adds to A2A, as internal/a2a has it, which is too much to
+// carry into a page.
+const extension = "https://fctr.app/a2a/swarm/v1"
+
+// Answer answers a question, and waits for what comes next. Sent again, after the
+// connection broke, it gets what came next and is not the answer to that.
+func (c *Client) Answer(ctx context.Context, question, text string) (Reply, error) {
 	msg := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(text))
-	msg.TaskID = a2a.TaskID(request)
+	_, number, _ := strings.Cut(question, ".")
+	msg.TaskID = taskOf(question)
+	if n, err := strconv.Atoi(number); err == nil {
+		msg.SetMeta(extension, map[string]any{"question": n})
+	}
 	return c.send(ctx, msg, nil)
 }
 
@@ -67,7 +80,16 @@ func (c *Client) send(ctx context.Context, msg *a2a.Message, started func(Reply)
 			started(r)
 		}
 	}
+	if r.Request == "" {
+		return r, Unsure{errors.New("the Factor did not say what came of the request")}
+	}
 	return c.wait(ctx, cl, r)
+}
+
+// taskOf is the request an ID is for, which may be that of one of its questions.
+func taskOf(id string) a2a.TaskID {
+	request, _, _ := strings.Cut(id, ".")
+	return a2a.TaskID(request)
 }
 
 // Collect is where a request stands now. One still running is waited for, as long
@@ -77,7 +99,7 @@ func (c *Client) Collect(ctx context.Context, request string) (Reply, error) {
 	if err != nil {
 		return Reply{}, err
 	}
-	return c.wait(ctx, cl, Reply{Request: request, State: Working})
+	return c.wait(ctx, cl, Reply{Request: string(taskOf(request)), State: Working})
 }
 
 // Cancel stops a request.
@@ -86,7 +108,7 @@ func (c *Client) Cancel(ctx context.Context, request string) (Reply, error) {
 	if err != nil {
 		return Reply{}, err
 	}
-	task, err := cl.CancelTask(ctx, &a2a.CancelTaskRequest{ID: a2a.TaskID(request)})
+	task, err := cl.CancelTask(ctx, &a2a.CancelTaskRequest{ID: taskOf(request)})
 	if err != nil {
 		return Reply{}, err
 	}
@@ -107,6 +129,8 @@ func (c *Client) wait(ctx context.Context, cl *a2aclient.Client, r Reply) (Reply
 			return r, ctx.Err()
 		case errors.Is(err, ErrGone), errors.Is(err, a2a.ErrTaskNotFound):
 			return r, err
+		case c.removed():
+			return r, ErrGone
 		}
 		if r.State != Working {
 			break
@@ -175,18 +199,19 @@ func (r *Reply) status(s a2a.TaskStatus) {
 	default:
 		r.State = Working
 	}
-	r.Text, r.Options = "", nil
+	r.Text, r.Options, r.Question = "", nil, ""
 	if s.Message == nil {
 		return
 	}
 	r.Text = textOf(s.Message.Parts)
-	for _, meta := range s.Message.Metadata {
-		extension, _ := meta.(map[string]any)
-		options, _ := extension["options"].([]any)
-		for _, option := range options {
-			if text, ok := option.(string); ok {
-				r.Options = append(r.Options, text)
-			}
+	meta, _ := s.Message.Metadata[extension].(map[string]any)
+	if number, ok := meta["question"].(float64); ok {
+		r.Question = fmt.Sprintf("%s.%.0f", r.Request, number)
+	}
+	options, _ := meta["options"].([]any)
+	for _, option := range options {
+		if text, ok := option.(string); ok {
+			r.Options = append(r.Options, text)
 		}
 	}
 }

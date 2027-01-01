@@ -18,7 +18,13 @@ async function records(mode, run) {
 }
 
 const all = async () => (await records("readonly", (s) => s.getAll())).sort((a, b) => a.since - b.since);
-const save = (rec) => records("readwrite", (s) => s.put(rec));
+const add = (rec) => records("readwrite", (s) => s.put(rec));
+// save keeps where a connection got to, unless another tab has given it up since.
+const save = (rec) => records("readwrite", (s) => {
+  const here = s.count(rec.tag);
+  here.onsuccess = () => here.result && s.put(rec);
+  return here;
+});
 const forget = (rec) => records("readwrite", (s) => s.delete(rec.tag));
 
 // newKeys makes a connection's key, or explains why this browser cannot keep one.

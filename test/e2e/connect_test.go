@@ -232,7 +232,7 @@ func anAppOnAPhone(t *testing.T, direct bool) {
 	}
 	connect, request := links[0][1], links[1][1]
 	p.Open(connect + "ChatGPT")
-	p.Sees("Connect ChatGPT to your Factor?")
+	p.Sees("Connect an app to your Factor?")
 	p.Taps("Connect")
 	shown := number.FindString(p.Sees("Type this number into your Factor"))
 	w.lets("ChatGPT", shown)

@@ -135,6 +135,38 @@ func TestQuestionAndAnswer(t *testing.T) {
 	}
 }
 
+// An answer sent again after a lost connection is not the answer to the next question.
+func TestAnswerToAQuestionAlreadyAnswered(t *testing.T) {
+	r := newRig(t, func(ctx context.Context, turn Turn) (string, error) {
+		var said []string
+		for _, question := range []string{"delete the copy?", "delete the original?"} {
+			answer, err := turn.Ask(ctx, question, nil)
+			if err != nil {
+				return "", err
+			}
+			said = append(said, answer)
+		}
+		return strings.Join(said, ", "), nil
+	}, Options{})
+	cl := r.client("desk")
+	task := send(t, cl, text("tidy up"))
+	answer := func(question int, text string) *a2a.Message {
+		msg := a2a.NewMessageForTask(a2a.MessageRoleUser, task, a2a.NewTextPart(text))
+		Meta{Question: question}.Attach(msg)
+		return msg
+	}
+	task = send(t, cl, answer(1, "yes"))
+	if q := TextOf(task.Status.Message); q != "delete the original?" {
+		t.Fatalf("the second question: %q", q)
+	}
+	if task = send(t, cl, answer(1, "yes")); task.Status.State != a2a.TaskStateInputRequired || TextOf(task.Status.Message) != "delete the original?" {
+		t.Errorf("the first answer, sent again: %s %q", task.Status.State, TextOf(task.Status.Message))
+	}
+	if task = send(t, cl, answer(2, "no")); ResultText(task) != "yes, no" {
+		t.Errorf("state %s result %q", task.Status.State, ResultText(task))
+	}
+}
+
 func TestAnotherAgentCannotSeeOrAnswerATask(t *testing.T) {
 	r := newRig(t, func(ctx context.Context, turn Turn) (string, error) {
 		return turn.Ask(ctx, "yes or no?", nil)

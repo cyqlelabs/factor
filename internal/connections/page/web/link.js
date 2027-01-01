@@ -6,8 +6,8 @@
 function readLink(hash) {
   const m = /^#([a-z0-9]{10})(?:-([\d-]{9,16}))?(?:\/([^]*))?$/.exec(hash);
   if (!m) return null;
-  const text = clean(decode(m[3] ?? "")).text;
-  return m[2] ? { tag: m[1], code: m[2], name: text } : { tag: m[1], text, hidden: clean(decode(m[3] ?? "")).hidden };
+  const said = decode(m[3] ?? "");
+  return m[2] ? { tag: m[1], code: m[2], name: label(said) } : { tag: m[1], ...clean(said) };
 }
 
 // decode undoes the percent signs, and leaves those that encode nothing: an app that
@@ -22,21 +22,40 @@ function decode(text) {
   });
 }
 
+// An emoji may be held together by characters that are not seen, and is seen itself.
+const PICTURE = "(?!\\p{C})\\p{Extended_Pictographic}\\p{Emoji_Modifier}?\\uFE0F?";
+const EMOJI = new RegExp(`(?:${PICTURE}\\u200D)*${PICTURE}|[0-9#*]\\uFE0F\\u20E3`, "u");
+const UNSEEN = /[\p{C}\p{Default_Ignorable_Code_Point}\u2800\uFFFC\u{1D159}]/u;
+const EITHER = new RegExp(`${EMOJI.source}|${UNSEEN.source}`, "gu");
+
 // clean leaves only what can be seen, and counts what it took out. Invisible
-// characters can carry a request that nobody read: what is shown is what is sent.
+// characters can carry a request that nobody read, and empty lines can push one out of
+// sight: what is shown is what is sent. Accents piled on one letter would cover the
+// lines around it.
 function clean(text) {
   let hidden = 0;
   const seen = text
     .replace(/\r\n?|[\u2028\u2029]/g, "\n")
-    .replace(/[\p{C}\p{Default_Ignorable_Code_Point}\u2800]/gu, (c) => {
-      if (c === "\n" || c === "\t") return c;
+    .replace(EITHER, (c) => {
+      if (c === "\n" || c === "\t" || EMOJI.test(c)) return c;
       hidden++;
       return "";
     })
+    .replace(/(\p{M}{4})(\p{M}+)/gu, (_, kept, rest) => {
+      hidden += [...rest].length;
+      return kept;
+    })
     .replace(/\p{Zs}/gu, " ")
+    .split("\n").map((line) => line.trimEnd()).join("\n")
     .replace(/\n{4,}/g, "\n\n\n")
     .trim();
   return { text: seen, hidden };
+}
+
+// label makes one short line of a name somebody else wrote, so that it says little
+// beside what the page says.
+function label(text) {
+  return [...clean(text).text.replace(/["“”]/g, "").replace(/\s+/g, " ")].slice(0, 40).join("").trim();
 }
 
 // writeLink is the address an app writes a request into.
