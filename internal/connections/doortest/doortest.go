@@ -77,7 +77,7 @@ func At(t *testing.T, name, rendezvous string) *Door {
 	t.Helper()
 	d := &Door{t: t, Rendezvous: rendezvous}
 	d.Answer(func(_ context.Context, rt agent.RemoteTurn) (string, error) { return "you said " + rt.Content, nil })
-	svc, err := connections.New(config.ConnectionsConfig{Enabled: true, MaxDays: 30, DailyUSD: 1, Redact: true}, t.TempDir(),
+	svc, err := connections.New(config.ConnectionsConfig{Enabled: true, MaxDays: 30, DailyUSD: 1, Redact: true, Direct: true}, t.TempDir(),
 		connections.Options{Name: name, Version: "test", Rendezvous: rendezvous, Bus: bus.New(),
 			Record:     swarm.Recorder{Log: activity.Open(t.TempDir(), 30), Turns: d},
 			Registered: func(string) bool { return true },

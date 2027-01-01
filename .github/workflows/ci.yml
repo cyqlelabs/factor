@@ -64,8 +64,8 @@ jobs:
         env:
           FACTOR_REQUIRE_LIVE_DESKTOP: "1"
         run: go test -race ./...
-      - name: test (nobrowser tag)
-        run: go test -tags nobrowser ./...
+      - name: test (what build-tiny leaves out)
+        run: go test -tags nobrowser,nowebrtc ./...
       - name: coverage gate
         run: make cover
       # Publish the total from the profile make cover just wrote to the gist the

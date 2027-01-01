@@ -131,7 +131,7 @@ func (c *Client) wait(ctx context.Context, cl *a2aclient.Client, r Reply) (Reply
 	if r.Request != "" {
 		// Without this the Factor has its user told that the news is waiting, which
 		// is the worst that losing it does.
-		_, _ = c.call(ctx, http.MethodPost, SeenPath+"?task="+url.QueryEscape(r.Request))
+		_, _ = c.call(ctx, http.MethodPost, SeenPath+"?task="+url.QueryEscape(r.Request), "")
 	}
 	return r, nil
 }

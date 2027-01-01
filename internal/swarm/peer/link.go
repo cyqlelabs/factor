@@ -11,7 +11,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -49,6 +51,7 @@ type Link struct {
 	state   string
 	since   time.Time
 	changed chan struct{}
+	stun    string
 }
 
 // session is one live connection: a reconnect starts a new one, and every
@@ -95,6 +98,14 @@ func (l *Link) OnRostered(fn func() bool) { l.rostered = fn }
 
 // URL is the rendezvous this link connects to.
 func (l *Link) URL() string { return l.url }
+
+// STUN is where an agent asks which address the internet sees it at, or "" where the
+// rendezvous does not say.
+func (l *Link) STUN() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.stun
+}
 
 // Status is the link's state in words, and since when.
 func (l *Link) Status() (string, time.Time) {
@@ -232,6 +243,12 @@ func (l *Link) connect(ctx context.Context) error {
 	sctx, scancel := context.WithCancel(ctx)
 	s := &session{l: l, ws: ws, ctx: sctx, cancel: scancel, out: make(chan []byte, 64),
 		outText: make(chan []byte, 16), streams: map[uint32]*stream{}, waiters: map[string]chan wire.Control{}}
+	l.mu.Lock()
+	l.stun = ""
+	if u, err := url.Parse(l.url); err == nil && welcome.STUN > 0 && welcome.STUN < 1<<16 {
+		l.stun = net.JoinHostPort(u.Hostname(), strconv.Itoa(welcome.STUN))
+	}
+	l.mu.Unlock()
 	l.setState(s, "online")
 	slog.Info("swarm link up", "rendezvous", l.url)
 	if welcome.Roster != nil && l.onRoster != nil {
@@ -395,7 +412,9 @@ func (l *Link) takeNotices(notices []wire.Notice) {
 
 func (s *session) onFrame(kind byte, sid uint32, payload []byte) {
 	if kind == wire.FrameOpen {
-		st := newStream(s, sid, string(payload))
+		from, near := strings.CutSuffix(string(payload), wire.Near)
+		st := newStream(s, sid, from)
+		st.near = near
 		s.mu.Lock()
 		s.streams[sid] = st
 		s.mu.Unlock()
@@ -558,6 +577,7 @@ type stream struct {
 	s    *session
 	sid  uint32
 	peer string
+	near bool // the rendezvous sees both ends on one network
 
 	opened   chan struct{}
 	dead     chan struct{}

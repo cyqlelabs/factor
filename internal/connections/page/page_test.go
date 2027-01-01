@@ -3,6 +3,7 @@ package page
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/log"
 	"github.com/chromedp/cdproto/network"
+	cdppage "github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 
@@ -150,6 +152,15 @@ func (p *phone) run(what string, actions ...chromedp.Action) {
 	}
 }
 
+// first has every page opened from here on run js before anything else.
+func (p *phone) first(what, js string) {
+	p.t.Helper()
+	p.run(what, chromedp.ActionFunc(func(ctx context.Context) error {
+		_, err := cdppage.AddScriptToEvaluateOnNewDocument(js).Do(ctx)
+		return err
+	}))
+}
+
 // open taps a link.
 func (p *phone) open(fragment string) {
 	p.t.Helper()
@@ -158,7 +169,7 @@ func (p *phone) open(fragment string) {
 
 func (p *phone) eval(js string) (out any) {
 	p.t.Helper()
-	p.run(js, chromedp.Evaluate(js, &out))
+	p.run(js, chromedp.Evaluate(js, &out, func(e *runtime.EvaluateParams) *runtime.EvaluateParams { return e.WithAwaitPromise(true) }))
 	return out
 }
 
@@ -417,7 +428,7 @@ func TestTwoFactorsOfOneName(t *testing.T) {
 }
 
 // The page can be somewhere else than the rendezvous, and is then tied to the one it
-// was built for.
+// was built for. Its browser has no WebRTC here, like an iPhone in Lockdown Mode.
 func TestAPageOfItsOwn(t *testing.T) {
 	site(t)
 	var h http.Handler
@@ -438,8 +449,52 @@ func TestAPageOfItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := newPhone(t, elsewhere.URL)
+	p.first("lockdown", `delete window.RTCPeerConnection`)
 	p.connects(d, tag, "Claude")
-	if got := p.eval(`fetch("` + strings.Replace(doortest.New(t, "Other").Rendezvous, "ws", "http", 1) + `").then(() => "reached", () => "blocked")`); got == "reached" {
-		t.Error("the page can talk to other servers")
+	if got := p.eval(`fetch("` + strings.Replace(doortest.New(t, "Other").Rendezvous, "ws", "http", 1) + `").then(() => "reached", () => "blocked")`); got != "blocked" {
+		t.Errorf("the page talks to other servers: %v", got)
 	}
+}
+
+// Once the page has reached the Factor through the rendezvous, its requests go straight
+// there.
+func TestThePageGoesDirect(t *testing.T) {
+	onNetwork(t)
+	d := doortest.New(t, "Office", site(t))
+	p := newPhone(t, d.Rendezvous)
+	p.first("watch the connections", `window.direct = [];
+			window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); direct.push(this); } };
+			window.received = async () => {
+				let n = 0;
+				for (const pc of direct) for (const s of (await pc.getStats()).values()) if (s.type === "data-channel") n += s.bytesReceived;
+				return n;
+			}`)
+	p.connects(d, tag, "Claude")
+	open := false
+	for end := time.Now().Add(10 * time.Second); !open && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		open = p.eval(`direct.some((pc) => pc.connectionState === "connected")`).(bool)
+	}
+	if !open {
+		t.Fatal("no direct path opened")
+	}
+	long := strings.Repeat("straight to you ", 200)
+	p.eval(`location.hash = "#` + tag + `/` + url.PathEscape(long) + `"; 0`)
+	p.sees("Send this to Office?")
+	p.taps("Send")
+	p.sees("you said straight to you")
+	if got, _ := p.eval(`received()`).(float64); got < float64(len(long)) {
+		t.Errorf("%v bytes of the answer came directly", got)
+	}
+}
+
+// onNetwork skips a machine with no network at all: a direct path never uses loopback.
+func onNetwork(t *testing.T) {
+	t.Helper()
+	all, _ := net.InterfaceAddrs()
+	for _, a := range all {
+		if n, ok := a.(*net.IPNet); ok && n.IP.IsGlobalUnicast() {
+			return
+		}
+	}
+	t.Skip("this machine is on no network")
 }

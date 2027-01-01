@@ -80,6 +80,9 @@ func Loosened(from, to *Config) []Loosening {
 	if before, after := from.Connections.LogDays, to.Connections.LogDays; after < before {
 		add("connections.log_days", fmt.Sprintf("what other agents did here is forgotten after %d days, where it was kept for %d", after, before))
 	}
+	if !from.Connections.Direct && to.Connections.Direct {
+		add("connections.direct", "outside agents learn this machine's IP address")
+	}
 	if page := to.Connections.Page; page != "" && page != from.Connections.Page {
 		add("connections.page", fmt.Sprintf("outside agents' links open %s, and whoever runs that page can read what goes through it", page))
 	}

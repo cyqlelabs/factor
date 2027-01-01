@@ -15,7 +15,7 @@ func guarded() *Config {
 	c := Default()
 	c.Agent.Workspace = "/home/ana/.factor/workspace"
 	c.Tools.AllowInstall = false
-	c.Connections.Enabled = false
+	c.Connections.Enabled, c.Connections.Direct = false, false
 	c.Cost.Budget = BudgetConfig{SessionUSD: 1, GlobalUSD: 20, Period: "month"}
 	c.Tools.CustomDenyPatterns = []string{`\bdocker\b`}
 	c.Cost.Prices = map[string]Price{"big": {Input: 3, Output: 15}, "small": {Input: 1, Output: 2}}
@@ -51,6 +51,7 @@ func TestLoosenedNamesWhatAChangeAllows(t *testing.T) {
 		"outside agents":      {func(c *Config) { c.Connections.Enabled = true }, "connections.enabled", "let in"},
 		"an outsider's cap":   {func(c *Config) { c.Connections.DailyUSD = 20 }, "connections.daily_usd", "up to $20.00"},
 		"private details":     {func(c *Config) { c.Connections.Redact = false }, "connections.redact", "private details"},
+		"the address":         {func(c *Config) { c.Connections.Direct = true }, "connections.direct", "IP address"},
 		"somebody's page":     {func(c *Config) { c.Connections.Page = "https://go.example" }, "connections.page", "open https://go.example"},
 		"longer access":       {func(c *Config) { c.Connections.MaxDays = 90 }, "connections.max_days", "90 days, where it ended after 30"},
 		"a shorter record":    {func(c *Config) { c.Connections.LogDays = 7 }, "connections.log_days", "after 7 days"},

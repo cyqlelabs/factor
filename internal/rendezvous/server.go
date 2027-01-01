@@ -10,9 +10,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"nhooyr.io/websocket"
@@ -92,6 +94,8 @@ type Server struct {
 	conns map[string]*conn
 	ips   map[string][]time.Time
 	spent map[string]daySpend
+
+	stun atomic.Int32 // the UDP port ServeSTUN answers on
 }
 
 type daySpend struct {
@@ -198,6 +202,7 @@ type conn struct {
 	ws  *websocket.Conn
 	id  string
 	key string
+	ip  string
 	out chan outbound
 	ctx context.Context
 
@@ -258,7 +263,7 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 	ws.SetReadLimit(wire.MaxFrame + 64<<10)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	c := &conn{s: s, ws: ws, out: make(chan outbound, 256), ctx: ctx, routes: map[uint32]route{},
+	c := &conn{s: s, ws: ws, ip: s.clientIP(r), out: make(chan outbound, 256), ctx: ctx, routes: map[uint32]route{},
 		bucket: bucket{rate: float64(s.cfg.RateBytes), burst: float64(s.cfg.BurstBytes),
 			tokens: float64(s.cfg.BurstBytes), last: s.now()}}
 	if err := c.handshake(ctx); err != nil {
@@ -335,9 +340,9 @@ func (c *conn) handshake(ctx context.Context) error {
 	s.conns[c.id] = c
 	s.mu.Unlock()
 	if head != nil && !head.CanSign(c.key) && wire.IsDoor(head.Swarm) {
-		return writeJSON(hctx, c.ws, wire.Control{Type: wire.CtlWelcome, ID: c.id, Online: s.online(c)})
+		return writeJSON(hctx, c.ws, wire.Control{Type: wire.CtlWelcome, ID: c.id, Online: s.online(c), STUN: s.stunPort()})
 	}
-	return writeJSON(hctx, c.ws, wire.Control{Type: wire.CtlWelcome, ID: c.id, Roster: head})
+	return writeJSON(hctx, c.ws, wire.Control{Type: wire.CtlWelcome, ID: c.id, Roster: head, STUN: s.stunPort()})
 }
 
 // proveWait is how long an agent has to answer a challenge.
@@ -658,8 +663,29 @@ func (c *conn) open(sid uint32, target string) {
 	psid := peer.nextIn | inboundBit
 	c.routes[sid] = route{peer: peer, sid: psid}
 	peer.routes[psid] = route{peer: c, sid: sid}
+	from := c.id
+	if c.outside && oneNetwork(c.ip, peer.ip) {
+		from += wire.Near
+	}
 	s.mu.Unlock()
-	peer.send(websocket.MessageBinary, wire.EncodeFrame(wire.FrameOpen, psid, []byte(c.id)))
+	peer.send(websocket.MessageBinary, wire.EncodeFrame(wire.FrameOpen, psid, []byte(from)))
+}
+
+// oneNetwork reports whether two agents are seen where only machines of one network are:
+// at one IPv4 address, in one IPv6 network, or both at private addresses, on which they
+// reached a rendezvous that is in there with them.
+func oneNetwork(a, b string) bool {
+	x, xerr := netip.ParseAddr(a)
+	y, yerr := netip.ParseAddr(b)
+	if xerr != nil || yerr != nil {
+		return false
+	}
+	x, y = x.Unmap(), y.Unmap()
+	if x.Is6() && y.Is6() && !x.IsPrivate() {
+		p, err := x.Prefix(64)
+		return err == nil && p.Contains(y)
+	}
+	return x == y || x.IsPrivate() && y.IsPrivate()
 }
 
 func (c *conn) closeStream(sid uint32, why string) {

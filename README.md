@@ -651,7 +651,7 @@ make hooks        # point git at .githooks: every commit lints first
 make e2e          # spoken conversations through the real gateway (Linux; its own CI job)
 make build        # local binary
 make build-all    # release cross-compile (incl. GOAMD64=v1 for old x86-64)
-make build-tiny   # -tags nobrowser: smallest binary
+make build-tiny   # -tags nobrowser,nowebrtc: smallest binary
 make diagrams     # re-render docs/assets/*.mmd into the PNGs the docs embed (needs node)
 ```
 

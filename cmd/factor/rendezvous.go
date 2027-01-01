@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -40,6 +41,7 @@ func runRendezvous(args []string) error {
 	work := fs.Int("work-bits", rendezvous.DefaultWorkBits, "proof of work a new key or a mailbox owes, in bits")
 	perIP := fs.Int("per-ip", 30, "connections one address may open a minute")
 	trustProxy := fs.Bool("trust-proxy", false, "read the client address from X-Forwarded-For")
+	stun := fs.String("stun", "", "UDP address to tell agents their own address on, like :3478, for the direct path")
 	var pages []string
 	fs.Func("page", "address of a web page that may connect, like https://go.example.com (may be repeated)", func(v string) error {
 		u, err := url.Parse(v)
@@ -73,7 +75,19 @@ func runRendezvous(args []string) error {
 		defer cancel()
 		_ = hs.Shutdown(shutdown)
 	}()
-	slog.Info("factor rendezvous serving", "listen", *listen, "store", *data)
+	if *stun != "" {
+		addr, err := net.ResolveUDPAddr("udp", *stun)
+		if err != nil {
+			return fmt.Errorf("--stun: %w", err)
+		}
+		pc, err := net.ListenUDP("udp", addr)
+		if err != nil {
+			return fmt.Errorf("--stun: %w", err)
+		}
+		defer func() { _ = pc.Close() }()
+		go func() { _ = srv.ServeSTUN(pc) }()
+	}
+	slog.Info("factor rendezvous serving", "listen", *listen, "store", *data, "stun", *stun)
 	if err := hs.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
