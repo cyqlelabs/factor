@@ -294,8 +294,8 @@ func (s *Service) learnNames() {
 				return
 			}
 			_ = s.book.Update(func(st *State) error {
-				if p := st.peer(peer); p.Name == "" {
-					p.Name = name
+				if st.Peer(peer).Name == "" {
+					st.call(peer, name)
 				}
 				return nil
 			})

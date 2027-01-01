@@ -63,36 +63,36 @@ func (s *Service) mine() peer.Envelope {
 // newcomer waits to see itself on the roster. It returns what to call the
 // other machine.
 func (s *Service) conclude(ctx context.Context, theirs peer.Envelope, role string) (string, error) {
+	pub, err := DecodeKey(theirs.Key)
+	if err != nil {
+		return "", err
+	}
+	id := IDOf(pub)
 	st := s.book.Read()
-	name := strings.TrimSpace(theirs.Name)
 	switch {
 	case st.Joined() && theirs.Swarm == "":
-		if err := s.Admit(ctx, theirs.Key, name, role); err != nil {
+		if err := s.Admit(ctx, theirs.Key, theirs.Name, role); err != nil {
 			return "", err
 		}
-		return name, nil
 	case st.Joined() && theirs.Swarm == st.Roster.Swarm:
-		return name, nil
 	case st.Joined():
 		return "", errors.New("both machines already belong to a swarm; remove one from its swarm first")
 	case theirs.Swarm == "":
 		return "", errors.New("neither machine is in a swarm; add the other machine from this one instead")
+	default:
+		if err := s.await(ctx, theirs, id); err != nil {
+			return "", err
+		}
 	}
-	return name, s.await(ctx, theirs, name)
+	return s.book.Read().Label(id), nil
 }
 
 // await is the newcomer's half of a pairing: it records the swarm it is
 // joining and waits to see itself on that swarm's roster.
-func (s *Service) await(ctx context.Context, theirs peer.Envelope, name string) error {
-	pub, err := DecodeKey(theirs.Key)
-	if err != nil {
-		return err
-	}
+func (s *Service) await(ctx context.Context, theirs peer.Envelope, id string) error {
 	if err := s.book.Update(func(st *State) error {
 		st.Joining, st.Rendezvous = theirs.Swarm, theirs.Rendezvous
-		if name != "" {
-			st.peer(IDOf(pub)).Name = name
-		}
+		st.call(id, theirs.Name)
 		return nil
 	}); err != nil {
 		return err
