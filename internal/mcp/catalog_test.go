@@ -197,6 +197,30 @@ func TestCallingAnMCPToolThatIsNotOffered(t *testing.T) {
 	}
 }
 
+// A schema may list no arguments, or only name them in its alternatives. Such a
+// tool worked while it was offered and refused every argument once it was not.
+func TestArgumentsThatASchemaDoesNotListAreForTheServerToJudge(t *testing.T) {
+	m, registry, cfg := newTestManager(t)
+	t.Cleanup(m.CloseAll)
+	cfg.MCP.MaxSchemaTokens = 1
+	byID := map[string]any{"properties": map[string]any{"id": map[string]any{"type": "string"}}}
+	listing := map[string]any{"limit": map[string]any{"type": "integer"}}
+	if err := m.Connect(context.Background(), "s", serving([]ToolSpec{
+		{Name: "bare", InputSchema: map[string]any{"type": "object"}},
+		{Name: "either", InputSchema: map[string]any{"type": "object", "anyOf": []any{byID}}},
+		{Name: "both", InputSchema: map[string]any{"type": "object", "properties": listing, "oneOf": []any{byID}}},
+		{Name: "none", InputSchema: map[string]any{"type": "object", "additionalProperties": false}},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	for name, refused := range map[string]bool{"bare": false, "either": false, "both": false, "none": true} {
+		res := registry.Execute(context.Background(), callToolName, map[string]any{"tool": "s__" + name, "arguments": map[string]any{"id": "42"}})
+		if strings.Contains(res.ForLLM, "no argument called id") != refused {
+			t.Errorf("%s: %.300q", name, res.ForLLM)
+		}
+	}
+}
+
 // However many names there are, what mcp_find says stays the size of a
 // description, and no server takes the room of another.
 func TestTheIndexOfNamesIsBounded(t *testing.T) {

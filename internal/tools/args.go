@@ -12,8 +12,8 @@ import (
 
 // Forwards marks a tool that hands its arguments on to somebody else's code,
 // an MCP server. An argument its schema does not declare is then the server's
-// to judge, unless the schema says that there are no others or the model was
-// never shown it.
+// to judge, unless the schema says that there are no others, or lists some and
+// the model was never shown them.
 type Forwards struct{}
 
 func (Forwards) forwardsArgs() {}
@@ -24,15 +24,15 @@ func (Forwards) forwardsArgs() {}
 // once, and the model was told that the call had been placed as it asked. A
 // null or an empty value asks for nothing and is no reason to stop.
 func unknownArgs(tool Tool, schema, args map[string]any) []string {
+	props, ok := schema["properties"].(map[string]any)
 	if extra, stated := schema["additionalProperties"]; stated {
 		if allowed, _ := extra.(bool); allowed || extra != false {
 			return nil
 		}
-	} else if _, forwards := tool.(interface{ forwardsArgs() }); forwards && deferredTo(tool) == "" {
+	} else if _, forwards := tool.(interface{ forwardsArgs() }); forwards && (deferredTo(tool) == "" || len(props) == 0) {
 		return nil
 	}
-	props, ok := schema["properties"].(map[string]any)
-	if !ok || schema["patternProperties"] != nil {
+	if !ok || declaredElsewhere(schema) {
 		return nil
 	}
 	var unknown []string
@@ -43,6 +43,13 @@ func unknownArgs(tool Tool, schema, args map[string]any) []string {
 	}
 	slices.Sort(unknown)
 	return unknown
+}
+
+// declaredElsewhere reports whether a schema names arguments in other places
+// than its properties, as one made of alternatives does.
+func declaredElsewhere(schema map[string]any) bool {
+	return slices.ContainsFunc([]string{"$ref", "allOf", "anyOf", "if", "oneOf", "patternProperties"},
+		func(keyword string) bool { return schema[keyword] != nil })
 }
 
 // remarks are what a model adds to say why it makes a call. They ask for
