@@ -33,6 +33,7 @@ import (
 	"github.com/adhocore/gronx"
 
 	"github.com/cyqlelabs/factor/internal/ledger"
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 // stamp is how a moment is written wherever a person or the model reads it:
@@ -167,7 +168,7 @@ func (s *Service) save() error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	return robustio.Rename(tmp, s.path)
 }
 
 func (s *Service) list() []*Job {

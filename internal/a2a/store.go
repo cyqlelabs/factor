@@ -15,6 +15,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 	"github.com/a2aproject/a2a-go/v2/a2asrv/taskstore"
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 // KeepTasks is how long a task stays on disk after it last changed. A caller
@@ -151,7 +152,7 @@ func (s *Store) writeLocked(rec *stored) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return robustio.Rename(tmp, path)
 }
 
 func (s *Store) allLocked() []*stored {

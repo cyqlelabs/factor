@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/swarm/wire"
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 // Identity is this agent's Ed25519 key. The key is the agent: its id is a
@@ -62,7 +63,7 @@ func LoadIdentity(dir string) (*Identity, error) {
 		if err := os.WriteFile(tmp, data, 0o600); err != nil {
 			return nil, err
 		}
-		if err := os.Rename(tmp, path); err != nil {
+		if err := robustio.Rename(tmp, path); err != nil {
 			return nil, err
 		}
 	} else if err != nil {

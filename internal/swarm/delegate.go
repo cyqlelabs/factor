@@ -21,6 +21,7 @@ import (
 	fa2a "github.com/cyqlelabs/factor/internal/a2a"
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/tools"
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 // Transport reaches other members.
@@ -126,7 +127,7 @@ func (l *ledger) save(d *Delegation) {
 	if err == nil {
 		tmp := l.path(d.ID) + ".tmp"
 		if err = os.WriteFile(tmp, data, 0o600); err == nil {
-			err = os.Rename(tmp, l.path(d.ID))
+			err = robustio.Rename(tmp, l.path(d.ID))
 		}
 	}
 	if err != nil {

@@ -21,6 +21,7 @@ import (
 	"unicode"
 
 	"github.com/cyqlelabs/factor/internal/channel"
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 // file sits beside config.json, like usage.json and last-channel.json.
@@ -545,7 +546,7 @@ func (s *Store) saveLocked() {
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return
 	}
-	_ = os.Rename(tmp, s.path)
+	_ = robustio.Rename(tmp, s.path)
 }
 
 // Cosine is the similarity of two vectors; the store keeps its centroids at

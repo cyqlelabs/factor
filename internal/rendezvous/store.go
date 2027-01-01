@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/cyqlelabs/factor/internal/swarm/wire"
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 // marker is the file that says a directory is a rendezvous store. A store
@@ -208,7 +209,7 @@ func writeDurable(path string, data []byte) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := robustio.Rename(tmp, path); err != nil {
 		return err
 	}
 	if d, err := os.Open(filepath.Dir(path)); err == nil {

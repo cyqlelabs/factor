@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/upgrade"
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 // The extractor is the yt-dlp mpv resolves YouTube, Bandcamp and SoundCloud
@@ -188,7 +189,7 @@ func (e *extractor) install(ctx context.Context, rel upgrade.Asset) (ran bool, e
 	if err := e.probe(ctx, staged); err != nil {
 		return true, err
 	}
-	return true, os.Rename(staged, e.path())
+	return true, robustio.Rename(staged, e.path())
 }
 
 // keepCurrent checks for a new release once a day for as long as ctx lives.

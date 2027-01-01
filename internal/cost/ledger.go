@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 // Totals is one bucket of spend: what went in, what came out, and what it
@@ -252,7 +254,7 @@ func (l *Ledger) write(b book) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, l.path); err != nil {
+	if err := robustio.Rename(tmp, l.path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}

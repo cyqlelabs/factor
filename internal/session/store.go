@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/provider"
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 type meta struct {
@@ -170,7 +171,7 @@ func (s *Store) compactPath(key string) string {
 // the same history.
 func (s *Store) finishCompaction(key string, m *meta) {
 	if _, err := os.Stat(s.compactPath(key)); err == nil {
-		if err := os.Rename(s.compactPath(key), s.historyPath(key)); err != nil {
+		if err := robustio.Rename(s.compactPath(key), s.historyPath(key)); err != nil {
 			// The live file is then still the long one and the meta says to
 			// skip nothing, which shows the summarized turns twice rather
 			// than losing them. Leaving the marker set means the next read
@@ -194,7 +195,7 @@ func (s *Store) writeMeta(key string, m meta) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.metaPath(key))
+	return robustio.Rename(tmp, s.metaPath(key))
 }
 
 func (s *Store) readAll(key string) ([]provider.Message, error) {
@@ -468,7 +469,7 @@ func (s *Store) Compact(key string) error {
 		_ = os.Remove(staged)
 		return fmt.Errorf("compact staged history but could not commit: %w", err)
 	}
-	if err := os.Rename(staged, s.historyPath(key)); err != nil {
+	if err := robustio.Rename(staged, s.historyPath(key)); err != nil {
 		return fmt.Errorf("compact committed but could not adopt the shortened history: %w", err)
 	}
 	m.Compacting = false

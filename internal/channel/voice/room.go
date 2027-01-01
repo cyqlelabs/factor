@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/tools"
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 // Room occupancy: who is within earshot, and so who the reply is spoken to.
@@ -181,7 +182,7 @@ func (r *room) saveLocked() {
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return
 	}
-	_ = os.Rename(tmp, r.path)
+	_ = robustio.Rename(tmp, r.path)
 }
 
 // occupantFor names the occupant one identification is evidence of, and
