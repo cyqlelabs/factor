@@ -92,7 +92,7 @@ func openMailbox(ctx context.Context, base, app string) (rc *rendezvous.Client, 
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, "", nil, fmt.Errorf("the rendezvous is not reachable: %w", err)
+		return nil, "", nil, fmt.Errorf("%w: %w", ErrUnreachable, err)
 	}
 	defer resp.Body.Close()
 	var challenge struct {
@@ -157,6 +157,9 @@ func MakeCode(ctx context.Context, base, app string) (*Pairing, error) {
 	p.msgs = rc.MsgChan(context.Background())
 	return p, nil
 }
+
+// ErrUnreachable is a rendezvous that does not answer, whoever's end that is at.
+var ErrUnreachable = errors.New("the rendezvous is not reachable")
 
 // TakeCode opens the mailbox a code names.
 func TakeCode(ctx context.Context, base, app, code string) (*Pairing, error) {

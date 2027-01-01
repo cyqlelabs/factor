@@ -1,0 +1,286 @@
+// Package cli is how the agents on a computer use the connections it has to other
+// people's Factors, or to its user's own elsewhere: the commands `factor connect`,
+// `factor ask` and `factor connections`, and the same as an MCP server. No Factor
+// runs for it here.
+package cli
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/cyqlelabs/factor/internal/config"
+	"github.com/cyqlelabs/factor/internal/connections/guest"
+	"github.com/cyqlelabs/factor/internal/swarm/peer"
+)
+
+// Connection is one Factor an agent on this computer was let into, or is waiting to
+// be. Each has a key of its own, in the same folder.
+type Connection struct {
+	guest.Factor
+	// Label is what it goes by here: the agent's name and the Factor's.
+	Label string    `json:"label"`
+	Since time.Time `json:"since"`
+	// Number is what the user has to type into the Factor, until the agent is in.
+	Number string `json:"number,omitempty"`
+
+	dir string
+}
+
+// Dir is where the connections are kept.
+func Dir() string { return filepath.Join(config.Home(), "connected") }
+
+// Connections are the ones of this computer.
+type Connections struct {
+	dir string
+
+	mu   sync.Mutex
+	open map[string]*guest.Client // by folder
+}
+
+// Open reads the connections kept in dir.
+func Open(dir string) *Connections {
+	return &Connections{dir: dir, open: map[string]*guest.Client{}}
+}
+
+// Close hangs up on every Factor.
+func (b *Connections) Close() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for dir, c := range b.open {
+		c.Close()
+		delete(b.open, dir)
+	}
+}
+
+const stateFile = "connection.json"
+
+func (b *Connections) list() ([]*Connection, error) {
+	files, err := filepath.Glob(filepath.Join(b.dir, "*", stateFile))
+	if err != nil {
+		return nil, err
+	}
+	var out []*Connection
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return nil, err
+		}
+		c := &Connection{dir: filepath.Dir(file)}
+		if err := json.Unmarshal(data, c); err != nil {
+			return nil, fmt.Errorf("%s: %w", file, err)
+		}
+		out = append(out, c)
+	}
+	slices.SortFunc(out, func(a, b *Connection) int { return cmp.Compare(a.Label, b.Label) })
+	return out, nil
+}
+
+func (c *Connection) save() error {
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	file := filepath.Join(c.dir, stateFile)
+	if err := os.WriteFile(file+".tmp", data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(file+".tmp", file)
+}
+
+// pick is the connection that goes by to, or whose name holds it, or the only one.
+func (b *Connections) pick(to string) (*Connection, error) {
+	all, err := b.list()
+	if err != nil {
+		return nil, err
+	}
+	if len(all) == 0 {
+		return nil, errors.New("this computer is connected to no Factor: ask your user for a code from theirs, and connect with it")
+	}
+	to = strings.ToLower(strings.TrimSpace(to))
+	var hits []*Connection
+	var labels []string
+	for _, c := range all {
+		label := strings.ToLower(c.Label)
+		if label == to {
+			return c, nil
+		}
+		if strings.Contains(label, to) {
+			hits = append(hits, c)
+		}
+		labels = append(labels, c.Label)
+	}
+	if len(hits) != 1 {
+		return nil, fmt.Errorf("say which connection: %s", strings.Join(labels, ", "))
+	}
+	return hits[0], nil
+}
+
+// enter enters a code for an agent that goes by as, and keeps the connection it
+// will be if the user types the number.
+func (b *Connections) enter(ctx context.Context, rendezvous, code, as string) (*Connection, *guest.Knock, error) {
+	code, err := peer.NormalizeCode(code)
+	if err != nil {
+		return nil, nil, err
+	}
+	all, err := b.list()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := os.MkdirAll(b.dir, 0o700); err != nil {
+		return nil, nil, err
+	}
+	dir, err := os.MkdirTemp(b.dir, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	c, k, err := func() (*Connection, *guest.Knock, error) {
+		id, err := peer.LoadIdentity(dir)
+		if err != nil {
+			return nil, nil, err
+		}
+		if as == "" {
+			host, _ := os.Hostname()
+			as = "An agent on " + cmp.Or(host, "a computer")
+		}
+		k, err := guest.Enter(ctx, rendezvous, code, id, as)
+		if err != nil {
+			return nil, nil, err
+		}
+		c := &Connection{Factor: k.Factor, Label: as + " at " + k.Factor.Name, Since: time.Now(), Number: k.Number, dir: dir}
+		base := c.Label
+		for n := 2; slices.ContainsFunc(all, func(other *Connection) bool { return strings.EqualFold(other.Label, c.Label) }); n++ {
+			c.Label = fmt.Sprintf("%s (%d)", base, n)
+		}
+		return c, k, c.save()
+	}()
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return nil, nil, err
+	}
+	return c, k, nil
+}
+
+// client is the open line to a connection's Factor.
+func (b *Connections) client(c *Connection) (*guest.Client, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if open := b.open[c.dir]; open != nil {
+		return open, nil
+	}
+	id, err := peer.LoadIdentity(c.dir)
+	if err != nil {
+		return nil, err
+	}
+	open, err := guest.Open(id, c.Factor)
+	if err == nil {
+		b.open[c.dir] = open
+	}
+	return open, err
+}
+
+// forget drops a connection that is of no more use: a Factor never lets a key back
+// in.
+func (b *Connections) forget(c *Connection) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if open := b.open[c.dir]; open != nil {
+		open.Close()
+		delete(b.open, c.dir)
+	}
+	_ = os.RemoveAll(c.dir)
+}
+
+// pass is what an agent may do at a connection's Factor, which is also how it
+// learns that it has been let in.
+func (b *Connections) pass(ctx context.Context, c *Connection) (guest.Pass, error) {
+	line, err := b.client(c)
+	if err != nil {
+		return guest.Pass{}, err
+	}
+	p, err := line.Pass(ctx)
+	switch {
+	case err == nil && c.Number != "":
+		c.Number = ""
+		return p, c.save()
+	case errors.Is(err, guest.ErrGone):
+		b.forget(c)
+	case err != nil && c.Number != "" && time.Since(c.Since) > peer.CodeTTL:
+		b.forget(c)
+		return p, errors.New("the Factor never let this agent in; it takes a new code to try again")
+	case err != nil && c.Number != "":
+		return p, fmt.Errorf("the Factor has not let this agent in yet: its user has to type %s into it, in the chat it asked them in", c.Number)
+	}
+	return p, err
+}
+
+// with runs do on the line to the Factor that goes by to.
+func (b *Connections) with(ctx context.Context, to string, do func(*guest.Client) error) error {
+	c, err := b.pick(to)
+	if err != nil {
+		return err
+	}
+	if c.Number != "" {
+		if _, err := b.pass(ctx, c); err != nil {
+			return err
+		}
+	}
+	line, err := b.client(c)
+	if err != nil {
+		return err
+	}
+	err = do(line)
+	if errors.Is(err, guest.ErrGone) {
+		b.forget(c)
+	}
+	return err
+}
+
+// leave gives a connection up, at the Factor and here.
+func (b *Connections) leave(ctx context.Context, to string) (*Connection, error) {
+	c, err := b.pick(to)
+	if err != nil {
+		return nil, err
+	}
+	line, err := b.client(c)
+	if err != nil {
+		return c, err
+	}
+	if err := line.Leave(ctx); err != nil && !errors.Is(err, guest.ErrGone) {
+		return c, fmt.Errorf("%w. It still lets this agent in: try again later, or have its user say \"Disconnect %s\" to it", err, c.Label)
+	}
+	b.forget(c)
+	return c, nil
+}
+
+// status says how each connection stands.
+func (b *Connections) status(ctx context.Context) ([]string, error) {
+	all, err := b.list()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out := make([]string, len(all))
+	var wg sync.WaitGroup
+	for i, c := range all {
+		wg.Go(func() {
+			p, err := b.pass(ctx, c)
+			if err != nil {
+				out[i] = fmt.Sprintf("%s: %v", c.Label, err)
+				return
+			}
+			out[i] = fmt.Sprintf("%s: connected, %s, until %s", c.Label, p.Access, p.Until.Format("2006-01-02"))
+		})
+	}
+	wg.Wait()
+	return out, nil
+}

@@ -57,6 +57,10 @@ const (
 	FrameCredit byte = 4 // payload: uint32 bytes the receiver will take
 )
 
+// NotOnline is why a stream to an agent was refused that is not connected, or that
+// the one asking has no business with.
+const NotOnline = "that agent is not online in this swarm"
+
 // MaxFrame bounds one relayed frame's payload.
 const MaxFrame = 16 << 10
 

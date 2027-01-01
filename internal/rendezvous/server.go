@@ -610,7 +610,7 @@ func (c *conn) open(sid uint32, target string) {
 		return
 	case peer == nil || peer.swarm != c.swarm || peer == c || c.outside && peer.outside:
 		s.mu.Unlock()
-		refuse("that agent is not online in this swarm")
+		refuse(wire.NotOnline)
 		return
 	}
 	if _, busy := c.routes[sid]; busy {
