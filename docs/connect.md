@@ -170,7 +170,8 @@ to it. These settings join that list.
 
 The third row is the one to weigh. Two builds of the same version give identical
 files, so anyone can check the public page against this repository, and a daily job
-does. A company serves its own, from the same program as its own rendezvous.
+does. A company serves its own, from the same program as its own rendezvous:
+[Run the meeting point yourself](self-hosting.md) says how.
 `factor ask` on a computer involves no page at all.
 
 ## What is enforced, and what is not
@@ -213,7 +214,7 @@ first.
 
 | # | Task | Done when | Size | Needs | Status |
 |---|---|---|---|---|---|
-| 1 | **A test page with no Factor behind it.** It shows the request in the link and keeps a real key that the browser refuses to export | A table for iPhone and Android, with ChatGPT, Claude, Gemini, Grok, Perplexity, Copilot, Meta AI, DeepSeek, Qwen and Mistral. For each: does it write the link correctly from the note, tag included; can you tap it; which browser opens, and is it the one a link from Telegram opens; is the key still there after closing the app and after eight days; how long a request survives; and how long the page takes to open on a slow network, at its real size and with the small proof of work the rendezvous asks of a new key | S | — | Not built |
+| 1 | **A test page with no Factor behind it.** It shows the request in the link and keeps a real key that the browser refuses to export | A table for iPhone and Android, with ChatGPT, Claude, Gemini, Grok, Perplexity, Copilot, Meta AI, DeepSeek, Qwen and Mistral. For each: does it write the link correctly from the note, tag included; can you tap it; which browser opens, and is it the one a link from Telegram opens; is the key still there after closing the app and after eight days; how long a request survives; and how long the page takes to open on a slow network, at its real size and with the small proof of work the rendezvous asks of a new key | S | — | Not run. The real page takes the test page's place, and the phones wait for it to be online |
 
 The phone half of Phase 3 depends on this table. Two results would change it. If
 an app does not make links tappable, its users paste the request into the page. If
@@ -262,8 +263,8 @@ review of the door comes before Phase 3.
 | 18 | **The page,** over the relay | A link connects, sends and copies an answer in Chrome, Safari and Firefox. Beside Send, it names the Factor, the agent and its access. An unknown tag is refused, and a second Factor is marked as another one, whatever it is called. A browser that cannot keep the key from being exported is refused. It opens without a download the second time | M | 1, 7, 12, 13, 15 | Built. Chrome, Firefox 162 and WebKit 27, Safari's engine, did it; an iPhone still has to |
 | 19 | **Harden the page** | What is sent is exactly what was on the screen, hidden characters included. Send does nothing for a second after the page appears, regains focus, is tapped or its request changes, nor before the start of the request has been on screen. An answer goes to the question it was given to, even when it is sent twice. Requests and answers are drawn as text, never as HTML. The request leaves the address bar on loading. It refuses to run in a frame, and loads nothing from any other site | M | 18 | Built |
 | 20 | **The direct path:** WebRTC in `internal/swarm/peer`, with addresses traded inside the tunnel, and a STUN answer from the rendezvous so each end can learn its own | Behind two separate NATs, the second request goes direct. With UDP blocked, nothing fails and nothing waits. With `connections.direct` off, no address is offered. Factor offers a LAN address only to an agent on the same LAN, and never sends to loopback, or to a private address otherwise. Each agent gets one direct connection. STUN is limited per address | M | 16, 18 | Built. Two NATs, blocked UDP, Chrome, Firefox and WebKit tried in containers; real networks still have to be |
-| 21 | **A whole conversation in `test/e2e`:** the real gateway and rendezvous, the command, and the page in headless Chrome, with a scripted model | Connect, approve, ask, be asked back, redact, expire and remove all pass in CI, direct and relayed | M | 17, 19, 20 | Not built |
-| 22 | **Put it online:** the page at `go.fctr.app`, and the live rendezvous with tasks 7 and 20 | The page has an address of its own, so nothing else on fctr.app can reach its keys. Its host sends the headers that stop framing and foreign scripts, which GitHub Pages cannot; a test reads them from the live address. Two machines building one version get the same bytes, and a daily job compares the live page with them. The rendezvous also answers on port 443, for networks that allow nothing else. Existing swarms stay connected through the update | M | 21 | Not built |
+| 21 | **A whole conversation in `test/e2e`:** the real gateway and rendezvous, the command, and the page in headless Chrome, with a scripted model | Connect, approve, ask, be asked back, redact, expire and remove all pass in CI, direct and relayed | M | 17, 19, 20 | Built |
+| 22 | **Put it online:** the page at `go.fctr.app`, and the live rendezvous with tasks 7 and 20 | The page has an address of its own, so nothing else on fctr.app can reach its keys. Its host sends the headers that stop framing and foreign scripts, which GitHub Pages cannot; a test reads them from the live address. Two machines building one version get the same bytes, and a daily job compares the live page with them. The rendezvous also answers on port 443, for networks that allow nothing else. Existing swarms stay connected through the update | M | 21 | The code is built: a release carries the page, and the daily check is ready. Nothing is online yet |
 
 Task 1 puts a test page online, and task 22 changes the live server, so each
 waits for its own go-ahead. Task 22 also waits for a security review of the page.
@@ -278,7 +279,7 @@ disconnected. The same with ChatGPT and Gemini, on free accounts.
 
 | # | Task | Done when | Size | Needs | Status |
 |---|---|---|---|---|---|
-| 23 | **Run it all yourself,** and export the record | `factor rendezvous` also serves the page, and one guide takes a company from nothing to both on its own address. `factor activity --json` prints the record for a log collector | M | 22 | Not built |
+| 23 | **Run it all yourself,** and export the record | `factor rendezvous` also serves the page, and one guide takes a company from nothing to both on its own address. `factor activity --json` prints the record for a log collector | M | 22 | Built. The guide was followed in containers, with Caddy and a private certificate authority; not yet on a real server under systemd |
 | 24 | **A page to send people to,** `fctr.app/connect`, in all six languages | It shows the phone and computer steps, with one line to paste for each command-line agent | M | 22 | Not built |
 
 ## Measured
@@ -295,10 +296,10 @@ them, so it proves that the pieces fit, not that they cross real networks; task
 | Mutual TLS 1.3 inside it, with Factor's key pinned | 28–29 ms more |
 | One A2A request and its answer | 13–17 ms |
 | The same with 200 KB in the request | 26–30 ms |
-| TLS with a key Chrome refuses to export | Works. Safari and Firefox are untested |
+| TLS with a key the browser refuses to export | Works in Chrome, Firefox 162 and WebKit 27, Safari's engine |
 | A request to the rendezvous from inside Codex's default sandbox | Blocked. It works with network access allowed |
-| Size of the page | 13.4 MB, 3.4 MB compressed |
-| Factor with WebRTC | 25.14 MB, from 20.52 MB |
+| Size of the page, as built | 14.6 MB, 3.7 MB compressed |
+| Factor for x86-64 Linux, as built | 27.5 MB, from 20.5 MB. WebRTC is 4.6 MB of that, and `make build-tiny` leaves it out |
 | The link, written from a 166-character request with accents and symbols | Exact from Claude Haiku and Claude Sonnet. Other models are untested |
 
 For comparison, two paired Factors take 84 ms through the relay and 3.1 ms on one

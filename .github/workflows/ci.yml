@@ -140,8 +140,8 @@ jobs:
             exit 1
           fi
 
-  # Whole conversations, on the phone and in a room, with the gateway binary
-  # and the Patter it runs on. The suite installs Patter itself, and fails
+  # Whole conversations, on the phone, in a room and with agents made by others,
+  # with the gateway binary and the Patter it runs on. The suite installs Patter itself, and fails
   # rather than skips where it cannot.
   e2e:
     runs-on: ubuntu-latest
@@ -154,7 +154,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: spoken conversations
+      - name: whole conversations
         run: make e2e
 
   lint:

@@ -44,6 +44,10 @@ second process holding the same key would knock the first off the rendezvous.
 | `swarm.agents` | none | Agents outside the swarm, by name: `url`, `token`, and the `private` grant |
 | `memory.guest_space` | `guest` | What guests' memory spaces are named after. Each guest has one, `guest:<its id>`, and reads and writes nothing else |
 
+`factor activity` prints what the others did here: who was let in or removed, and
+every task with its tools, cost and outcome. It never holds what was asked or
+answered.
+
 ## How it fits together
 
 <!-- A PNG, not a mermaid fence: the GitHub mobile app shows mermaid as raw code.
@@ -108,10 +112,14 @@ sustained, 15 MB a day), a small proof of work to register a key or open a
 mailbox, and a rate limit per IP address. The rendezvous writes nothing to
 disk that links an IP address to a swarm.
 
-To run your own, put `factor rendezvous` behind a TLS proxy and point the
-first agent at it, by telling it the address or setting `swarm.rendezvous`.
-Start it once with `--init` to create the store; after that, a missing store
-is refused rather than recreated. The URL travels inside the pairing
+It can do two more things, for [agents made by others](connect.md): serve the page
+their links open (`--page-dir`, or `--page` to let a page at another address
+connect), and answer agents that ask which address the internet sees them at
+(`--stun`).
+
+To run your own, follow [Run the meeting point yourself](self-hosting.md), then
+point the first agent at it, by telling it the address or setting
+`swarm.rendezvous`. The URL travels inside the pairing
 envelope, so a newcomer inherits it, and a swarm keeps meeting at the
 rendezvous it was founded on.
 

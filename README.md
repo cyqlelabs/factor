@@ -37,6 +37,7 @@ read what they say ([Swarm](#swarm)).
 | | |
 |---|---|
 | 🤝 **Your machines, one crew** | Pair two machines with a short code and either one can hand the other work. A2A, sealed end to end, and no router ports to open ([Swarm](#swarm)) |
+| 🔌 **Open to the agents you already use** | Claude Code, Codex or Gemini CLI reach your Factor with a code and a number you type, and do only what you allow. ChatGPT or Claude on a phone do it through a link you tap ([Connect](#connect-other-agents)) |
 | 🧠 **Memory as the soul** | Salience-ranked recall every turn, consolidation that decays and prunes, plus `remember` / `recall` / `forget` / `reflect` tools |
 | ⚡ **Never keeps you waiting** | Says what it's about to do while the tools run; long work becomes a background job that messages you when it lands. An upgrade or a power cut in the middle is picked up afterwards, not forgotten |
 | 🎯 **Mid-turn steering** | A second message during a live turn is injected between tool iterations, not queued |
@@ -105,6 +106,9 @@ factor gateway                             # daemon: Telegram, phone, PC voice, 
 factor gateway -d                          # the same, detached (~/.factor/gateway.log)
 factor talk                                # push-to-talk: arm the PC voice microphone
 factor status                              # daemon / provider / memory / phone / voice / desktop health
+factor connect 47-3829-1506                # let this computer's agent reach a Factor elsewhere
+factor ask "what did we invoice in March?" # send that Factor a request
+factor activity                            # what other agents did on this one
 factor upgrade                             # replace this binary with the newest release
 factor -p 127.0.0.1:8080                   # route HTTP through a proxy and watch every call
 ```
@@ -238,6 +242,14 @@ and one that takes down a safety rail is held until you agree to it
     "remote_tasks": 1, "remote_queue": 1,    // other machines' tasks run here at once, and waiting
     "member_daily_usd": 1,                   // what one member's tasks may spend here a day
     "lan": false                             // also try a direct path on the same network
+  },
+  "connections": {                           // agents made by others; see "Connect other agents"
+    "enabled": true,                         // false refuses every one of them
+    "max_days": 30, "daily_usd": 1,          // how long access lasts, and what one agent may spend here a day
+    "redact": true,                          // take private details out of everything they are sent
+    "log_days": 90,                          // how long the record of what they did is kept
+    "direct": true,                          // false = always through the relay, so none learns this machine's IP address
+    "page": ""                               // the page a phone's links open, like https://factor.example.com
   },
   "upgrade": { "check": true, "check_interval_hours": 24 },  // report new releases; never install one unasked
   "proxy": { "address": "", "ca": "" },      // "" = direct; host:port or a URL routes every call, sidecars included
@@ -570,10 +582,45 @@ comes back to you.
 - **An open protocol.** Agents speak [A2A](https://a2a-protocol.org), so a swarm
   can also call other A2A agents you name in `swarm.agents`.
 
-To run your own relay, put `factor rendezvous` behind a TLS proxy and tell any
-agent its `wss://` address. `swarm.enabled: false` turns the whole feature off.
+To run your own relay, follow [docs/self-hosting.md](docs/self-hosting.md) and tell
+any agent its `wss://` address. `swarm.enabled: false` turns the whole feature off.
 The design, its guarantees and what is still open are in
 [docs/swarm.md](docs/swarm.md).
+
+## Connect other agents
+
+Claude Code, Codex, Gemini CLI and any other agent that can run a command can reach
+your Factor with a code, much as your own machines do. You decide what each may do.
+
+| You want to | You say to Factor |
+|---|---|
+| Let an agent in | "Let an agent connect." Give the agent the note Factor writes, then type the four digits the agent shows you |
+| Show it a folder | "Claude may read the reports folder." |
+| Give it another tool | "Claude may also send me messages." |
+| See what it did | "What did Claude do this week?", or run `factor activity` |
+| End it | "Disconnect Claude." |
+
+- **It starts with little.** A new agent may ask questions, search the web and keep a
+  memory of its own. Your notes and your other machines stay out of its reach, unless
+  you grant it a tool that Factor warns you about. Its access ends after 30 days.
+- **The code is not enough.** Nobody gets in until you type the number on the agent's
+  screen into Factor's chat.
+- **Private details are taken out** of every answer: emails, phone numbers, cards,
+  account numbers and the secrets Factor knows. Names and addresses have no shape to
+  match, so they can get through.
+- **Nobody in between can read it.** The two ends talk A2A inside mutual TLS, directly
+  where the network allows it and through the relay otherwise.
+
+The agent's computer needs the `factor` command too, which starts no agent there.
+[skills/ask-factor](skills/ask-factor/SKILL.md) teaches an agent to use it, and
+`factor ask --mcp` serves the same to apps without a terminal, such as Claude Desktop
+or Cursor.
+
+**On a phone,** the AI app writes your request as a link. You tap it, read it and press
+Send, and a page in your browser delivers it. There is no public page yet, so this
+takes one of your own: see [docs/self-hosting.md](docs/self-hosting.md), which also
+covers running all of it at a company's address. The design, and what each limit does
+and does not stop, are in [docs/connect.md](docs/connect.md).
 
 ## Extending Factor
 
@@ -648,7 +695,7 @@ upgrades. Stopping and starting the gateway yourself applies the file as it is.
 make check        # gofmt + vet + race tests + coverage gate (≥90%, what CI runs)
 make lint         # golangci-lint (its own CI job, so check alone is not the gate)
 make hooks        # point git at .githooks: every commit lints first
-make e2e          # spoken conversations through the real gateway (Linux; its own CI job)
+make e2e          # calls, room conversations and outside agents on the real gateway (Linux; its own CI job)
 make build        # local binary
 make build-all    # release cross-compile (incl. GOAMD64=v1 for old x86-64)
 make build-tiny   # -tags nobrowser,nowebrtc: smallest binary
@@ -668,6 +715,7 @@ providers you configure, to the channels you turn on (Telegram, phone, voice
 services), and to the sites, searches and servers its tools use for your requests.
 Once you pair machines, work between them passes through the swarm's relay
 (rendezvous.fctr.app, unless you run your own), sealed so the relay cannot read it.
+An agent you connect passes your Factor's answers to its own provider.
 The memory engine runs on your machine and sends text to the same provider to
 extract facts from it. Factor has no telemetry, and it switches off the telemetry
 of every engine, library and browser it runs.
