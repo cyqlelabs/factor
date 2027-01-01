@@ -60,7 +60,13 @@ func TestRunWithoutASessionReturnsAtOnce(t *testing.T) {
 	}
 }
 
+// raceDetector is whether the tests were built with it.
+var raceDetector bool
+
 func TestQuitEndsRun(t *testing.T) {
+	if raceDetector && runtime.GOOS == "windows" {
+		t.Skip("systray reads and writes its own ended flag from two threads as it quits there; Run allows for both of them")
+	}
 	if underWine() {
 		t.Skip("wine has no notification area for the icon to register in; this needs a real shell")
 	}
@@ -72,6 +78,9 @@ func TestQuitEndsRun(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
+		// Windows hands a window's messages to the thread that made it, which
+		// the gateway's main goroutine never leaves and this one would.
+		runtime.LockOSThread()
 		Run("test", func() []string { return []string{"factor test", "up 3s"} }, func() {})
 		close(done)
 	}()
