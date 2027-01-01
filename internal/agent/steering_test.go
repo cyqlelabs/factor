@@ -500,3 +500,73 @@ func TestWorkNobodyAskedForIsScopedToTheRoomItReportsInto(t *testing.T) {
 		})
 	}
 }
+
+// A message that lands while the answer is being written does not take the
+// answer back. It is in the history as said, so the model goes on as if the
+// user had read it.
+func TestAnAnswerOvertakenByAnotherMessageStillArrives(t *testing.T) {
+	overtaken := func(h *harness) []func(*provider.Request) (*provider.Response, error) {
+		return []func(*provider.Request) (*provider.Response, error){
+			func(*provider.Request) (*provider.Response, error) {
+				h.bus.PublishInbound(bus.InboundMessage{Channel: "telegram", ChatID: "7", Content: "job done", System: true})
+				waitFor(t, func() bool {
+					h.loop.mu.Lock()
+					defer h.loop.mu.Unlock()
+					live := h.loop.active["telegram:7"]
+					return live != nil && len(live.steering) == 1
+				})
+				return &provider.Response{Content: "the train is at nine"}, nil
+			},
+			final("and the backup is done"),
+		}
+	}
+	outbound := func(h *harness) string {
+		select {
+		case out := <-h.bus.Outbound():
+			return out.Content
+		case <-time.After(5 * time.Second):
+			t.Fatal("no reply")
+			return ""
+		}
+	}
+
+	t.Run("in a chat, at once", func(t *testing.T) {
+		h := newHarness(t)
+		h.chat.script = overtaken(h)
+		h.loop.SetConversational(func(channel string) bool { return channel == "telegram" })
+		var mu sync.Mutex
+		var notices []string
+		h.loop.OnActivity(func(a Activity) {
+			if a.Phase == PhaseNotice {
+				mu.Lock()
+				defer mu.Unlock()
+				notices = append(notices, a.Detail)
+			}
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go h.loop.Run(ctx)
+		h.bus.PublishInbound(bus.InboundMessage{Channel: "telegram", ChatID: "7", Content: "when is the train?"})
+		if got := outbound(h); got != "and the backup is done" {
+			t.Errorf("reply = %q", got)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(notices) != 1 || notices[0] != "the train is at nine" {
+			t.Errorf("said on the way: %q", notices)
+		}
+	})
+
+	t.Run("elsewhere, with the reply", func(t *testing.T) {
+		h := newHarness(t)
+		h.chat.script = overtaken(h)
+		h.loop.SetConversational(func(string) bool { return false })
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go h.loop.Run(ctx)
+		h.bus.PublishInbound(bus.InboundMessage{Channel: "telegram", ChatID: "7", Content: "when is the train?"})
+		if got := outbound(h); got != "the train is at nine\n\nand the backup is done" {
+			t.Errorf("reply = %q", got)
+		}
+	})
+}

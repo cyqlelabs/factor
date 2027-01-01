@@ -167,8 +167,8 @@ func TestActivityReportsSteering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reply != "second" {
-		t.Errorf("reply = %q, want the answer after steering", reply)
+	if reply != "first\n\nsecond" {
+		t.Errorf("reply = %q, want the answer that was written and the one after steering", reply)
 	}
 	found := false
 	for _, act := range *seen {
