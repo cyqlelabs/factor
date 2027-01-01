@@ -185,6 +185,35 @@ run(scenario())
 `)
 }
 
+// A sleep on Windows runs a tenth over, and a caller's pause was counted as if
+// it had not.
+func TestCallCountsSilenceByTheClock(t *testing.T) {
+	runCallTest(t, `
+async def scenario():
+    call, now, tick, real = Call(), 0.0, phonecall.TICK_S * 1.1, asyncio.sleep
+    async def late(seconds):
+        nonlocal now
+        now += tick
+        await real(0)
+    phonecall.time = types.SimpleNamespace(monotonic=lambda: now)
+    phonecall.asyncio = types.SimpleNamespace(**{**vars(asyncio), "sleep": late})
+    call.talk._last_frame, detector = now, call.talk._listener._vad
+    async def quiet_for(seconds):
+        began, heard = now, detector.quiet
+        filling = asyncio.create_task(call.talk._fill_gaps())
+        await until(lambda: now > began + seconds)
+        filling.cancel()
+        return now - began, detector.quiet - heard
+    passed, heard = await quiet_for(60)
+    assert passed - 0.5 < heard <= passed, f"{heard} s of silence heard in {passed} s"
+    # A process that stood still is no caller who said nothing.
+    tick = 5
+    passed, heard = await quiet_for(60)
+    assert 0 < heard <= passed / tick * 2 * phonecall.TICK_S + 0.01, f"{heard} s of silence heard in {passed} s"
+run(scenario())
+`)
+}
+
 func TestCallStopsForTheCallerAndAnswersThemInstead(t *testing.T) {
 	runCallTest(t, `
 async def scenario():
