@@ -9,13 +9,16 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,6 +49,8 @@ type Envelope struct {
 	// The sponsor, a member already, also says where the swarm is.
 	Swarm      string `json:"swarm,omitempty"`
 	Rendezvous string `json:"rendezvous,omitempty"`
+	// Commit binds the sender to the value it will reveal in Meet.
+	Commit string `json:"commit,omitempty"`
 }
 
 // Pairing is one side of a pairing in progress, in a mailbox on the
@@ -59,6 +64,7 @@ type Pairing struct {
 	app   string
 	side  string
 	other string
+	key   []byte // what SPAKE2 agreed, once it has
 	msgs  <-chan rendezvous.MailboxEvent
 }
 
@@ -216,6 +222,11 @@ func transcript(key []byte) []byte {
 	return sum[:]
 }
 
+// proofOf shows that id took part in the pairing that agreed key.
+func proofOf(id *Identity, key []byte) string {
+	return base64.StdEncoding.EncodeToString(id.Sign(transcript(key)))
+}
+
 // Exchange runs SPAKE2 over the mailbox and swaps envelopes. A wrong code
 // fails on both sides and burns the mailbox, so it gives no second guess.
 func (p *Pairing) Exchange(ctx context.Context, id *Identity, mine Envelope) (Envelope, error) {
@@ -237,8 +248,9 @@ func (p *Pairing) Exchange(ctx context.Context, id *Identity, mine Envelope) (En
 	if err != nil {
 		return Envelope{}, p.Fail(errWrongCode)
 	}
+	p.key = key
 	mine.Key = wire.EncodeKey(id.Public)
-	mine.Proof = base64.StdEncoding.EncodeToString(id.Sign(transcript(key)))
+	mine.Proof = proofOf(id, key)
 	sealed, err := seal(key, p.side, mine)
 	if err != nil {
 		return Envelope{}, err
@@ -249,40 +261,131 @@ func (p *Pairing) Exchange(ctx context.Context, id *Identity, mine Envelope) (En
 	if body, err = p.next(ctx, "envelope"); err != nil {
 		return Envelope{}, err
 	}
-	theirs, err := open(key, p.peerSide(), body)
+	theirs, err := openEnvelope(key, p.other, body)
 	if err != nil {
 		return Envelope{}, p.Fail(err)
 	}
 	return theirs, nil
 }
 
-// seal encrypts an envelope under the key one side sends with.
-func seal(key []byte, side string, env Envelope) (string, error) {
+// Meet is Exchange for two sides that will not trust the code alone. Both work
+// out a four-digit number, and only somebody who sees one end and controls the
+// other can confirm that it is the same. Each side commits to a random value
+// along with its key and reveals it once it holds the other's commitment, so
+// whoever sits in the middle has to fix both keys before learning what the
+// numbers will be, and gets one guess in ten thousand.
+func (p *Pairing) Meet(ctx context.Context, id *Identity, mine Envelope) (theirs Envelope, number string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, CodeTTL)
+	defer cancel()
+	value := make([]byte, 32)
+	_, _ = rand.Read(value)
+	mine.Commit = commitment(value)
+	if theirs, err = p.Exchange(ctx, id, mine); err != nil {
+		return Envelope{}, "", err
+	}
+	if err := p.send(ctx, "reveal", value); err != nil {
+		return Envelope{}, "", err
+	}
+	var revealed []byte
+	if err := p.receive(ctx, "reveal", &revealed); err != nil {
+		return Envelope{}, "", p.Fail(err)
+	}
+	if theirs.Commit == "" || commitment(revealed) != theirs.Commit {
+		return Envelope{}, "", p.Fail(errors.New("the other side changed its half of the number"))
+	}
+	return theirs, numberOf(p.key, map[string][]byte{wire.EncodeKey(id.Public): value, theirs.Key: revealed}), nil
+}
+
+func commitment(value []byte) string {
+	sum := sha256.Sum256(append([]byte("factor-connect-v1/commit\x00"), value...))
+	return base64.StdEncoding.EncodeToString(sum[:])
+}
+
+// numberOf is the number both ends show: four digits out of the key they agreed
+// and, for each of them, its own key and the value it revealed.
+func numberOf(key []byte, values map[string][]byte) string {
+	h := sha256.New()
+	h.Write([]byte("factor-connect-v1/number\x00"))
+	h.Write(key)
+	for _, k := range slices.Sorted(maps.Keys(values)) {
+		fmt.Fprintf(h, "%s\x00%x\x00", k, values[k])
+	}
+	return fmt.Sprintf("%04d", binary.BigEndian.Uint64(h.Sum(nil))%10000)
+}
+
+// Answer tells the other side of a Meet that it was let in, or why it was not.
+func (p *Pairing) Answer(ctx context.Context, refusal string) error {
+	return p.send(ctx, "answer", refusal)
+}
+
+// ErrRefused is a pairing the other side turned down.
+var ErrRefused = errors.New("not let in")
+
+// Verdict waits for the other side's Answer.
+func (p *Pairing) Verdict(ctx context.Context) error {
+	var refusal string
+	if err := p.receive(ctx, "answer", &refusal); err != nil {
+		return err
+	}
+	if refusal != "" {
+		return fmt.Errorf("%w: %s", ErrRefused, refusal)
+	}
+	return nil
+}
+
+// send and receive carry what follows the envelopes, each phase under a key of
+// its own so a message cannot stand in for one of another phase.
+func (p *Pairing) send(ctx context.Context, phase string, v any) error {
+	sealed, err := seal(p.key, p.side+"/"+phase, v)
+	if err != nil {
+		return err
+	}
+	return p.rc.AddMessage(ctx, phase, sealed)
+}
+
+func (p *Pairing) receive(ctx context.Context, phase string, v any) error {
+	body, err := p.next(ctx, phase)
+	if err != nil {
+		return err
+	}
+	return open(p.key, p.other+"/"+phase, body, v)
+}
+
+// seal encrypts v under the key one side sends with.
+func seal(key []byte, side string, v any) (string, error) {
 	aead, err := sealer(key, side)
 	if err != nil {
 		return "", err
 	}
-	plain, _ := json.Marshal(env)
+	plain, _ := json.Marshal(v)
 	nonce := make([]byte, aead.NonceSize())
 	_, _ = rand.Read(nonce)
 	return hex.EncodeToString(aead.Seal(nonce, nonce, plain, nil)), nil
 }
 
-// open decrypts the other side's envelope and checks its proof. Anything
-// that does not open was sealed under another code.
-func open(key []byte, side, body string) (Envelope, error) {
+// open decrypts what the other side sealed. Anything that does not open was
+// sealed under another code.
+func open(key []byte, side, body string, v any) error {
 	sealed, err := hex.DecodeString(body)
 	aead, serr := sealer(key, side)
 	if err != nil || serr != nil || len(sealed) < aead.NonceSize() {
-		return Envelope{}, errWrongCode
+		return errWrongCode
 	}
 	plain, err := aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], nil)
 	if err != nil {
-		return Envelope{}, errWrongCode
+		return errWrongCode
 	}
+	if err := json.Unmarshal(plain, v); err != nil {
+		return errors.New("the other machine sent a malformed message")
+	}
+	return nil
+}
+
+// openEnvelope opens the other side's envelope and checks its proof.
+func openEnvelope(key []byte, side, body string) (Envelope, error) {
 	var env Envelope
-	if err := json.Unmarshal(plain, &env); err != nil {
-		return Envelope{}, errors.New("the other machine sent a malformed envelope")
+	if err := open(key, side, body, &env); err != nil {
+		return Envelope{}, err
 	}
 	pub, err := wire.DecodeKey(env.Key)
 	sig, serr := base64.StdEncoding.DecodeString(env.Proof)
@@ -291,10 +394,6 @@ func open(key []byte, side, body string) (Envelope, error) {
 	}
 	return env, nil
 }
-
-// peerSide is the other side's id, read off its key exchange: a mailbox
-// carries exactly two sides.
-func (p *Pairing) peerSide() string { return p.other }
 
 // Fail closes the mailbox the way that burns it, and returns err.
 func (p *Pairing) Fail(err error) error {

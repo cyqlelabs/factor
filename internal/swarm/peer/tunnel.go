@@ -32,6 +32,9 @@ type Tunnel struct {
 	// means the relay.
 	direct func(ctx context.Context, peer string) (net.Conn, error)
 
+	// life is how long an inbound connection may last; 0 is for good.
+	life time.Duration
+
 	mu      sync.Mutex
 	inbound map[string]map[net.Conn]bool
 }
@@ -41,7 +44,7 @@ type Tunnel struct {
 const keepalive = 15 * time.Second
 
 // NewTunnel serves handler to the members link brings in, and reaches them
-// through it.
+// through it. With no handler it reaches them and answers nobody.
 func NewTunnel(id *Identity, link *Link, member func(string) bool, handler http.Handler) *Tunnel {
 	t := &Tunnel{id: id, link: link, member: member, ln: newChanListener(id.ID),
 		inbound: map[string]map[net.Conn]bool{}}
@@ -56,6 +59,9 @@ func NewTunnel(id *Identity, link *Link, member func(string) bool, handler http.
 	}}
 	t.server = &http.Server{Handler: handler, HTTP2: h2, ReadHeaderTimeout: 30 * time.Second,
 		ConnState: t.track}
+	if handler == nil {
+		return t
+	}
 	if link != nil {
 		link.OnAccept(func(conn net.Conn, _ string) { t.Accept(conn) })
 	}
@@ -67,6 +73,10 @@ func NewTunnel(id *Identity, link *Link, member func(string) bool, handler http.
 func (t *Tunnel) SetDirect(dial func(ctx context.Context, peer string) (net.Conn, error)) {
 	t.direct = dial
 }
+
+// SetLife ends every inbound connection after d, so whoever is behind it has to
+// prove its key again to go on.
+func (t *Tunnel) SetLife(d time.Duration) { t.life = d }
 
 // Close stops serving.
 func (t *Tunnel) Close() {
@@ -142,7 +152,24 @@ func (t *Tunnel) CloseIdle() {
 
 // Accept serves one inbound connection from any path: pinned TLS first, then
 // HTTP/2 until it ends. A key the roster does not list fails the handshake.
-func (t *Tunnel) Accept(raw net.Conn) { t.ln.push(tls.Server(raw, t.id.ServerTLS(t.member))) }
+func (t *Tunnel) Accept(raw net.Conn) {
+	if t.life > 0 {
+		conn := raw
+		raw = &mortal{Conn: conn, end: time.AfterFunc(t.life, func() { _ = conn.Close() })}
+	}
+	t.ln.push(tls.Server(raw, t.id.ServerTLS(t.member)))
+}
+
+// mortal is a connection with a date to end at.
+type mortal struct {
+	net.Conn
+	end *time.Timer
+}
+
+func (m *mortal) Close() error {
+	m.end.Stop()
+	return m.Conn.Close()
+}
 
 // track keeps the open connections by the member they came from, so a
 // removal can close them.

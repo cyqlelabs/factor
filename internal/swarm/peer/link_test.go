@@ -20,7 +20,7 @@ import (
 func newRendezvous(t *testing.T) string {
 	t.Helper()
 	srv, err := rendezvous.New(rendezvous.Config{Data: filepath.Join(t.TempDir(), "store"), Create: true, WorkBits: 4,
-		RateBytes: 1 << 30, BurstBytes: 1 << 30})
+		RateBytes: 1 << 30, BurstBytes: 1 << 30, PerIPMinute: 1 << 20})
 	if err != nil {
 		t.Fatal(err)
 	}
