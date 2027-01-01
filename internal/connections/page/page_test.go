@@ -129,7 +129,8 @@ func connects(t *testing.T, p *phonetest.Phone, d *doortest.Door, tag, app strin
 func TestThePage(t *testing.T) {
 	h := site(t)
 	d := doortest.New(t, "Office", h)
-	p := phonetest.New(t, d.Rendezvous)
+	// The Factor may know the rendezvous by an address that this page cannot use.
+	p := phonetest.New(t, strings.Replace(d.Rendezvous, "127.0.0.1", "localhost", 1))
 
 	p.Open("")
 	p.Sees("Connect an app to your Factor")
