@@ -25,7 +25,7 @@ export CGO_ENABLED=0
 
 COVER_MIN := 90
 
-.PHONY: build build-all build-tiny install test test-race e2e cover vet fmt lint check hooks diagrams og site clean version version-next win-setup test-windows test-windows-race sign-release
+.PHONY: build build-all build-tiny install test test-race e2e cover vet fmt lint check hooks diagrams og site page clean version version-next win-setup test-windows test-windows-race sign-release
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/factor
@@ -128,6 +128,11 @@ og:
 # language at /<lang>/. Preview with: python3 -m http.server -d _site
 site:
 	node site/_tools/build.mjs
+
+# The page that AI apps' links open, in _page/. It connects through the rendezvous that
+# serves it, unless RENDEZVOUS=wss://… names another.
+page:
+	go run ./internal/connections/page/make -out _page $(if $(RENDEZVOUS),-rendezvous $(RENDEZVOUS))
 
 # Point git at the tracked hooks, so every commit lints first.
 hooks:

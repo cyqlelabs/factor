@@ -1,0 +1,114 @@
+@font-face {
+  font-family: "Atkinson Next";
+  src: url("{{atkinson.woff2}}") format("woff2");
+  font-weight: 200 800;
+  font-display: optional; /* text that moves as its font arrives moves Send as well */
+}
+
+:root {
+  --ground: #edf5fa;
+  --paper: #f9fcfe;
+  --ink: #0f2e44;
+  --ink-2: #3a586d;
+  --act: #0a2540;
+  --on-act: #f9fcfe;
+  --fill: #10325a;
+  --edge: #bcd3e0;
+  --warn: #7a4a00;
+  --warn-ground: #fbeecb;
+  --focus: #0369a1;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #071a2e;
+    --paper: #0a2540;
+    --ink: #e6f1f8;
+    --ink-2: #a4bfd2;
+    --act: #f2c75c;
+    --on-act: #071a2e;
+    --fill: #ffdf8c;
+    --edge: #24476a;
+    --warn: #f2c75c;
+    --warn-ground: #2b2a22;
+    --focus: #f2c75c;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  margin: 0 auto;
+  max-width: 36rem;
+  padding: max(20px, env(safe-area-inset-top)) 20px max(40px, env(safe-area-inset-bottom));
+  background: var(--ground);
+  color: var(--ink);
+  /* A face drawn so that 0 and O, or 1, l and I, cannot be taken for each other. */
+  font: 400 1.125rem/1.5 "Atkinson Next", system-ui, sans-serif;
+}
+header a { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 700; color: var(--ink-2); text-decoration: none; }
+h1 { margin: 28px 0 20px; font-size: clamp(1.75rem, 8vw, 2.25rem); line-height: 1.12; font-weight: 750; letter-spacing: -0.015em; text-wrap: balance; }
+h2 { margin: 0 0 4px; font-size: 1.25rem; line-height: 1.25; }
+p { margin: 0 0 12px; }
+section { margin-top: 32px; }
+section + section { padding-top: 24px; border-top: 1px solid var(--edge); }
+
+/* The request or the answer: whole, however long, so that Send is past the end of it. */
+.text {
+  margin: 0 0 20px;
+  padding: 18px 20px;
+  background: var(--paper);
+  border-left: 4px solid var(--focus);
+  font-size: 1.1875rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.who { font-size: 1.0625rem; }
+.small { color: var(--ink-2); font-size: 1rem; }
+button + .small { margin-top: 12px; }
+.problem { padding: 10px 14px; background: var(--warn-ground); color: var(--warn); }
+.number { margin: 8px 0 20px; font-size: clamp(5rem, 30vw, 8.5rem); line-height: 1; font-weight: 800; letter-spacing: 0.04em; font-variant-numeric: tabular-nums; }
+
+button {
+  display: block;
+  width: 100%;
+  min-height: 52px;
+  margin: 12px 0 0;
+  padding: 12px 20px;
+  border: 2px solid var(--act);
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+button:disabled { cursor: default; opacity: 0.55; }
+button.quiet { border-color: transparent; color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; padding-inline: 0; }
+button.send { border-color: var(--act); background: var(--act); color: var(--on-act); text-align: center; font-size: 1.25rem; }
+/* Filling up is how it says that it is not listening yet. */
+button.send:disabled { opacity: 1; background: linear-gradient(var(--act), var(--act)) left / 0 100% no-repeat transparent; color: var(--ink-2); }
+button.send.arming:disabled { animation: fill 1s linear forwards; }
+button.send[data-blocked]:disabled { animation: none; }
+@keyframes fill { to { background-size: 100% 100%; } }
+@media (prefers-reduced-motion: reduce) { button.send.arming:disabled { animation: none; } }
+.row button { margin-top: 8px; }
+
+label { display: block; margin: 0 0 14px; font-weight: 700; }
+input, textarea {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 12px 14px;
+  border: 2px solid var(--edge);
+  border-radius: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit; /* under 16px, an iPhone zooms in */
+  font-weight: 400;
+}
+textarea { margin: 20px 0 8px; resize: vertical; }
+::placeholder { color: var(--ink-2); opacity: 0.7; }
+details { margin-top: 28px; color: var(--ink-2); }
+summary { cursor: pointer; margin-bottom: 10px; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }

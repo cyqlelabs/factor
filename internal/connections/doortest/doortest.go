@@ -124,3 +124,12 @@ func (d *Door) Code() (string, <-chan Asked) {
 	}
 	return code, asked
 }
+
+// Remove has the user disconnect an agent.
+func (d *Door) Remove(name string) {
+	d.t.Helper()
+	ctx := tools.WithToolContext(context.Background(), tools.ToolContext{Channel: "telegram", ChatID: "1", Trigger: "user"})
+	if res := d.Tool().Execute(ctx, map[string]any{"action": "remove", "agent": name}); res.IsError {
+		d.t.Fatal(res.ForLLM)
+	}
+}
