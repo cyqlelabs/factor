@@ -86,10 +86,14 @@ func (r *Registry) DefinitionsFor(ctx context.Context) []provider.ToolDefinition
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	names := make([]string, 0, len(r.tools))
-	for n := range r.tools {
-		if !Withheld(ctx, n) {
-			names = append(names, n)
+	for n, t := range r.tools {
+		if Withheld(ctx, n) {
+			continue
 		}
+		if to := deferredTo(t); to != "" && r.tools[to] != nil && !Withheld(ctx, to) {
+			continue // looked up and run through that one
+		}
+		names = append(names, n)
 	}
 	sort.Strings(names)
 	defs := make([]provider.ToolDefinition, 0, len(names))
@@ -104,12 +108,40 @@ func (r *Registry) DefinitionsFor(ctx context.Context) []provider.ToolDefinition
 	return defs
 }
 
-// Execute runs a tool call end to end. It never panics and never returns nil.
+func deferredTo(t Tool) string {
+	if d, ok := t.(Deferred); ok {
+		return d.DeferredTo()
+	}
+	return ""
+}
+
+// Target is the call that a call comes down to: the one it carries, where the
+// tool it names is a Carrier, and itself otherwise.
+func (r *Registry) Target(name string, args map[string]any) (string, map[string]any) {
+	t, ok := r.Get(name)
+	if !ok {
+		return name, args
+	}
+	c, ok := t.(Carrier)
+	if !ok {
+		return name, args
+	}
+	to, inner := c.Carries(fitArgs(t.Parameters(), args))
+	if t, ok = r.Get(to); !ok {
+		return name, args
+	}
+	if _, ok = t.(Deferred); !ok {
+		return name, args
+	}
+	return to, inner
+}
+
 // ParallelSafe reports whether this call may run beside the others in its
 // batch. Anything that has not declared the capability is assumed unsafe: a
 // tool that does not say is a tool nobody has thought about, and the cost of
 // being wrong is a race rather than a slow turn.
 func (r *Registry) ParallelSafe(name string, args map[string]any) bool {
+	name, args = r.Target(name, args)
 	t, ok := r.Get(name)
 	if !ok {
 		return false
@@ -118,7 +150,11 @@ func (r *Registry) ParallelSafe(name string, args map[string]any) bool {
 	return ok && p.ParallelSafe(args)
 }
 
+// Execute runs a tool call end to end. It never panics and never returns nil.
 func (r *Registry) Execute(ctx context.Context, name string, args map[string]any) (result *Result) {
+	if to, inner := r.Target(name, args); to != name && !Withheld(ctx, name) {
+		name, args = to, inner
+	}
 	var tool Tool   // set once it has run
 	var note string // what it was asked and does not do
 	defer func() {
@@ -151,15 +187,15 @@ func (r *Registry) Execute(ctx context.Context, name string, args map[string]any
 		if len(unknown) > 0 {
 			err = fmt.Errorf("%w; %s", err, doesNotTake(name, unknown, schema))
 		}
-		return Errorf("invalid arguments for %s: %v", name, err)
+		return Errorf("invalid arguments for %s: %v%s", name, err, unseen(t, schema))
 	}
 	if len(unknown) > 0 {
 		// Something that acts is not run on half of what it was asked. What
 		// only looks may run, with the answer saying what it left out.
 		p, looks := t.(Parallel)
 		if looks = looks && p.ParallelSafe(args); !looks && !onlyRemarks(unknown) {
-			return Errorf("invalid arguments for %s: %s. Nothing was done; call it again without that, or do it another way",
-				name, doesNotTake(name, unknown, schema))
+			return Errorf("invalid arguments for %s: %s. Nothing was done; call it again without that, or do it another way%s",
+				name, doesNotTake(name, unknown, schema), unseen(t, schema))
 		}
 		note = "[" + doesNotTake(name, unknown, schema) + ", so this is the answer without it.]\n\n"
 	}

@@ -317,7 +317,17 @@ func (s MCPServer) IsEnabled() bool { return s.Enabled == nil || *s.Enabled }
 
 type MCPConfig struct {
 	Servers map[string]MCPServer `json:"servers,omitempty"`
+	// MaxSchemaTokens is how much of every request the definitions of MCP tools
+	// may take. Over it, the largest servers' tools are looked up when they are
+	// wanted. 0 means DefaultMCPSchemaTokens, and a negative number offers
+	// every tool outright, however many there are.
+	MaxSchemaTokens int `json:"max_schema_tokens,omitempty"`
 }
+
+// DefaultMCPSchemaTokens is about what Factor's own tools for the browser and
+// the desktop take together. One server can bring ten times as much, which is
+// most of agent.max_context_tokens gone before anybody has said a word.
+const DefaultMCPSchemaTokens = 6000
 
 type ToolsConfig struct {
 	Disabled                  []string `json:"disabled,omitempty"`

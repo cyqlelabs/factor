@@ -1257,14 +1257,17 @@ func (l *Loop) runTools(ctx context.Context, sessionKey string, tr *trace.Turn, 
 			outcomes[i] = toolOutcome{content: content}
 			return
 		}
-		l.emit(sessionKey, PhaseTool, call.Name)
+		// A tool reached through another is the one to name to whoever is
+		// watching and in the trace.
+		name, args := l.registry.Target(call.Name, call.Args)
+		l.emit(sessionKey, PhaseTool, name)
 		started := time.Now()
 		result := l.registry.Execute(ctx, call.Name, call.Args)
 		content := result.ForLLM
 		if result.IsError {
 			content = "ERROR: " + content
 		}
-		tr.Tool(call.Name, call.Args, time.Since(started), len(content), result.IsError, result.ForLLM)
+		tr.Tool(name, args, time.Since(started), len(content), result.IsError, result.ForLLM)
 		if ctx.Err() != nil {
 			// Cancelled while the tool was running: an error is then the
 			// cancellation, not a verdict on the tool. Anything else is what

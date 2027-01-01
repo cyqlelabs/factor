@@ -333,7 +333,7 @@ func TestAcceptingWhileARequestIsBuiltDoesNotLock(t *testing.T) {
 			m.mu.Lock()
 			m.held["notes"] = held
 			m.mu.Unlock()
-			m.offerApproval()
+			m.offer()
 			m.approve("notes", held)
 		}
 	}()

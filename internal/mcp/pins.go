@@ -84,6 +84,7 @@ func (m *Manager) settle(server string, specs []ToolSpec) (mount, held []ToolSpe
 	for _, spec := range specs {
 		old, ok := accepted[spec.Name]
 		if ok {
+			old.ReadOnly = spec.ReadOnly // what it says now: see ToolSpec
 			mount = append(mount, old)
 		}
 		if !ok || !same(old, spec) {
@@ -200,46 +201,38 @@ func describeHeld(server string, held []ToolSpec) (shown []ToolSpec, text string
 
 // approve puts definitions that were held to use.
 func (m *Manager) approve(server string, specs []ToolSpec) {
+	defer m.offer()
+	m.mountMu.Lock()
+	defer m.mountMu.Unlock()
 	m.pinMu.Lock()
 	m.accept(loadPins(), server, specs)
 	m.pinMu.Unlock()
 
 	m.mu.Lock()
-	client, names := m.clients[server], slices.Clone(m.toolNames[server])
+	s := m.servers[server]
 	m.held[server] = slices.DeleteFunc(slices.Clone(m.held[server]), func(spec ToolSpec) bool {
 		return slices.ContainsFunc(specs, func(taken ToolSpec) bool { return same(taken, spec) })
 	})
 	if len(m.held[server]) == 0 {
 		delete(m.held, server)
 	}
+	var mounted []ToolSpec
+	if s != nil {
+		mounted = slices.Clone(s.specs)
+	}
 	m.mu.Unlock()
-	if client != nil {
+	if s != nil {
+		for _, spec := range specs {
+			if at := slices.IndexFunc(mounted, func(old ToolSpec) bool { return old.Name == spec.Name }); at >= 0 {
+				mounted[at] = spec
+			} else {
+				mounted = append(mounted, spec)
+			}
+		}
 		// Not under the lock: the registry asks approveTool what it says while
 		// holding its own, and that takes this one.
-		names = m.mount(client, server, specs, names)
-		m.mu.Lock()
-		still := m.clients[server] == client
-		if still {
-			m.toolNames[server] = names
-		}
-		m.mu.Unlock()
-		if !still {
-			m.registry.Unregister(names...)
-		}
+		m.mount(s, mounted)
 	}
-	m.offerApproval()
-}
-
-// mount registers specs beside the tools already mounted, and returns them all.
-func (m *Manager) mount(client *Client, server string, specs []ToolSpec, names []string) []string {
-	for _, spec := range specs {
-		tool := &mcpTool{client: client, server: server, spec: spec}
-		m.registry.Register(tool)
-		if !slices.Contains(names, tool.Name()) {
-			names = append(names, tool.Name())
-		}
-	}
-	return names
 }
 
 // waiting names the servers whose new definitions are held.
@@ -247,16 +240,4 @@ func (m *Manager) waiting() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return slices.Sorted(maps.Keys(m.held))
-}
-
-// offerApproval keeps the approval tool out of every request that has no use
-// for it.
-func (m *Manager) offerApproval() {
-	m.offerMu.Lock()
-	defer m.offerMu.Unlock()
-	if len(m.waiting()) == 0 {
-		m.registry.Unregister(approveToolName)
-		return
-	}
-	m.registry.Register(&approveTool{m: m, agreements: m.agreements})
 }

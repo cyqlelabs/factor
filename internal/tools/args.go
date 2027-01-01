@@ -12,7 +12,8 @@ import (
 
 // Forwards marks a tool that hands its arguments on to somebody else's code,
 // an MCP server. An argument its schema does not declare is then the server's
-// to judge, unless the schema says that there are no others.
+// to judge, unless the schema says that there are no others or the model was
+// never shown it.
 type Forwards struct{}
 
 func (Forwards) forwardsArgs() {}
@@ -27,7 +28,7 @@ func unknownArgs(tool Tool, schema, args map[string]any) []string {
 		if allowed, _ := extra.(bool); allowed || extra != false {
 			return nil
 		}
-	} else if _, forwards := tool.(interface{ forwardsArgs() }); forwards {
+	} else if _, forwards := tool.(interface{ forwardsArgs() }); forwards && deferredTo(tool) == "" {
 		return nil
 	}
 	props, ok := schema["properties"].(map[string]any)
@@ -74,6 +75,19 @@ func doesNotTake(name string, unknown []string, schema map[string]any) string {
 		takes = "no arguments"
 	}
 	return fmt.Sprintf("%s has no argument called %s (it takes %s)", name, strings.Join(unknown, " or "), takes)
+}
+
+// unseen is the schema of a tool that the model was not offered, for the
+// refusal of a call to it: what was wrong is of little use without it.
+func unseen(tool Tool, schema map[string]any) string {
+	if deferredTo(tool) == "" {
+		return ""
+	}
+	data, err := json.Marshal(schema)
+	if err != nil {
+		return ""
+	}
+	return "\nIts arguments: " + string(data)
 }
 
 // fitArgs returns args with each value that its schema would refuse for its
