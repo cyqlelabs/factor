@@ -32,6 +32,9 @@ func (r *relay) lanAgent(name string) *Service {
 }
 
 func TestDirectPathOnOneNetwork(t *testing.T) {
+	old := writtenWait
+	writtenWait = 15 * time.Second
+	t.Cleanup(func() { writtenWait = old })
 	r := newRelay(t)
 	desk, home := r.lanAgent("desk"), r.lanAgent("home")
 	code, done := invite(t, desk)

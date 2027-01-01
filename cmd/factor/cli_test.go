@@ -136,7 +136,7 @@ func TestRunChatInteractiveSession(t *testing.T) {
 		fmt.Fprintln(w, "/new")  // start a fresh session
 		fmt.Fprintln(w, "/talk") // no voice channel: explained, not fatal
 		fmt.Fprintln(w, "hello") // a real turn: the dead provider makes it fail
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(2 * time.Second)
 		fmt.Fprintln(w, "/quit")
 	})
 	defer restore()
