@@ -14,6 +14,7 @@ import (
 
 	"github.com/cyqlelabs/factor/internal/swarm"
 	"github.com/cyqlelabs/factor/internal/swarm/wire"
+	"github.com/rogpeppe/go-internal/robustio"
 )
 
 // state is who was let in. It decides who may come in; the roster only tells the
@@ -132,7 +133,7 @@ func (b *book) update(edit func(*state) error) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, b.path); err != nil {
+	if err := robustio.Rename(tmp, b.path); err != nil {
 		return err
 	}
 	b.st = next
