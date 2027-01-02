@@ -262,7 +262,7 @@ func anAppOnAPhone(t *testing.T, direct bool) {
 	w.telegram.write("Disconnect it")
 	w.telegram.next(t, "the user", "It is gone.")
 	p.Open(request + "Still%20there%3F")
-	p.Sees("Office disconnected ChatGPT")
+	p.Sees("Office no longer lets ChatGPT in")
 	if len(w.model.when("Still there?")) > 0 {
 		t.Error("a request of an agent that was removed reached the model")
 	}
