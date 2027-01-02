@@ -223,16 +223,8 @@ func (s *Service) adopt(r *Roster, fromRendezvous bool) {
 		if v == confirm {
 			return nil
 		}
-		for _, id := range st.Roster.IDs() {
-			if !r.Has(id) {
-				removed = append(removed, id)
-			}
-		}
-		for _, id := range r.IDs() {
-			if !st.Roster.Has(id) && id != s.id.ID {
-				added = append(added, id)
-			}
-		}
+		removed = missing(st.Roster, r)
+		added = slices.DeleteFunc(missing(r, st.Roster), func(id string) bool { return id == s.id.ID })
 		st.Roster, st.Rendezvous, st.Joining = r, r.Home, ""
 		if !r.Has(s.id.ID) {
 			// Removed: the roster that says so is no swarm to belong to, and
@@ -245,6 +237,27 @@ func (s *Service) adopt(r *Roster, fromRendezvous bool) {
 		slog.Warn("swarm: refused a roster", "epoch", r.Epoch, "error", err)
 		return
 	}
+	s.changed(added, removed)
+	if alert != "" {
+		s.tell("Membership changes in the swarm are frozen: " + alert + ". The rendezvous may be lying or a removed " +
+			"member may be trying to fork the swarm. The last roster this agent trusted stays in force.")
+	}
+	s.learnNames()
+	s.exchangeReach()
+}
+
+// missing is the agents of one roster that the other does not have.
+func missing(of, in *Roster) (ids []string) {
+	for _, id := range of.IDs() {
+		if !in.Has(id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// changed does what goes with members that came and went.
+func (s *Service) changed(added, removed []string) {
 	s.cutOff(removed)
 	for _, id := range added {
 		s.note(activity.Connected, id, "")
@@ -252,18 +265,12 @@ func (s *Service) adopt(r *Roster, fromRendezvous bool) {
 	for _, id := range removed {
 		s.note(activity.Removed, id, "")
 	}
-	if alert != "" {
-		s.tell("Membership changes in the swarm are frozen: " + alert + ". The rendezvous may be lying or a removed " +
-			"member may be trying to fork the swarm. The last roster this agent trusted stays in force.")
-	}
 	if slices.Contains(removed, s.id.ID) {
 		s.tell("This agent has been removed from the swarm.")
 		// Out of every swarm, it is a key the rendezvous refuses; pairing
 		// again opens a new link.
 		s.disconnect()
 	}
-	s.learnNames()
-	s.exchangeReach()
 }
 
 // cutOff ends what removed members had running here and open to here.
