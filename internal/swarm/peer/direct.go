@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
+
+	"github.com/cyqlelabs/factor/internal/swarm/wire"
 )
 
 // A direct path is a WebRTC data channel, the one thing a web page can open to another
@@ -52,10 +54,7 @@ func (p *Path) Read(b []byte) (int, error) {
 		buf := make([]byte, 64<<10)
 		n, err := p.dc.Read(buf)
 		if err != nil {
-			if !errors.Is(err, os.ErrDeadlineExceeded) {
-				_ = p.Close()
-			}
-			return 0, err
+			return 0, p.ended(err)
 		}
 		p.rest = buf[:n]
 	}
@@ -69,11 +68,23 @@ func (p *Path) Write(b []byte) (int, error) {
 	for len(b) > 0 {
 		n := min(len(b), maxMessage)
 		if _, err := p.dc.Write(b[:n]); err != nil {
-			return sent, err
+			return sent, p.ended(err)
 		}
 		sent, b = sent+n, b[n:]
 	}
 	return sent, nil
+}
+
+// ended closes a path that broke, and says so as the rendezvous does of its own.
+func (p *Path) ended(err error) error {
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return err
+	}
+	_ = p.Close()
+	if err == io.EOF {
+		return err
+	}
+	return errors.New(wire.Left)
 }
 
 func (p *Path) Close() error {
