@@ -393,15 +393,19 @@
     });
   }
 
-  // The browser goes to an address's target before the pinned scenes have made the page
-  // longer, so a visitor from another page is taken there again once they have. On a
-  // reload it puts them back where they were.
+  // The browser scrolls to an address's target, or back to where a reader was, before
+  // the pinned scenes have made the page longer. So it is done again once they have.
   function arrive(grid, ST) {
+    var y = null;
+    try {
+      if (performance.getEntriesByType("navigation")[0].type !== "navigate") y = sessionStorage.getItem("factor-y");
+      addEventListener("pagehide", function () { sessionStorage.setItem("factor-y", scrollY); });
+    } catch (e) {}
     var target = document.getElementById(location.hash.slice(1));
-    if (!target || performance.getEntriesByType("navigation")[0].type !== "navigate") return;
+    if (y === null && !target) return;
     var go = function () {
       ST.refresh();
-      scrollTo(0, target.getBoundingClientRect().top + scrollY - (grid.rx + 60 + 8));
+      scrollTo(0, y === null ? target.getBoundingClientRect().top + scrollY - (grid.rx + 60 + 8) : +y);
     };
     if (document.readyState === "complete") setTimeout(go);
     else addEventListener("load", go);
