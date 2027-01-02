@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 
 	"github.com/cyqlelabs/factor/internal/agent"
@@ -96,11 +97,10 @@ func TestTappingSendsNothing(t *testing.T) {
 	p.Run("find Send", chromedp.Evaluate(`(() => { const r = document.querySelector("button.send").getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()`, &at))
 	p.Open("#" + tag + "/pay")
 	// Busy for longer than Send stays quiet, and handed the taps of all that time at its end.
-	p.Eval(`setTimeout(() => { for (const end = Date.now() + 6000; Date.now() < end;); globalThis.free = true; }, 50); 0`)
-	free := make(chan struct{})
+	p.Eval(`globalThis.busy = new Promise((free) => setTimeout(() => { for (const end = Date.now() + 6000; Date.now() < end;); free(1) }, 50)); 0`)
+	free := make(chan error, 1)
 	go func() {
-		defer close(free)
-		_ = chromedp.Run(p.Ctx, chromedp.Poll(`globalThis.free`, nil, chromedp.WithPollingInterval(20*time.Millisecond)))
+		free <- chromedp.Run(p.Ctx, chromedp.Evaluate(`busy`, nil, func(e *runtime.EvaluateParams) *runtime.EvaluateParams { return e.WithAwaitPromise(true) }))
 	}()
 	var taps sync.WaitGroup
 	for after := 0; after < 8; {
@@ -108,9 +108,15 @@ func TestTappingSendsNothing(t *testing.T) {
 		taps.Go(func() { _ = chromedp.Run(p.Ctx, chromedp.MouseClickXY(at[0], at[1])) })
 		time.Sleep(150 * time.Millisecond)
 		select {
-		case <-free:
-			after++
+		case err := <-free:
+			if err != nil {
+				t.Fatal(err)
+			}
+			after = 1
 		default:
+			if after > 0 {
+				after++
+			}
 		}
 	}
 	taps.Wait()

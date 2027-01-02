@@ -80,7 +80,12 @@ func (p *Phone) Run(what string, actions ...chromedp.Action) {
 	p.t.Helper()
 	ctx, cancel := context.WithTimeout(p.Ctx, 20*time.Second)
 	defer cancel()
-	if err := chromedp.Run(ctx, actions...); err != nil {
+	err := chromedp.Run(ctx, actions...)
+	for err != nil && strings.Contains(err.Error(), "Cannot find context") && ctx.Err() == nil { // it was between two pages
+		time.Sleep(20 * time.Millisecond)
+		err = chromedp.Run(ctx, actions...)
+	}
+	if err != nil {
 		var text string
 		_ = chromedp.Run(p.Ctx, chromedp.Evaluate(`document.body.innerText`, &text))
 		p.t.Fatalf("%s: %v\nthe page says: %s", what, err, text)
