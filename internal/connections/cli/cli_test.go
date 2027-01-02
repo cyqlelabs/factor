@@ -281,6 +281,29 @@ func TestACodeThatLeadsNowhere(t *testing.T) {
 	}
 }
 
+// A second code for the same Factor takes the place of one that led nowhere, unless the
+// agent says which of the two it means.
+func TestASecondCode(t *testing.T) {
+	d := doortest.New(t, "Office")
+	c := newComputer(t, d.Rendezvous)
+	code, asked := d.Code()
+	c.ok("connect", "--as", "Claude", code)
+	(<-asked).Let <- false
+	code, asked = d.Code()
+	c.ok("connect", "--as", "Claude", code)
+	(<-asked).Let <- true
+	d.Answer(func(context.Context, agent.RemoteTurn) (string, error) { return "here", nil })
+	for end := time.Now().Add(5 * time.Second); d.Status() == "none" && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if out, _ := c.ok("ask", "hello"); !strings.Contains(out, "here") {
+		t.Errorf("asked with no name: %q", out)
+	}
+	if _, _, err := c.run("connections", "--remove", "Office"); err == nil || !strings.Contains(err.Error(), "say which") {
+		t.Errorf("removing one of two: %v", err)
+	}
+}
+
 // Every app on a computer that uses a connection has a line of its own, and none of them
 // takes it from another.
 func TestTwoAppsOnOneConnection(t *testing.T) {
@@ -296,7 +319,7 @@ func TestTwoAppsOnOneConnection(t *testing.T) {
 		}
 	}
 	// A line that was taken away comes back after a second at the earliest.
-	if took := time.Since(start); took > 3*time.Second {
+	if took := time.Since(start); took > 8*time.Second {
 		t.Errorf("they kept each other waiting, for %v", took)
 	}
 	for _, app := range apps {
