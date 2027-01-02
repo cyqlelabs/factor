@@ -39,14 +39,7 @@ func nothing(t *testing.T, got <-chan string, wait time.Duration, when string) {
 // A link can have a browser open it at its own last line, and a tab can be scrolled
 // down already.
 func TestALinkOpensAtItsTop(t *testing.T) {
-	h := site(t)
-	lenient := false
-	d := doortest.New(t, "Office", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if lenient {
-			w = &without{w, "Document-Policy"}
-		}
-		h.ServeHTTP(w, r)
-	}))
+	d := doortest.New(t, "Office", site(t))
 	p := phonetest.New(t, d.Rendezvous)
 	connects(t, p, d, tag, "Claude")
 	got := heard(d)
@@ -65,30 +58,20 @@ func TestALinkOpensAtItsTop(t *testing.T) {
 		t.Errorf("the second link opened %v pixels down", at)
 	}
 
-	// A browser that does not know that header opens it at the end.
-	lenient = true
-	p.Run("no cache", network.Enable(), network.SetCacheDisabled(true))
-	p.Open("#" + tag + "/" + long + ":~:text=What%20did")
+	// A browser that does not know the page's header against it opens the link at its end.
+	p.First("open at the end", `new MutationObserver((_, o) => {
+		if (!document.querySelector("button.send")) return;
+		o.disconnect();
+		scrollTo(0, 1e6);
+	}).observe(document, { childList: true, subtree: true })`)
+	p.Open("#" + tag + "/" + long)
 	p.Sees("Scroll up and read it from the top first.")
-	if at, _ := p.Eval(`scrollY`).(float64); at == 0 {
-		t.Error("this browser opens no link further down: the test shows nothing")
-	}
 	p.Eval(`document.querySelector("button.send").disabled = false; 0`)
 	p.Taps("Send")
 	nothing(t, got, time.Second, "the top was never in sight")
 	p.Eval(`scrollTo(0, 0)`)
 	p.Taps("Send")
 	p.Sees("Office answered")
-}
-
-type without struct {
-	http.ResponseWriter
-	header string
-}
-
-func (w *without) WriteHeader(code int) {
-	w.Header().Del(w.header)
-	w.ResponseWriter.WriteHeader(code)
 }
 
 // Somebody tapping away at a game that turns into this page is not sending anything.

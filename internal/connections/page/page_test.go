@@ -438,20 +438,19 @@ func TestNothingIsSentUnread(t *testing.T) {
 // is downloaded twice.
 func TestTwoFactorsOfOneName(t *testing.T) {
 	h := site(t)
-	d := doortest.New(t, "Office", h)
-	p := phonetest.New(t, d.Rendezvous)
-	connects(t, p, d, tag, "Claude")
-
 	var mu sync.Mutex
 	var fetched []string
-	chromedp.ListenTarget(p.Ctx, func(ev any) {
-		if r, ok := ev.(*network.EventResponseReceived); ok && !r.Response.FromDiskCache && strings.HasPrefix(r.Response.URL, "http") {
-			mu.Lock()
-			fetched = append(fetched, r.Response.URL)
-			mu.Unlock()
-		}
-	})
-	p.Run("watch the network", network.Enable())
+	d := doortest.New(t, "Office", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		fetched = append(fetched, r.URL.Path)
+		mu.Unlock()
+		h.ServeHTTP(w, r)
+	}))
+	p := phonetest.New(t, d.Rendezvous)
+	connects(t, p, d, tag, "Claude")
+	mu.Lock()
+	fetched = nil
+	mu.Unlock()
 	connects(t, p, doortest.At(t, "office", d.Rendezvous), "abcdefghij", "ChatGPT")
 	p.Sees("This is not the office you connected on")
 	p.Open("#abcdefghij/hi")
