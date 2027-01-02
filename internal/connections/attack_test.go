@@ -86,6 +86,7 @@ func serving() (n int) {
 // agent may have only a few of them.
 func TestSilentConnectionsAreFew(t *testing.T) {
 	r := newRig(t, func(c *rendezvous.Config) { c.RateBytes, c.BurstBytes = 0, 0 })
+	r.svc.cfg.Direct = false // a path that opens meanwhile would be counted
 	claude, _ := r.connect("Claude")
 	evil, evilID := r.connect("Evil")
 	door, _ := wire.DecodeKey(evil.Factor.Key)
