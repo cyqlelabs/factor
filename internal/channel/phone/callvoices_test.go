@@ -214,6 +214,7 @@ func TestAVoiceThatIsNotReadInTime(t *testing.T) {
 func TestASlowMachineDoesNotKeepTheCallerWaitingForAName(t *testing.T) {
 	c, say, late := newCallVoices(t)
 	say(scripted{Late: true})
+	time.Sleep(voiceWait) // the reading may have begun after the question's wait did
 	close(late)
 	for deadline := time.Now().Add(10 * voiceWait); !c.slow.Load(); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {

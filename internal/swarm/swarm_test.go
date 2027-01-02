@@ -32,6 +32,15 @@ func init() {
 	peer.AttachWait = 500 * time.Millisecond
 }
 
+// waitsForAnswers keeps a slow machine from taking an answer for one that is still on
+// its way, in a test that is about the answer.
+func waitsForAnswers(t *testing.T) {
+	t.Helper()
+	old := writtenWait
+	writtenWait = 15 * time.Second
+	t.Cleanup(func() { writtenWait = old })
+}
+
 // fakeTurns stands in for the agent loop.
 type fakeTurns struct {
 	mu       sync.Mutex
