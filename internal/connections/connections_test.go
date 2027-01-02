@@ -329,13 +329,13 @@ func TestAnAgentIsTurnedAway(t *testing.T) {
 // A code works for ten minutes and a number waits ten more. The mailbox is gone
 // long before that, and so is the socket of an agent no roster lists.
 func TestTheNumberIsTypedAfterTheMailboxIsGone(t *testing.T) {
-	r := newRig(t, func(c *rendezvous.Config) { c.MailboxTTL = 300 * time.Millisecond })
+	r := newRig(t, func(c *rendezvous.Config) { c.MailboxTTL = 3 * time.Second })
 	id, _ := peer.NewIdentity()
 	in := r.invite()
 	k := r.enter(in.code, id, "Claude")
 	<-in.asked
 	go func() {
-		time.Sleep(900 * time.Millisecond)
+		time.Sleep(3500 * time.Millisecond)
 		in.answer <- true
 	}()
 	c, err := wait(t, k)

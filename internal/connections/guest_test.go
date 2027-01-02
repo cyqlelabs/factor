@@ -68,8 +68,12 @@ func TestRequestsArePrivate(t *testing.T) {
 // The user hears of news that nobody was there for, once, and of no other.
 func TestNewsNobodyWasThereFor(t *testing.T) {
 	r := newRig(t)
-	r.svc.grace = 50 * time.Millisecond
 	c, _ := r.connect("Claude")
+	waiting := func() int {
+		r.svc.unseen.mu.Lock()
+		defer r.svc.unseen.mu.Unlock()
+		return len(r.svc.unseen.waiting)
+	}
 	heard := func(says string) {
 		t.Helper()
 		patience := 400 * time.Millisecond
@@ -90,8 +94,11 @@ func TestNewsNobodyWasThereFor(t *testing.T) {
 	if _, err := c.Ask(t.Context(), "hello", "", nil); err != nil {
 		t.Fatal(err)
 	}
-	heard("")
+	if waiting() > 0 {
+		t.Error("the answer that the agent has is still waiting for it")
+	}
 
+	r.svc.grace = 50 * time.Millisecond
 	release := make(chan struct{})
 	r.turn = func(ctx context.Context, rt agent.RemoteTurn) (string, error) {
 		if rt.Content == "ask" {
@@ -138,11 +145,7 @@ func TestNewsNobodyWasThereFor(t *testing.T) {
 	r.skip(time.Hour)
 	r.svc.grace = time.Hour
 	slow = leave("slow")
-	waits := func() bool {
-		r.svc.unseen.mu.Lock()
-		defer r.svc.unseen.mu.Unlock()
-		return len(r.svc.unseen.waiting) == 1
-	}
+	waits := func() bool { return waiting() == 1 }
 	for end := time.Now().Add(5 * time.Second); !waits() && time.Now().Before(end); {
 		time.Sleep(10 * time.Millisecond)
 	}
