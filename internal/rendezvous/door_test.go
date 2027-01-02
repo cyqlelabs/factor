@@ -241,6 +241,71 @@ func TestLinkAtADoor(t *testing.T) {
 	}
 }
 
+// Every app on a computer that uses its key has a line of its own. A member of a swarm
+// has one, and the others go on while an old one of somebody's is being closed.
+func TestHowManyLinesAnAgentHas(t *testing.T) {
+	r := newRig(t)
+	factor, link, roster := door(t, r)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	agent, _ := peer.NewIdentity()
+	key := wire.EncodeKey(agent.Public)
+	lines := []*bare{r.bare(t, agent, "")}
+	lines[0].hears(wire.CtlWelcome)
+	next := roster.Next(factor, func(x *wire.Roster) { x.Add(key, wire.RoleGuest) })
+	if err := link.Commit(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	for range maxLines {
+		b := r.bare(t, agent, roster.Swarm)
+		b.hears(wire.CtlWelcome)
+		lines = append(lines, b)
+	}
+	select {
+	case <-lines[0].dead:
+	case <-ctx.Done():
+		t.Fatal("its oldest line was kept past the limit")
+	}
+	for i, b := range lines[1:] {
+		b.say(wire.Control{Type: wire.CtlPresence, Ref: "still"})
+		b.hears(`"ref":"still"`)
+		if n := strings.Count(b.heard(), factor.ID); n == 0 {
+			t.Errorf("line %d does not see the Factor", i)
+		}
+	}
+	if online, err := link.Presence(ctx); err != nil || len(online) != 2 {
+		t.Errorf("the Factor sees %v (%v), not itself and one agent", online, err)
+	}
+	if err := link.Commit(ctx, next.Next(factor, func(x *wire.Roster) { x.Remove(key) })); err != nil {
+		t.Fatal(err)
+	}
+	for i, b := range lines[1:] {
+		select {
+		case <-b.dead:
+		case <-ctx.Done():
+			t.Fatalf("line %d outlived the agent's access", i)
+		}
+	}
+
+	// This one answers nothing, as a socket whose network is gone.
+	dead, _, err := websocket.Dial(ctx, r.url+"/v1/agent", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hello, welcome wire.Control
+	_ = readJSON(ctx, dead, &hello)
+	_ = writeJSON(ctx, dead, wire.Control{Type: wire.CtlHello, Key: wire.EncodeKey(factor.Public), Sig: factor.SignHello(hello.Nonce), Swarm: roster.Swarm})
+	if err := readJSON(ctx, dead, &welcome); err != nil || welcome.Type != wire.CtlWelcome {
+		t.Fatal(welcome, err)
+	}
+	_, _, member, _ := pairOf(t, r)
+	r.online(t, factor, roster.Swarm)
+	start := time.Now()
+	if _, err := member.Presence(ctx); err != nil || time.Since(start) > time.Second {
+		t.Errorf("somebody else waited %v for the old line to close (%v)", time.Since(start), err)
+	}
+}
+
 func TestAnAgentAtADoorProvesItsKeyAgain(t *testing.T) {
 	r := newRig(t)
 	r.srv.cfg.ProveEvery = 100 * time.Millisecond
