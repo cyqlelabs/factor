@@ -266,6 +266,14 @@ func (s *Service) home() string {
 	return s.opts.Rendezvous
 }
 
+// page is where the links of AI apps open, or "" where they have nowhere to.
+func (s *Service) page() string {
+	if s.cfg.Page == "" && s.home() == config.DefaultRendezvous {
+		return config.DefaultPage + "/#"
+	}
+	return s.cfg.Page
+}
+
 // open is the link to the rendezvous, connected now if it was not.
 func (s *Service) open() *peer.Link {
 	s.mu.Lock()

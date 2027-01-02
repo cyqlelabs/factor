@@ -478,6 +478,10 @@ type HeartbeatConfig struct {
 // the address must stay served for as long as any such swarm lives.
 const DefaultRendezvous = "wss://rendezvous.fctr.app:8443"
 
+// DefaultPage is the page an AI app's links open where connections.page is blank. It
+// connects through DefaultRendezvous, and is of no use to an agent at another one.
+const DefaultPage = "https://go.fctr.app"
+
 // SwarmConfig joins this agent to a swarm: other Factor agents, on any
 // machine, that hand each other work over A2A (docs/swarm.md). It is on by
 // default, and an agent in no swarm opens no connection until it pairs.
@@ -532,7 +536,8 @@ type ConnectionsConfig struct {
 	// machine's address on the internet.
 	Direct bool `json:"direct"`
 	// Page is the address of the web page an AI app's links open, for an agent that can
-	// run nothing on the user's computer. Blank, only agents with a terminal connect.
+	// run nothing on the user's computer. Blank is DefaultPage, or none for an agent at
+	// a rendezvous of its own, where only agents with a terminal then connect.
 	Page string `json:"page,omitempty"`
 }
 
