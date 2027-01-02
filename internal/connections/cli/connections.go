@@ -294,7 +294,11 @@ func (b *Connections) status(ctx context.Context) ([]string, error) {
 		wg.Go(func() {
 			p, err := b.pass(ctx, c)
 			if err != nil {
-				out[i] = fmt.Sprintf("%s: %v", c.Label, err)
+				name := c.Label
+				if c.Number != "" {
+					name = c.As // what a Factor is called could be taken for another number to type
+				}
+				out[i] = fmt.Sprintf("%s: %v", name, err)
 				return
 			}
 			out[i] = fmt.Sprintf("%s: connected, %s, until %s", c.Label, p.Access, p.Until.Format("2006-01-02"))

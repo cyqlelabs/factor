@@ -25,7 +25,10 @@ function decode(text) {
 // An emoji may be held together by characters that are not seen, and is seen itself.
 const PICTURE = "(?!\\p{C})\\p{Extended_Pictographic}\\p{Emoji_Modifier}?\\uFE0F?";
 const EMOJI = new RegExp(`(?:${PICTURE}\\u200D)*${PICTURE}|[0-9#*]\\uFE0F\\u20E3`, "u");
-const UNSEEN = /[\p{C}\p{Default_Ignorable_Code_Point}\u2800\uFFFC\u{1D159}]/u;
+const BLANK = "\\p{C}\\p{Default_Ignorable_Code_Point}\\u2800\\uFFFC\\u{1D159}\\u{13441}\\u{13442}\\u{16FE4}";
+// Marks that strike a letter out, which is sent as if they were not there.
+const STRUCK = "\\u0334-\\u0338\\u20D2\\u20D3\\u20D8-\\u20DA\\u20E5\\u20E6\\u20EA\\u20EB";
+const UNSEEN = new RegExp(`[${BLANK}${STRUCK}]`, "u");
 const EITHER = new RegExp(`${EMOJI.source}|${UNSEEN.source}`, "gu");
 
 // clean leaves only what can be seen, and counts what it took out. Invisible
@@ -35,6 +38,7 @@ const EITHER = new RegExp(`${EMOJI.source}|${UNSEEN.source}`, "gu");
 function clean(text) {
   let hidden = 0;
   const seen = text
+    .normalize("NFC")
     .replace(/\r\n?|[\u2028\u2029]/g, "\n")
     .replace(EITHER, (c) => {
       if (c === "\n" || c === "\t" || EMOJI.test(c)) return c;
@@ -52,10 +56,18 @@ function clean(text) {
   return { text: seen, hidden };
 }
 
-// label makes one short line of a name somebody else wrote, so that it says little
+// mixed reports whether text goes from left to right in one place and from right to left
+// in another, where what is seen first need not be what is sent first.
+const LEFTWARD = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFE\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/gu;
+function mixed(text) {
+  const rest = text.replace(LEFTWARD, "");
+  return rest !== text && /\p{L}/u.test(rest);
+}
+
+// label makes one short line of what somebody else wrote, so that it says little
 // beside what the page says.
-function label(text) {
-  return [...clean(text).text.replace(/["“”]/g, "").replace(/\s+/g, " ")].slice(0, 40).join("").trim();
+function label(text, most = 40) {
+  return [...clean(text).text.replace(/["“”]/g, "").replace(/\s+/g, " ")].slice(0, most).join("").trim();
 }
 
 // writeLink is the address an app writes a request into.

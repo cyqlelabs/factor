@@ -64,9 +64,10 @@ func Handler(dir string) (http.Handler, error) {
 		defer f.Close()
 		h.Set("Content-Type", kind)
 		h.Set("Vary", "Accept-Encoding")
-		h.Set("Cache-Control", "no-cache")
+		// no-transform: what stands between may not put a script of its own in the page.
+		h.Set("Cache-Control", "no-cache, no-transform")
 		if Named.MatchString(name) {
-			h.Set("Cache-Control", "public, max-age=31536000, immutable")
+			h.Set("Cache-Control", "public, max-age=31536000, immutable, no-transform")
 		}
 		if strings.HasSuffix(f.Name(), ".gz") {
 			h.Set("Content-Encoding", "gzip")

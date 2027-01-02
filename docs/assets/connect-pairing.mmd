@@ -14,4 +14,7 @@ sequenceDiagram
     F-->>U: "Claude wants to connect. What number do you see?"
     U->>F: 7120
     F->>F: admit as a guest
-    F-->>P: connected
+    F-->>U: Claude is connected
+    F-->>P: let in
+    P-->>U: "Did your Factor take 7120?"
+    U->>P: Yes

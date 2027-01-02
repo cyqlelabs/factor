@@ -14,7 +14,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/cyqlelabs/factor/internal/swarm"
+	"github.com/cyqlelabs/factor/internal/swarm/peer"
 	"github.com/cyqlelabs/factor/internal/swarm/wire"
 	"github.com/rogpeppe/go-internal/robustio"
 )
@@ -51,7 +51,7 @@ func (s state) keys(now time.Time) map[string]bool {
 // digits in it, which the user could take for the number to type, and not what
 // another agent goes by, nor one of those the user is being asked about.
 func (s state) name(raw string, asked map[string]bool) string {
-	name := swarm.CleanName(strings.Map(func(r rune) rune {
+	name := peer.CleanName(strings.Map(func(r rune) rune {
 		if unicode.IsNumber(r) {
 			return -1
 		}

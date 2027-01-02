@@ -114,7 +114,7 @@ func TestServing(t *testing.T) {
 func guarded(t *testing.T, r *http.Response) {
 	t.Helper()
 	for name, want := range map[string]string{
-		"Cache-Control": "no-cache", "Content-Security-Policy": "frame-ancestors 'none'", "X-Frame-Options": "DENY",
+		"Cache-Control": "no-cache, no-transform", "Content-Security-Policy": "frame-ancestors 'none'", "X-Frame-Options": "DENY",
 		"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cross-Origin-Opener-Policy": "same-origin",
 		"Document-Policy": "force-load-at-top", "Content-Type": "text/html; charset=utf-8",
 	} {
@@ -191,7 +191,15 @@ func connects(t *testing.T, p *phonetest.Phone, d *doortest.Door, tag, app strin
 	}
 	p.Sees(a.Number)
 	a.Let <- true
+	took(p, a.Number)
 	p.Sees(app + " is connected to")
+}
+
+// took is the user saying that their Factor took the number.
+func took(p *phonetest.Phone, number string) {
+	p.Sees("Did your Factor take this number?")
+	p.Sees(number)
+	p.Taps("Yes, it took it")
 }
 
 func TestThePage(t *testing.T) {
@@ -268,6 +276,11 @@ func TestComingBack(t *testing.T) {
 	p.Open(link)
 	p.Sees(a.Number)
 	a.Let <- true
+	p.Sees("Did your Factor take this number?")
+	p.Open("")
+	p.Sees("Did your Factor take this number?")
+	p.Open("#" + tag + "/hi")
+	took(p, a.Number)
 	p.Sees("Claude is connected to Office")
 
 	release := make(chan struct{})
@@ -336,7 +349,7 @@ func TestTheNumberIsTypedElsewhere(t *testing.T) {
 	time.Sleep(3 * time.Second) // past the page's next look
 	a.Let <- true
 	p.Eval(`hide(false)`)
-	p.Sees("Claude is connected to Office")
+	p.Sees("Did your Factor take this number?")
 }
 
 // A Factor that is asleep when the page comes back, long after, may have let it in.
@@ -356,9 +369,9 @@ func TestAFactorThatDoesNotAnswer(t *testing.T) {
 	}
 	d.Close()
 	p.Open("")
-	p.Sees("Office does not answer")
+	p.Sees("Your Factor does not answer")
 	p.Taps("Try again")
-	p.Sees("Office does not answer")
+	p.Sees("Your Factor does not answer")
 	if n := p.Eval(`all().then((l) => l.length)`); n != 1.0 {
 		t.Errorf("the browser keeps %v connections", n)
 	}
@@ -483,6 +496,8 @@ func TestTwoFactorsOfOneName(t *testing.T) {
 	if all := p.Sees("office, as ChatGPT"); strings.Contains(all, "as Claude") {
 		t.Errorf("still listed: %s", all)
 	}
+	// The one that is gone is still the one that was here first.
+	p.Sees("This is not the office you connected on")
 }
 
 // The page can be somewhere else than the rendezvous, and is then tied to the one it

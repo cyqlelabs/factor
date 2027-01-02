@@ -151,8 +151,9 @@ func (c *Commands) connect(ctx context.Context, args []string) error {
 
 // typeIt says what has to happen to the number, and who does it.
 func typeIt(c *Connection) string {
-	return fmt.Sprintf("The user has to type %s into %s, in the chat it asks them in. Only they can: show them the number. "+
-		"They have %d minutes.", c.Number, c.Name, int(peer.CodeTTL.Minutes()))
+	return fmt.Sprintf("The user has to type %s into their Factor, in the chat it asks them in. Only they can: show them the number. "+
+		"They have %d minutes. If their Factor does not take it, or asks for none, the code came from somebody else's Factor: disconnect.",
+		c.Number, int(peer.CodeTTL.Minutes()))
 }
 
 func (c *Commands) ask(ctx context.Context, args []string) error {

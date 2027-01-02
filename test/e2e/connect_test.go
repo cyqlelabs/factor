@@ -236,6 +236,7 @@ func anAppOnAPhone(t *testing.T, direct bool) {
 	p.Taps("Connect")
 	shown := number.FindString(p.Sees("Type this number into your Factor"))
 	w.lets("ChatGPT", shown)
+	p.Taps("Yes, it took it")
 	p.Sees("ChatGPT is connected to")
 
 	if got := direct && p.GoesDirect(); got != direct {
