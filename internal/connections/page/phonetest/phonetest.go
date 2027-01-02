@@ -51,6 +51,10 @@ func New(t *testing.T, at string) *Phone {
 			t.Logf("thrown: %s", ev.ExceptionDetails.Error())
 		case *log.EventEntryAdded:
 			t.Logf("browser: %s %s", ev.Entry.Text, ev.Entry.URL)
+			// It drops what came before a goodbye that is said twice, like why.
+			if strings.Contains(ev.Entry.Text, "Close received after close") {
+				t.Error("the rendezvous said goodbye twice")
+			}
 		}
 	})
 	p := &Phone{t: t, Ctx: ctx, At: strings.Replace(at, "ws", "http", 1)}

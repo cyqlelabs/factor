@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"nhooyr.io/websocket"
+	"github.com/coder/websocket"
 )
 
 // carrier is Telnyx: the REST commands Factor sends it, the signed webhooks it
