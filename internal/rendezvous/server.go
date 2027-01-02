@@ -223,14 +223,14 @@ func (s *Server) admitIP(r *http.Request) bool {
 	return true
 }
 
+// clientIP is the address a request comes from, or "" behind a proxy that did not say:
+// everybody would seem to be at the proxy's own, and so on one network.
 func (s *Server) clientIP(r *http.Request) string {
 	if s.cfg.TrustProxy {
 		// The proxy's own entry is the last one: a proxy that adds a header
 		// line rather than extending the client's leaves a forged one first.
-		if fwd := r.Header.Values("X-Forwarded-For"); len(fwd) > 0 {
-			parts := strings.Split(fwd[len(fwd)-1], ",")
-			return strings.TrimSpace(parts[len(parts)-1])
-		}
+		fwd := strings.Join(r.Header.Values("X-Forwarded-For"), ",")
+		return strings.TrimSpace(fwd[strings.LastIndex(fwd, ",")+1:])
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
