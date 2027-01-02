@@ -141,7 +141,7 @@
     var note = $("[data-dl-note]");
     if (note) note.innerHTML = os === "win" ? t("dl.note.win") : file ? t("dl.note.unix", { file: file }) : t("dl.note.any");
     var tab = { linux: "tab-linux", mac: "tab-mac", win: "tab-win" }[os];
-    if (tab) select($("#" + tab));
+    if (tab && $("#" + tab)) select($("#" + tab));
   }
 
   function select(tab) {
@@ -196,7 +196,8 @@
     sel.value = root.getAttribute("data-lang") || "en";
     sel.addEventListener("change", function () {
       try { localStorage.setItem("factor-lang", sel.value); } catch (e) {}
-      location.href = sel.value === "en" ? "/" : "/" + sel.value + "/";
+      var page = location.pathname.replace(/^\/[a-z]{2}(?=\/)/, "");
+      location.href = (sel.value === "en" ? "" : "/" + sel.value) + page;
     });
   }
 
@@ -280,6 +281,13 @@
   }
 
   function motion(grid) {
+    // Only the homepage is choreographed.
+    if (!$(".hero-title")) {
+      root.classList.remove("pending");
+      cellRefs(grid, new Map());
+      addEventListener("resize", function () { cellRefs(grid, new Map()); });
+      return;
+    }
     screenLabels();
     bars($(".voice-you .bars"), 56, 7);
     bars($(".voice-guest .bars"), 56, 23);

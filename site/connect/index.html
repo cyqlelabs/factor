@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en" data-lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title data-i18n="c.meta.title">Connect Claude, ChatGPT or Gemini to your Factor</title>
+<meta name="description" data-i18n-attr="content:c.meta.desc" content="Let Claude, ChatGPT, Gemini, Codex or any other AI agent ask your own Factor: with a code, four digits, and only the access you give it. Encrypted end to end, with no port to open.">
+<meta name="theme-color" content="#EDF5FA">
+<link rel="canonical" href="https://fctr.app/connect/">
+<link rel="alternate" hreflang="en" href="https://fctr.app/connect/">
+<link rel="alternate" hreflang="es" href="https://fctr.app/es/connect/">
+<link rel="alternate" hreflang="pt-BR" href="https://fctr.app/pt/connect/">
+<link rel="alternate" hreflang="fr" href="https://fctr.app/fr/connect/">
+<link rel="alternate" hreflang="de" href="https://fctr.app/de/connect/">
+<link rel="alternate" hreflang="ja" href="https://fctr.app/ja/connect/">
+<link rel="alternate" hreflang="zh-Hans" href="https://fctr.app/zh/connect/">
+<link rel="alternate" hreflang="x-default" href="https://fctr.app/connect/">
+<link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/assets/mark-180.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Factor">
+<meta property="og:url" content="https://fctr.app/connect/">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="es_ES">
+<meta property="og:locale:alternate" content="pt_BR">
+<meta property="og:locale:alternate" content="fr_FR">
+<meta property="og:locale:alternate" content="de_DE">
+<meta property="og:locale:alternate" content="ja_JP">
+<meta property="og:locale:alternate" content="zh_CN">
+<meta property="og:title" data-i18n-attr="content:c.meta.title" content="Connect Claude, ChatGPT or Gemini to your Factor">
+<meta property="og:description" data-i18n-attr="content:c.meta.desc" content="Let Claude, ChatGPT, Gemini, Codex or any other AI agent ask your own Factor: with a code, four digits, and only the access you give it. Encrypted end to end, with no port to open.">
+<meta property="og:image" content="https://fctr.app/assets/og-en.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" data-i18n-attr="content:og.alt" content="Factor. Lives on your machine. Answers the phone.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/atkinson.woff2" as="font" type="font/woff2" crossorigin>
+<script src="/js/lang.js"></script>
+<link rel="stylesheet" href="/css/site.css">
+<script defer src="/js/i18n.js"></script>
+<script defer src="/js/main.js"></script>
+</head>
+<body>
+<a class="skip" href="#main" data-i18n="nav.skip">Skip to content</a>
+
+<svg width="0" height="0" class="sprite" aria-hidden="true">
+  <symbol id="i-term" viewBox="0 0 24 24"><path d="M4 6l6 6-6 6M12 18h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"/></symbol>
+  <symbol id="i-plane" viewBox="0 0 24 24"><path d="M21 4L3 11l6 2.5L19 7l-8 8v5l3.2-3.6L18 19z" fill="currentColor"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><path d="M6.6 3h3l1.6 4.5-2.1 1.6a11 11 0 005.8 5.8l1.6-2.1L21 14.4v3A2.6 2.6 0 0118.4 20 15.4 15.4 0 014 5.6 2.6 2.6 0 016.6 3z" fill="currentColor"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5l5 5 5-5M4 20h16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 2.8l2.8 6 6.5.7-4.9 4.4 1.4 6.4L12 17l-5.8 3.3 1.4-6.4-4.9-4.4 6.5-.7z" fill="currentColor"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><path d="M8 8h11v12H8zM5 16V4h11" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5" fill="none" stroke="currentColor" stroke-width="2.4"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" fill="currentColor"/><path d="M8 10.5V8a4 4 0 018 0v2.5" fill="none" stroke="currentColor" stroke-width="2.2"/></symbol>
+  <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16.5 8.5a5 5 0 010 7M19 6a8.5 8.5 0 010 12" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="mark" viewBox="0 0 512 512"><circle cx="256" cy="256" r="256" fill="url(#plate)"/><g fill="#fff" transform="translate(12.8 12.8) scale(.95)"><circle cx="256" cy="103" r="38.25"/><path d="M150.25 172.75h211.5V202l-38.25 38.25H150.25z"/><path d="M150.25 271.75h211.5V301l-38.25 38.25H214.75v108h-42.75l-21.75-21.75z"/></g></symbol>
+  <defs><linearGradient id="plate" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0ea5e9"/><stop offset="1" stop-color="#0369a1"/></linearGradient></defs>
+</svg>
+
+<!-- The page is one battleship sheet, the way Factor sees a screen: columns
+     lettered across the top, rows numbered down the side, and the cell under
+     the pointer named in the corner. -->
+<div class="sheet" aria-hidden="true"><div class="sheet-cell"></div></div>
+<div class="ruler ruler-x" aria-hidden="true"></div>
+<div class="ruler ruler-y" aria-hidden="true"></div>
+<div class="readout mono" aria-hidden="true"><span data-i18n="grid.cell">cell</span> <b>A1</b></div>
+
+<header class="nav">
+  <a class="brand" href="/" aria-label="Factor">
+    <svg class="brand-mark" viewBox="0 0 512 512" aria-hidden="true"><use href="#mark"/></svg>
+    <span>Factor</span>
+  </a>
+  <nav class="nav-links" data-i18n-attr="aria-label:nav.label" aria-label="Primary">
+    <a href="/#reach" data-i18n="nav.how">How it works</a>
+    <a href="/#swarm" data-i18n="nav.swarm">Swarm</a>
+    <a href="/connect/" aria-current="page" data-i18n="nav.connect">Connect</a>
+    <a href="/#honest" data-i18n="nav.why">Why trust it</a>
+    <a href="https://github.com/cyqlelabs/factor#readme" data-i18n="nav.docs">Docs</a>
+  </nav>
+  <div class="nav-end">
+    <label class="lang">
+      <span class="sr-only" data-i18n="nav.lang">Language</span>
+      <select id="lang">
+        <option value="en">English</option>
+        <option value="es">Español</option>
+        <option value="pt">Português</option>
+        <option value="fr">Français</option>
+        <option value="de">Deutsch</option>
+        <option value="ja">日本語</option>
+        <option value="zh">简体中文</option>
+      </select>
+    </label>
+    <a class="btn btn-small" href="/#install" data-i18n="nav.install">Install</a>
+  </div>
+</header>
+
+<main id="main">
+
+<!-- HERO: the flight -->
+<section class="c-hero">
+  <div class="wrap c-grid">
+    <div>
+      <p class="eyebrow mono" data-i18n="c.eyebrow">For Claude, ChatGPT, Gemini, Codex and the rest</p>
+      <h1 class="display c-title" data-i18n="c.title">Let Claude ask your Factor.</h1>
+      <p class="lead" data-i18n="c.lead">Factor is an AI agent that lives on your own computer, with your files and tools. You're on a plane, and the numbers are at the office: give Claude a code, type four digits into Factor, and Claude can ask for them.</p>
+      <div class="cta">
+        <a class="btn btn-primary" href="#phone"><svg aria-hidden="true"><use href="#i-phone"/></svg><span data-i18n="c.cta.phone">Connect on a phone</span></a>
+        <a class="btn btn-ghost" href="#computer"><svg aria-hidden="true"><use href="#i-term"/></svg><span data-i18n="c.cta.computer">Connect on a computer</span></a>
+      </div>
+      <p class="fine" data-i18n-html="c.note">No Factor yet? <a href="/#install">Install it first</a>: it is one file. There is no connector to approve and no port to open.</p>
+    </div>
+    <div class="thread" aria-hidden="true">
+      <p class="msg msg-you" data-i18n-html="c.m1">Connect with my Factor at the office. The code is <span class="mono">47-3829-1506</span>.</p>
+      <p class="msg msg-bot"><span class="tag mono">Claude</span><span data-i18n-html="c.m2">Tap to connect: <u>go.fctr.app</u></span></p>
+      <div class="c-number"><span data-i18n="c.m3">Type this number into your Factor</span><b class="display">7120</b></div>
+      <p class="msg msg-you"><span class="tag mono" data-i18n="c.to">to Factor</span>7120</p>
+      <p class="msg msg-bot"><span class="tag mono">Factor</span><span data-i18n="c.m4">Claude is connected. It may ask me things and search the web.</span></p>
+      <p class="msg msg-you"><span class="tag mono" data-i18n="c.to">to Factor</span><span data-i18n="c.m5">It may read the invoices folder too.</span></p>
+    </div>
+  </div>
+</section>
+
+<!-- PHONE -->
+<section class="c-sec" id="phone">
+  <div class="wrap c-split">
+    <div>
+      <p class="eyebrow mono"><span class="cellref" data-cellref></span><span data-i18n="c.phone.eyebrow">On a phone</span></p>
+      <h2 class="display h2" data-i18n="c.phone.title">The app writes. You press Send.</h2>
+      <p class="lead" data-i18n="c.phone.lead">AI apps can't open a connection to your computer, but every one of them can write a link. Tap it, and your phone's browser delivers the request.</p>
+      <p class="fine" data-i18n="c.phone.fine">Opening a link sends nothing. The page shows the whole request first and waits for you.</p>
+    </div>
+    <ol class="c-steps">
+        <li><p data-i18n-html="c.p1"><b>Get a code.</b> Tell Factor “let an app connect”, on Telegram or wherever you talk to it. It answers with a note to copy.</p></li>
+        <li><p data-i18n-html="c.p2"><b>Paste the note</b> into Claude, ChatGPT, Gemini or another AI app, and tap the link it writes.</p></li>
+        <li><p data-i18n-html="c.p3"><b>Type the four digits</b> on the page into your chat with Factor. Back on the page, confirm that your Factor took them.</p></li>
+        <li><p data-i18n-html="c.p4"><b>Say what it may use.</b> It can ask and search the web from the start. For more, tell Factor: “Claude may read the invoices folder.”</p></li>
+        <li><p data-i18n-html="c.p5"><b>Ask away.</b> The app writes each request as a link. Read it, press Send, and copy the answer back to the app.</p></li>
+    </ol>
+  </div>
+</section>
+
+<!-- COMPUTER -->
+<section class="install dark c-sec" id="computer">
+  <div class="wrap install-grid">
+    <div class="install-copy">
+      <p class="eyebrow mono"><span class="cellref" data-cellref></span><span data-i18n="c.pc.eyebrow">On a computer</span></p>
+      <h2 class="display h2" data-i18n="c.pc.title">One line, then just ask.</h2>
+      <p class="lead" data-i18n-html="c.pc.lead">Agents that run on your computer talk to Factor themselves. They need the <a href="/#install">factor file</a> there, and nothing set up. Then add it to your agent:</p>
+      <div class="tabs" role="tablist" data-i18n-attr="aria-label:c.pc.agent" aria-label="Your agent">
+        <button role="tab" id="tab-claude" aria-controls="pane-claude" aria-selected="true">Claude Code</button>
+        <button role="tab" id="tab-codex" aria-controls="pane-codex" aria-selected="false" tabindex="-1">Codex</button>
+        <button role="tab" id="tab-gemini" aria-controls="pane-gemini" aria-selected="false" tabindex="-1">Gemini CLI</button>
+        <button role="tab" id="tab-qwen" aria-controls="pane-qwen" aria-selected="false" tabindex="-1">Qwen Code</button>
+        <button role="tab" id="tab-mcp" aria-controls="pane-mcp" aria-selected="false" tabindex="-1" data-i18n="c.pc.other">Others</button>
+      </div>
+      <div class="pane" role="tabpanel" id="pane-claude" aria-labelledby="tab-claude">
+        <div class="code"><pre class="mono" tabindex="0"><code>claude mcp add --scope user factor -- factor ask --mcp</code></pre><button class="copy" type="button" data-i18n-attr="aria-label:copy.label" aria-label="Copy commands"><svg aria-hidden="true"><use href="#i-copy"/></svg></button></div>
+      </div>
+      <div class="pane" role="tabpanel" id="pane-codex" aria-labelledby="tab-codex" hidden>
+        <div class="code"><pre class="mono" tabindex="0"><code>codex mcp add factor -- factor ask --mcp</code></pre><button class="copy" type="button" data-i18n-attr="aria-label:copy.label" aria-label="Copy commands"><svg aria-hidden="true"><use href="#i-copy"/></svg></button></div>
+      </div>
+      <div class="pane" role="tabpanel" id="pane-gemini" aria-labelledby="tab-gemini" hidden>
+        <div class="code"><pre class="mono" tabindex="0"><code>gemini mcp add --scope user factor factor ask --mcp</code></pre><button class="copy" type="button" data-i18n-attr="aria-label:copy.label" aria-label="Copy commands"><svg aria-hidden="true"><use href="#i-copy"/></svg></button></div>
+      </div>
+      <div class="pane" role="tabpanel" id="pane-qwen" aria-labelledby="tab-qwen" hidden>
+        <div class="code"><pre class="mono" tabindex="0"><code>qwen mcp add --scope user factor factor ask --mcp</code></pre><button class="copy" type="button" data-i18n-attr="aria-label:copy.label" aria-label="Copy commands"><svg aria-hidden="true"><use href="#i-copy"/></svg></button></div>
+      </div>
+      <div class="pane" role="tabpanel" id="pane-mcp" aria-labelledby="tab-mcp" hidden>
+        <div class="code"><pre class="mono" tabindex="0"><code>factor ask --mcp</code></pre><button class="copy" type="button" data-i18n-attr="aria-label:copy.label" aria-label="Copy commands"><svg aria-hidden="true"><use href="#i-copy"/></svg></button></div>
+        <p class="alt" data-i18n-html="c.pc.mcp">For any app that runs MCP servers on your computer: the command is <code>factor</code>, and its arguments are <code>ask --mcp</code>. An agent with a terminal can also run <code>factor connect</code> and <code>factor ask</code> without it.</p>
+      </div>
+      <p class="fine c-after" data-i18n="c.pc.after">Ask Factor for a code, and tell your agent to connect with it. It shows you four digits to type into Factor.</p>
+    </div>
+    <div class="wizard c-term" aria-hidden="true">
+      <div class="frag-bar"><i></i><i></i><i></i><span class="mono">claude</span></div>
+      <div class="thread">
+        <p class="ln ln-you" data-i18n-html="c.t1">Connect with my Factor: <span class="mono">47-3829-1506</span></p>
+        <p class="ln ln-bot" data-i18n-html="c.t2">Type <b>7120</b> into your Factor.</p>
+        <p class="ln ln-you" data-i18n="c.t3">Done. How much did we invoice in March?</p>
+        <p class="ln ln-tool mono" data-i18n="c.t4">factor ask “How much did we invoice in March?”</p>
+        <p class="ln ln-bot" data-i18n="c.t5">Your Factor says $48,200, over 31 invoices.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ACCESS -->
+<section class="honest" id="access">
+  <div class="wrap">
+    <p class="eyebrow mono"><span class="cellref" data-cellref></span><span data-i18n="c.acc.eyebrow">What it may do</span></p>
+    <h2 class="display h2" data-i18n="c.acc.title">It gets what you give it.</h2>
+    <div class="ledger">
+      <div class="row"><p class="fig display">4</p><div><h3 data-i18n="c.r1.h">Digits to get in</h3><p data-i18n="c.r1.p">Only the number on the agent's screen, typed by you into Factor's chat, lets it in. A leaked code isn't enough, and neither is a “yes”.</p></div></div>
+      <div class="row"><p class="fig display">3</p><div><h3 data-i18n="c.r2.h">Things to start with</h3><p data-i18n="c.r2.p">It may ask questions, search the web and keep a memory of its own. Your notes, your memory and your other machines stay out of its reach. Folders and tools come one at a time, when you say so.</p></div></div>
+      <div class="row"><p class="fig display">30</p><div><h3 data-i18n="c.r3.h">Days, then it ends</h3><p data-i18n="c.r3.p">Extend it before then if you want it to stay. “Disconnect Claude” ends it at once.</p></div></div>
+      <div class="row"><p class="fig display">$1</p><div><h3 data-i18n="c.r4.h">A day, each</h3><p data-i18n="c.r4.p">An agent's requests stop for the day once they have cost a dollar. You can set another limit for each one.</p></div></div>
+      <div class="row"><p class="fig display">***</p><div><h3 data-i18n="c.r5.h">Private details come out</h3><p data-i18n="c.r5.p">Emails, phone numbers, cards, ID numbers and secrets are taken out of every answer. Names and addresses have no shape to match, so they can get through.</p></div></div>
+    </div>
+  </div>
+</section>
+
+<!-- COMPANIES -->
+<section class="install dark c-firm" id="companies">
+  <div class="wrap">
+    <p class="eyebrow mono"><span class="cellref" data-cellref></span><span data-i18n="c.co.eyebrow">For companies</span></p>
+    <h2 class="display h2" data-i18n="c.co.title">Your relay. Your page. Your record.</h2>
+    <ul class="facts swarm-facts">
+      <li data-i18n-html="c.f1"><b>Run it yourself.</b> The relay and the page come in the same factor file. Put them on a server of yours, at your own address.</li>
+      <li data-i18n-html="c.f2"><b>Sealed end to end.</b> Both ends speak mutual TLS with pinned keys, directly where the network allows it. The relay passes bytes it can't read.</li>
+      <li data-i18n-html="c.f3"><b>On the record.</b> <code>factor activity --json</code> gives your log collector which agent asked, when, with what access, which tools ran and what it cost. What was said is never written down.</li>
+      <li data-i18n-html="c.f4"><b>Kept apart.</b> Outside agents can't find your other machines, and each has a memory of its own.</li>
+    </ul>
+    <div class="cta c-firm-cta">
+      <a class="btn btn-primary" href="https://github.com/cyqlelabs/factor/blob/main/docs/self-hosting.md"><span data-i18n="c.co.guide">Read the self-hosting guide</span></a>
+      <a class="btn btn-ghost btn-ghost-dark" href="https://github.com/cyqlelabs/factor/blob/main/docs/connect.md"><span data-i18n="c.co.how">See what each limit stops</span></a>
+    </div>
+  </div>
+  <div class="wrap final">
+    <svg class="final-mark" viewBox="0 0 512 512" aria-hidden="true"><use href="#mark"/></svg>
+    <p class="final-line display" data-i18n="final.line">Somebody's home.</p>
+    <div class="cta">
+      <a class="btn btn-primary" data-dl href="https://github.com/cyqlelabs/factor/releases/latest"><svg aria-hidden="true"><use href="#i-down"/></svg><span data-dl-label data-i18n="dl.generic">Download Factor</span></a>
+      <a class="btn btn-ghost btn-ghost-dark" href="https://github.com/cyqlelabs/factor"><svg aria-hidden="true"><use href="#i-star"/></svg><span data-i18n="cta.star">Star on GitHub</span></a>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <a class="brand" href="/" aria-label="Factor"><svg class="brand-mark" viewBox="0 0 512 512" aria-hidden="true"><use href="#mark"/></svg><span>Factor</span></a>
+    <nav class="foot-links" data-i18n-attr="aria-label:foot.label" aria-label="Project">
+      <a href="https://github.com/cyqlelabs/factor" data-i18n="foot.source">Source</a>
+      <a href="https://github.com/cyqlelabs/factor/releases" data-i18n="foot.releases">Releases</a>
+      <a href="https://github.com/cyqlelabs/factor#readme" data-i18n="nav.docs">Docs</a>
+      <a href="https://github.com/cyqlelabs/smrti">smrti</a>
+      <a href="https://github.com/cyqlelabs/factor/blob/main/docs/phone-twilio.md" data-i18n="foot.phone">Phone setup</a>
+    </nav>
+    <p class="foot-legal mono">MIT © <a href="https://labs.cyqle.in/">CyqleLabs</a> · <span data-i18n="foot.legal">no cookies, no analytics</span></p>
+  </div>
+</footer>
+</body>
+</html>

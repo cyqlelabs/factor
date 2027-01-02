@@ -1,6 +1,6 @@
-// Builds the homepage for GitHub Pages into _site/ (or the directory named
-// as the first argument): the site as it stands, plus a copy of index.html
-// per dictionary at /<lang>/ whose head is already in that language. Link
+// Builds the site for GitHub Pages into _site/ (or the directory named as the
+// first argument): the site as it stands, plus a copy of each page per
+// dictionary under /<lang>/ whose head is already in that language. Link
 // previews read the head without running scripts, so a page translated in
 // the browser shares in English; these copies are what a shared /es/ link is
 // read from. Every substitution must match exactly once and every key must be
@@ -54,26 +54,31 @@ function translate(head, dict, lang) {
   return head;
 }
 
-const page = fs.readFileSync(path.join(site, "index.html"), "utf8");
+const pages = ["", "connect/"];
 const enCard = `content="${origin}/assets/og-en.png"`;
 
 fs.rmSync(out, { recursive: true, force: true });
 fs.cpSync(site, out, { recursive: true, filter: (src) => src !== here });
-fs.writeFileSync(path.join(out, "index.html"), once(page, enCard, `content="${card("en")}"`));
+for (const at of pages) {
+  const page = fs.readFileSync(path.join(site, at, "index.html"), "utf8");
+  fs.writeFileSync(path.join(out, at, "index.html"), once(page, enCard, `content="${card("en")}"`));
 
-for (const file of fs.readdirSync(path.join(site, "i18n"))) {
-  const lang = path.basename(file, ".js");
-  const sandbox = { window: {} };
-  vm.runInNewContext(fs.readFileSync(path.join(site, "i18n", file), "utf8"), sandbox);
-  const cut = page.indexOf("</head>");
-  let html = translate(page.slice(0, cut), sandbox.window.FACTOR_DICT, lang) + page.slice(cut);
-  html = once(html, '<html lang="en" data-lang="en">', `<html lang="${tags[lang] || lang}" data-lang="${lang}">`);
-  html = once(html, `<link rel="canonical" href="${origin}/">`, `<link rel="canonical" href="${origin}/${lang}/">`);
-  html = once(html, `<meta property="og:url" content="${origin}/">`, `<meta property="og:url" content="${origin}/${lang}/">`);
-  html = once(html, `<meta property="og:locale" content="en_US">`, `<meta property="og:locale" content="${locales[lang]}">`);
-  html = once(html, `<meta property="og:locale:alternate" content="${locales[lang]}">`, `<meta property="og:locale:alternate" content="en_US">`);
-  html = once(html, enCard, `content="${card(lang)}"`);
-  fs.mkdirSync(path.join(out, lang));
-  fs.writeFileSync(path.join(out, lang, "index.html"), html);
+  for (const file of fs.readdirSync(path.join(site, "i18n"))) {
+    const lang = path.basename(file, ".js");
+    const sandbox = { window: {} };
+    vm.runInNewContext(fs.readFileSync(path.join(site, "i18n", file), "utf8"), sandbox);
+    const cut = page.indexOf("</head>");
+    // A link between the pages stays in the language.
+    const body = page.slice(cut).replace(/href="\/(#|connect\/|")/g, (m, to) => `href="/${lang}/${to}`);
+    let html = translate(page.slice(0, cut), sandbox.window.FACTOR_DICT, lang) + body;
+    html = once(html, '<html lang="en" data-lang="en">', `<html lang="${tags[lang] || lang}" data-lang="${lang}">`);
+    html = once(html, `<link rel="canonical" href="${origin}/${at}">`, `<link rel="canonical" href="${origin}/${lang}/${at}">`);
+    html = once(html, `<meta property="og:url" content="${origin}/${at}">`, `<meta property="og:url" content="${origin}/${lang}/${at}">`);
+    html = once(html, `<meta property="og:locale" content="en_US">`, `<meta property="og:locale" content="${locales[lang]}">`);
+    html = once(html, `<meta property="og:locale:alternate" content="${locales[lang]}">`, `<meta property="og:locale:alternate" content="en_US">`);
+    html = once(html, enCard, `content="${card(lang)}"`);
+    fs.mkdirSync(path.join(out, lang, at), { recursive: true });
+    fs.writeFileSync(path.join(out, lang, at, "index.html"), html);
+  }
 }
 console.log(path.relative(process.cwd(), out));

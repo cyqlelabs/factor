@@ -671,6 +671,33 @@ section { position: relative; overflow-x: clip; }
 .final-line { font-size: clamp(2.6rem, 8vw, 8.6rem); font-stretch: 125%; letter-spacing: -0.03em; line-height: 0.9; }
 .final .cta { justify-content: center; margin-top: 12px; }
 
+/* connect: the page for agents made by others */
+.c-hero { padding: calc(var(--rx) + var(--nav-h) + clamp(40px, 9vh, 110px)) 0 clamp(72px, 10vh, 120px); }
+.c-grid, .c-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 48px; }
+.c-title { font-size: clamp(2.7rem, 6.4vw, 6.4rem); font-stretch: 118%; margin-bottom: clamp(22px, 3.2vw, 36px); }
+.c-hero .lead { margin-bottom: 30px; }
+.c-hero .fine { margin-top: 18px; }
+.c-number { justify-self: center; display: grid; gap: 10px; justify-items: center; width: min(100%, 290px); margin: 8px 0; padding: 18px 20px 20px; background: var(--deep); color: #fff; font-size: 0.9rem; text-align: center; clip-path: var(--cut); --chamfer: 16px; }
+.c-number b { font-size: 3.4rem; line-height: 1; letter-spacing: 0.04em; }
+.msg-you .tag { color: var(--on-dark-2); }
+.c-sec { padding: clamp(90px, 14vh, 170px) 0; }
+.c-sec .lead { margin: 20px 0 26px; }
+.c-steps { list-style: none; margin: 0; padding: 0; counter-reset: step; }
+.c-steps li { display: grid; grid-template-columns: 52px minmax(0, 1fr); align-items: baseline; padding: 22px 0; border-top: 1.5px solid var(--ink); counter-increment: step; }
+.c-steps li::before { content: counter(step); font: 800 2.1rem/1 var(--display); color: var(--deep); }
+.c-steps p { color: var(--ink-2); max-width: 54ch; }
+.c-steps b { color: var(--ink); }
+.c-after { margin-top: 22px; }
+.thread span.mono, .swarm-facts code { white-space: nowrap; }
+.c-sec .lead a { color: var(--sky); text-underline-offset: 3px; }
+.c-term .ln-bot b { color: var(--signal); }
+.c-firm .h2 { max-width: 18ch; margin-bottom: clamp(32px, 5vh, 56px); }
+.c-firm-cta { margin-top: 40px; }
+@media (min-width: 960px) {
+  .c-grid { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 5vw; align-items: center; }
+  .c-split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6vw; align-items: start; }
+}
+
 /* footer */
 .foot { background: var(--night); color: var(--on-dark-2); padding: 36px 0 calc(36px + env(safe-area-inset-bottom)); position: relative; z-index: 41; }
 .foot-grid { display: flex; flex-wrap: wrap; align-items: center; gap: 18px 32px; }
