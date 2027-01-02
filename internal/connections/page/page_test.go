@@ -308,7 +308,7 @@ func TestComingBack(t *testing.T) {
 
 	d.Remove("Claude")
 	p.Open("")
-	p.Sees("Office disconnected Claude")
+	p.Sees("Office no longer lets Claude in")
 	p.Open("")
 	p.Sees("Connect an app to your Factor")
 }
