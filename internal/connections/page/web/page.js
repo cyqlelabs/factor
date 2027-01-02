@@ -12,7 +12,7 @@ const client = new Promise((ok, no) => {
 });
 client.catch(() => {});
 
-let current; // the connection in use: {rec, line}
+let current; // the connection in use: {rec, line, knock}, line being a promise of it
 let turn = 0; // which view is up: what an old one was waiting for is dropped
 let waiting = null; // the connection whose news the view is waiting for
 
@@ -135,31 +135,30 @@ async function who(rec) {
 
 // ---- the line to a Factor ----
 
-// Two tabs on one connection would take it from each other: the last one opened has it.
-// What one of them gives up is given up in all.
+// What one tab gives up is given up in all.
 const tabs = new BroadcastChannel("factor");
-tabs.onmessage = ({ data: { tag, over } }) => {
+tabs.onmessage = ({ data: { tag } }) => {
   if (current?.rec.tag !== tag) return;
   hangUp();
-  if (over) home(`${current.rec.name} was disconnected in another tab.`);
+  home(`${current.rec.name} was disconnected in another tab.`);
 };
 
+// hangUp closes the line, and lets go of a code whose number somebody else waits for now.
 function hangUp() {
-  current?.line?.close();
-  if (current) current.line = null;
+  const { line, knock } = current ?? {};
+  if (current) current.line = current.knock = null;
+  line?.then((l) => l.close(), () => {});
+  knock?.close();
 }
 
-async function lineTo(rec) {
+// lineTo is the one line to a Factor, for whoever asks while it is being opened too.
+function lineTo(rec) {
   if (current?.rec.tag !== rec.tag) {
     hangUp();
-    current = { rec };
+    current = {};
   }
   current.rec = rec;
-  if (!current.line) {
-    const { open } = await client;
-    current.line ??= await open(rec.keys, rec.factor);
-    tabs.postMessage({ tag: rec.tag });
-  }
+  current.line ??= client.then(({ open }) => open(rec.keys, rec.factor));
   return current.line;
 }
 
@@ -173,13 +172,18 @@ async function learn(rec) {
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
+// inFront waits until somebody is looking at the page.
+const inFront = async () => {
+  while (document.hidden) await sleep(500);
+};
+
 // drop lets a connection go here, with what was still to be sent over it.
 async function drop(rec) {
   hangUp();
   current = undefined;
   if (draft()?.tag === rec.tag) dropDraft();
   await forget(rec);
-  tabs.postMessage({ tag: rec.tag, over: true });
+  tabs.postMessage({ tag: rec.tag });
 }
 
 // gone is a connection its Factor ended. A key that was let go never comes back.
@@ -248,19 +252,20 @@ async function connect(tag, code, name) {
   const rec = { tag, name, keys, factor, number: knock.number, since: Date.now() };
   await add(rec);
   hangUp();
-  current = { rec, line: null };
+  const mine = (current = { rec, knock });
   const view = numberView(rec);
   try {
     const line = await knock.wait();
-    if (view !== turn) return line.close();
-    current.line = line;
-    await learn(rec);
-    connected(rec);
+    if (mine.knock !== knock) return line.close();
+    Object.assign(mine, { line: Promise.resolve(line), knock: null });
   } catch (err) {
-    if (view !== turn) return;
+    if (mine.knock !== knock || view !== turn) return;
+    if (err.kind !== "refused") return awaitNumber(rec);
     await forget(rec);
     show(`${rec.factor.name} did not let ${name} in`, p(err.message), p("To try again, ask your Factor for a new code."), button("Start again", home));
+    return;
   }
+  return letIn(rec, view);
 }
 
 function numberView(rec) {
@@ -272,18 +277,28 @@ function numberView(rec) {
 }
 
 // awaitNumber waits for a number shown before this page was left or closed.
-async function awaitNumber(rec) {
-  const view = numberView(rec);
-  while (view === turn && !document.hidden) {
+function awaitNumber(rec) {
+  hangUp();
+  return letIn(rec, numberView(rec));
+}
+
+// letIn asks the Factor until it answers, which it does once it has let this agent in.
+async function letIn(rec, view) {
+  while (view === turn) {
     try {
+      await inFront();
+      if (view !== turn) return;
       await learn(rec);
       return view === turn && connected(rec);
     } catch (err) {
-      if (err.kind === "gone") return view === turn && gone(rec);
+      if (view !== turn) return;
+      if (err.kind === "gone") return gone(rec);
+      // Only the Factor knows whether it let this one in, so the key stays.
       if (Date.now() - rec.since > 10 * 60 * 1000) {
-        await forget(rec);
-        return view === turn && show(`${rec.factor.name} did not let ${rec.name} in`,
-          p("A code lasts ten minutes, and this one is over. Ask your Factor for a new one."), button("Start again", home));
+        return show(`${rec.factor.name} does not answer`,
+          p("Its computer may be off or asleep. Or nobody typed the number in the ten minutes a code lasts: then ask your Factor for a new one."),
+          button("Try again", () => awaitNumber(rec)),
+          button("Forget this connection", () => drop(rec).then(home), "quiet"));
       }
     }
     await sleep(2000);
@@ -383,18 +398,20 @@ async function settle(rec, step) {
   await save(rec);
 }
 
-// follow waits for a request sent before, for as long as its page is in front.
+// follow waits for a request sent before, asking while its page is in front.
 async function follow(rec, trouble) {
   if (rec.request.state !== "working") return settled(rec);
   let view = working(rec, trouble);
-  while (view === turn && !document.hidden) {
+  while (view === turn) {
     try {
+      await inFront();
+      if (view !== turn) return;
       await settle(rec, (line) => line.collect(rec.request.id));
       return view === turn && settled(rec);
     } catch (err) {
       if (view !== turn) return;
       if (err.kind === "gone") return gone(rec);
-      if (!["away", "offline", "stopped"].includes(err.kind)) {
+      if (!["away", "offline", "later", "stopped"].includes(err.kind)) {
         rec.request.state = "failed";
         rec.request.reply = err.message;
         await save(rec);

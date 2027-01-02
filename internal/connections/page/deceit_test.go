@@ -170,7 +170,7 @@ func TestALineThatBreaks(t *testing.T) {
 	p.Sees("Mail them to all clients?")
 	nothing(t, said, 0, "the second question was not on screen yet")
 	// The same answer, sent once more by a page that missed it.
-	p.Eval(`current.line.answer(current.rec.request.question.replace(/2$/, "1"), "Yes").then((r) => r.text)`)
+	p.Eval(`current.line.then((line) => line.answer(current.rec.request.question.replace(/2$/, "1"), "Yes")).then((r) => r.text)`)
 	nothing(t, said, 300*time.Millisecond, "the first answer came twice")
 	p.Taps("No")
 	p.Sees("Office answered")
@@ -182,7 +182,7 @@ func TestALineThatBreaks(t *testing.T) {
 		p.Open("#" + tag + "/pay")
 		p.Sees("until") // it has heard from the Factor
 		p.Run("connected", chromedp.Poll(`current?.line`, nil))
-		p.Eval(`current.line.ask = async () => { throw Object.assign(new Error("It broke"), { unsure: ` + unsure + ` }) }; 0`)
+		p.Eval(`current.line.then((line) => { line.ask = async () => { throw Object.assign(new Error("It broke"), { unsure: ` + unsure + ` }) } })`)
 		p.Taps("Send")
 		p.Sees(want)
 	}
