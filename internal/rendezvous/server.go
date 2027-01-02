@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -92,7 +93,7 @@ type Server struct {
 	now   func() time.Time
 
 	mu    sync.Mutex
-	conns map[string]*conn
+	conns map[string][]*conn // by agent, the newest last
 	ips   map[string][]time.Time
 	spent map[string]daySpend
 
@@ -115,7 +116,7 @@ func New(cfg Config) (*Server, error) {
 		slog.Warn("the rendezvous refuses roster changes", "reason", why)
 	}
 	s := &Server{cfg: cfg, store: store, now: time.Now,
-		conns: map[string]*conn{}, ips: map[string][]time.Time{}, spent: map[string]daySpend{}}
+		conns: map[string][]*conn{}, ips: map[string][]time.Time{}, spent: map[string]daySpend{}}
 	s.mail = newMailboxes(s)
 	return s, nil
 }
@@ -236,7 +237,7 @@ type conn struct {
 	routes  map[uint32]route
 	nextIn  uint32
 
-	bucket bucket
+	bucket *bucket
 }
 
 type route struct {
@@ -283,7 +284,7 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	c := &conn{s: s, ws: ws, ip: s.clientIP(r), out: make(chan outbound, 256), ctx: ctx, routes: map[uint32]route{},
-		bucket: bucket{rate: float64(s.cfg.RateBytes), burst: float64(s.cfg.BurstBytes),
+		bucket: &bucket{rate: float64(s.cfg.RateBytes), burst: float64(s.cfg.BurstBytes),
 			tokens: float64(s.cfg.BurstBytes), last: s.now()}}
 	if err := c.handshake(ctx); err != nil {
 		_ = ws.Close(websocket.StatusPolicyViolation, err.Error())
@@ -353,16 +354,33 @@ func (c *conn) handshake(ctx context.Context) error {
 		head = nil
 	}
 	s.mu.Lock()
-	if old := s.conns[c.id]; old != nil {
-		_ = old.ws.Close(websocket.StatusGoingAway, wire.Replaced)
+	lines := s.conns[c.id]
+	if len(lines) > 0 {
+		c.bucket = lines[0].bucket // what an agent may send is counted over all its lines
 	}
-	s.conns[c.id] = c
+	drop := 0
+	if c.swarm != "" && !c.outside {
+		drop = len(lines)
+	} else if len(lines) >= maxLines {
+		drop = len(lines) - maxLines + 1
+	}
+	s.conns[c.id] = append(slices.Clone(lines[drop:]), c)
+	for _, old := range lines[:drop] {
+		old.swarm = ""
+		// Not under the lock: a socket whose other end is gone takes seconds to close.
+		go func() { _ = old.ws.Close(websocket.StatusGoingAway, wire.Replaced) }()
+	}
 	s.mu.Unlock()
 	if head != nil && !head.CanSign(c.key) && wire.IsDoor(head.Swarm) {
 		return writeJSON(hctx, c.ws, wire.Control{Type: wire.CtlWelcome, ID: c.id, Online: s.online(c), STUN: s.stunPort()})
 	}
 	return writeJSON(hctx, c.ws, wire.Control{Type: wire.CtlWelcome, ID: c.id, Roster: head, STUN: s.stunPort()})
 }
+
+// maxLines is how many connections an agent at a door may hold at once: every app on a
+// computer that uses its key has one of its own, and nobody ever calls it. A member of a
+// swarm has one, which is where the others find it.
+const maxLines = 4
 
 // proveWait is how long an agent has to answer a challenge.
 const proveWait = 30 * time.Second
@@ -552,7 +570,7 @@ func (s *Server) announce(r *wire.Roster) {
 	data, _ := json.Marshal(wire.Control{Type: wire.CtlRoster, Roster: r})
 	s.mu.Lock()
 	var push, tell, cut []*conn
-	for _, c := range s.conns {
+	for _, c := range slices.Concat(slices.Collect(maps.Values(s.conns))...) {
 		switch {
 		case r.HasKey(c.key) && c.takenByLocked(r):
 			newcomer := c.swarm == ""
@@ -598,8 +616,10 @@ func (s *Server) online(c *conn) []string {
 	if c.swarm == "" {
 		return out
 	}
-	for id, other := range s.conns {
-		if other.swarm == c.swarm && (other == c || !c.outside || !other.outside) {
+	for id, lines := range s.conns {
+		if slices.ContainsFunc(lines, func(other *conn) bool {
+			return other.swarm == c.swarm && (other == c || !c.outside || !other.outside)
+		}) {
 			out = append(out, id)
 		}
 	}
@@ -660,21 +680,26 @@ func (c *conn) open(sid uint32, target string) {
 		return
 	}
 	s.mu.Lock()
-	peer := s.conns[target]
+	var peer *conn
+	if lines := s.conns[target]; len(lines) > 0 {
+		peer = lines[len(lines)-1]
+	}
 	switch {
 	case c.swarm == "":
 		s.mu.Unlock()
 		refuse(wire.Unlisted)
 		return
-	case peer == nil || peer.swarm != c.swarm || peer == c || c.outside && peer.outside:
+	case peer == nil || peer.swarm != c.swarm || target == c.id || c.outside && peer.outside:
 		s.mu.Unlock()
 		refuse(wire.NotOnline)
 		return
 	}
 	mine := 0
-	for id := range c.routes {
-		if id&inboundBit == 0 {
-			mine++
+	for _, line := range s.conns[c.id] {
+		for id := range line.routes {
+			if id&inboundBit == 0 {
+				mine++
+			}
 		}
 	}
 	if mine >= maxStreams {
@@ -760,7 +785,8 @@ func (s *Server) charge(c *conn, n int) string {
 // drop forgets a connection and closes every stream it carried.
 func (s *Server) drop(c *conn) {
 	s.mu.Lock()
-	if s.conns[c.id] == c {
+	s.conns[c.id] = slices.DeleteFunc(s.conns[c.id], func(other *conn) bool { return other == c })
+	if len(s.conns[c.id]) == 0 {
 		delete(s.conns, c.id)
 	}
 	routes := c.routes
