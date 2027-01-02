@@ -197,7 +197,7 @@ func (u Unsure) Unwrap() error { return u.error }
 type NotNow struct{ error }
 
 // ErrGone is a Factor that no longer lets this agent in.
-var ErrGone = errors.New("the Factor disconnected this agent; it takes a new code to come back")
+var ErrGone = errors.New("the Factor no longer lets this agent in; it takes a new code to come back")
 
 // online waits for the rendezvous, unless it says this agent was removed.
 func (c *Client) online(ctx context.Context) error {

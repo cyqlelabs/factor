@@ -139,8 +139,10 @@ async function who(rec) {
 const tabs = new BroadcastChannel("factor");
 tabs.onmessage = ({ data: { tag } }) => {
   if (current?.rec.tag !== tag) return;
+  const { rec } = current;
   hangUp();
-  home(`${current.rec.name} was disconnected in another tab.`);
+  current = undefined;
+  over(rec);
 };
 
 // hangUp closes the line, and lets go of a code whose number somebody else waits for now.
@@ -186,10 +188,16 @@ async function drop(rec) {
   tabs.postMessage({ tag: rec.tag });
 }
 
-// gone is a connection its Factor ended. A key that was let go never comes back.
+// gone is a connection its Factor takes no longer. A key that was let go never comes back.
 async function gone(rec) {
   await drop(rec);
-  show(`${rec.factor.name} disconnected ${rec.name}`,
+  over(rec);
+}
+
+// over says so without saying who ended it: another tab may have, and this one hears it
+// from that tab or from the Factor, whichever is first.
+function over(rec) {
+  show(`${rec.factor.name} no longer lets ${rec.name} in`,
     p("To connect again, ask your Factor for a new code."), button("See your connections", home));
 }
 

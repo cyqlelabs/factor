@@ -231,7 +231,7 @@ func TestARequestNotYetSent(t *testing.T) {
 	p.Open("#" + tag + "/a%20secret")
 	p.Sees("Send this to Office?")
 	d.Remove("Claude")
-	p.Sees("Office disconnected Claude")
+	p.Sees("Office no longer lets Claude in")
 	if kept := p.Eval(`sessionStorage.length`); kept != 0.0 {
 		t.Errorf("the request outlived its connection: %v", p.Eval(`sessionStorage.getItem("draft")`))
 	}
@@ -253,7 +253,7 @@ func TestTwoTabs(t *testing.T) {
 	other.Taps("Disconnect")
 	other.Taps("Disconnect Claude? Press again")
 	other.Sees("Connect an app to your Factor")
-	p.Sees("Claude was disconnected in another tab.")
+	p.Sees("Office no longer lets Claude in")
 	p.Eval(`save({ tag: "` + tag + `" })`)
 	if left := p.Eval(`all().then((l) => l.length)`); left != 0.0 {
 		t.Errorf("%v connections are back", left)
