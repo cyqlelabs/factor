@@ -270,12 +270,10 @@ review of the door comes before Phase 3.
 | 19 | **Harden the page** | What is sent is exactly what was on the screen: hidden characters are taken out, and text that runs in two directions is marked. Send does nothing for a second after the page appears, regains focus, is tapped or typed on, or its request changes, nor before the start of the request has been on screen. An answer goes to the question it was given to, even when it is sent twice. Requests and answers are drawn as text, never as HTML. The request leaves the address bar on loading. It refuses to run in a frame, and loads nothing from any other site | M | 18 | Built |
 | 20 | **The direct path:** WebRTC in `internal/swarm/peer`, with addresses traded inside the tunnel, and a STUN answer from the rendezvous so each end can learn its own | Behind two separate NATs, the second request goes direct. With UDP blocked, nothing fails and nothing waits. With `connections.direct` off, no address is offered. Factor offers a LAN address only to an agent on the same LAN, and never sends to loopback, or to a private address otherwise. Each agent gets one direct connection. STUN is limited per address | M | 16, 18 | Built. Two NATs, blocked UDP, Chrome, Firefox and WebKit tried in containers; real networks still have to be |
 | 21 | **A whole conversation in `test/e2e`:** the real gateway and rendezvous, the command, and the page in headless Chrome, with a scripted model | Connect, approve, ask, be asked back, redact, expire and remove all pass in CI, direct and relayed | M | 17, 19, 20 | Built |
-| 22 | **Put it online:** the page at `go.fctr.app`, and the live rendezvous with tasks 7 and 20 | The page has an address of its own, so nothing else on fctr.app can reach its keys. Its host sends the headers that stop framing and foreign scripts, which GitHub Pages cannot; a test reads them from the live address. Two machines building one version get the same bytes, and a daily job compares the live page with them. The rendezvous also answers on port 443, for networks that allow nothing else. Existing swarms stay connected through the update | M | 21 | The code is built: a release carries the page, and the daily check is ready. Nothing is online yet |
+| 22 | **Put it online:** the page at `go.fctr.app`, and the live rendezvous with tasks 7 and 20 | The page has an address of its own, so nothing else on fctr.app can reach its keys. Its host sends the headers that stop framing and foreign scripts, which GitHub Pages cannot; a test reads them from the live address. Two machines building one version get the same bytes, and a daily job compares the live page with them. The rendezvous also answers on port 443, for networks that allow nothing else. Existing swarms stay connected through the update | M | 21 | Live since 2 January 2027, with v1.4.0. Over it, a command-line client and headless Chrome connected, asked and went direct, and the first daily check passed |
 
-Task 1 puts a test page online, and task 22 changes the live server, so each
-waits for its own go-ahead. Task 22 also waits for a security review of the page.
-It needs a DNS record, one UDP port open for STUN, and a Cloudflare tunnel, since
-another program holds port 443 on that server.
+Task 22 took a DNS record, one UDP port open for STUN, and a Cloudflare tunnel,
+since another program holds port 443 on that server.
 
 **Checkpoint, live:** the flight. Claude on a phone off the home network connects
 with a code from Telegram, asks a question, hands over a slow job and is
@@ -286,7 +284,7 @@ disconnected. The same with ChatGPT and Gemini, on free accounts.
 | # | Task | Done when | Size | Needs | Status |
 |---|---|---|---|---|---|
 | 23 | **Run it all yourself,** and export the record | `factor rendezvous` also serves the page, and one guide takes a company from nothing to both on its own address. `factor activity --json` prints the record for a log collector | M | 22 | Built. The guide was followed in containers, with Caddy, a private certificate authority and systemd; not yet on a real server |
-| 24 | **A page to send people to,** `fctr.app/connect`, in all six languages | It shows the phone and computer steps, with one line to paste for each command-line agent | M | 22 | Built |
+| 24 | **A page to send people to,** `fctr.app/connect`, in all seven languages | It shows the phone and computer steps, with one line to paste for each command-line agent | M | 22 | Built |
 
 ## Measured
 
