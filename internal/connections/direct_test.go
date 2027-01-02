@@ -43,6 +43,27 @@ func (r *rig) says(c *guest.Client, text string) error {
 	return err
 }
 
+// A direct path that breaks costs one request at most: the relay is still there.
+func TestAPathThatBreaks(t *testing.T) {
+	onNetwork(t)
+	r := newRig(t)
+	c, id := r.connect("Claude")
+	if err := r.says(c, "one"); err != nil {
+		t.Fatal(err)
+	}
+	r.until("a direct path", c.Direct)
+	if _, err := pass(t, c); err != nil {
+		t.Fatal(err)
+	}
+	r.svc.paths.end(id.ID)
+	if _, err := pass(t, c); err != nil && !errors.Is(err, guest.ErrAway) {
+		t.Errorf("as it broke: %v", err)
+	}
+	if _, err := pass(t, c); err != nil {
+		t.Errorf("after it broke: %v", err)
+	}
+}
+
 // The first requests go through the rendezvous, and once a direct path is open the
 // agent does without it, for as long as it has access.
 func TestDirectPath(t *testing.T) {
