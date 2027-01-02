@@ -68,6 +68,7 @@ func runRendezvous(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer srv.Close()
 	handler := srv.Handler()
 	if *pageDir != "" {
 		site, err := page.Handler(*pageDir)

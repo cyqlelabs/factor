@@ -64,7 +64,10 @@ func newRig(t *testing.T, edit ...func(*rendezvous.Config)) *rig {
 	}
 	r := &rig{t: t, told: make(chan string, 8), hs: httptest.NewServer(srv.Handler()), dir: t.TempDir(), log: activity.Open(t.TempDir(), 30), bus: bus.New(),
 		turn: func(_ context.Context, rt agent.RemoteTurn) (string, error) { return "you said " + rt.Content, nil }}
-	t.Cleanup(r.hs.Close)
+	t.Cleanup(func() {
+		r.hs.Close()
+		srv.Close()
+	})
 	r.url = "ws" + strings.TrimPrefix(r.hs.URL, "http")
 	r.opts = Options{Name: "Office", Version: "test", Rendezvous: r.url, Bus: r.bus,
 		Record: swarm.Recorder{Log: r.log, Turns: turns(func(ctx context.Context, rt agent.RemoteTurn) (string, error) {

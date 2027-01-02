@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -25,6 +26,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/connections/doortest"
 	"github.com/cyqlelabs/factor/internal/connections/page/phonetest"
 	"github.com/cyqlelabs/factor/internal/rendezvous"
+	"github.com/cyqlelabs/factor/internal/swarm/peer"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
 
@@ -494,7 +496,10 @@ func TestAPageOfItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	relay := httptest.NewServer(srv.Handler())
-	defer relay.Close()
+	t.Cleanup(func() {
+		relay.Close()
+		srv.Close()
+	})
 	d := doortest.At(t, "Office", strings.Replace(relay.URL, "http", "ws", 1))
 	dir := t.TempDir()
 	if out, err := exec.Command("go", "run", "./make", "-out", dir, "-rendezvous", d.Rendezvous).CombinedOutput(); err != nil {
@@ -535,6 +540,14 @@ func TestThePageGoesDirect(t *testing.T) {
 // onNetwork skips a machine with no network at all: a direct path never uses loopback.
 func onNetwork(t *testing.T) {
 	t.Helper()
+	o, err := peer.OfferPath(t.Context(), "")
+	if errors.Is(err, peer.ErrNoPath) {
+		t.Skip("this build keeps to the relay")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Close()
 	all, _ := net.InterfaceAddrs()
 	for _, a := range all {
 		if n, ok := a.(*net.IPNet); ok && n.IP.IsGlobalUnicast() {

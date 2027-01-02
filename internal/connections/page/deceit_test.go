@@ -52,8 +52,8 @@ func TestALinkOpensAtItsTop(t *testing.T) {
 		t.Errorf("the link opened %v pixels down", at)
 	}
 	p.Eval(`scrollTo(0, 1e6)`)
-	p.Eval(`location.hash = "#` + tag + `/` + long + `"; 0`)
-	time.Sleep(200 * time.Millisecond)
+	p.Eval(`location.hash = "#` + tag + `/` + long + `%20And%20when%3F"; 0`)
+	p.Sees("And when?")
 	if at := p.Eval(`scrollY`); at != 0.0 {
 		t.Errorf("the second link opened %v pixels down", at)
 	}

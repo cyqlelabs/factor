@@ -98,6 +98,10 @@ type Server struct {
 	spent map[string]daySpend
 
 	stun atomic.Int32 // the UDP port ServeSTUN answers on
+
+	base context.Context // ends with Close
+	stop context.CancelFunc
+	wg   sync.WaitGroup // the agents' connections
 }
 
 type daySpend struct {
@@ -117,8 +121,29 @@ func New(cfg Config) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, store: store, now: time.Now,
 		conns: map[string][]*conn{}, ips: map[string][]time.Time{}, spent: map[string]daySpend{}}
+	s.base, s.stop = context.WithCancel(context.Background())
 	s.mail = newMailboxes(s)
 	return s, nil
+}
+
+// Close hangs up on every agent, and returns once what they sent is stored. An HTTP
+// server knows nothing of the WebSockets that it handed over.
+func (s *Server) Close() {
+	s.mu.Lock()
+	s.stop()
+	s.mu.Unlock()
+	s.wg.Wait()
+}
+
+// begin counts a connection that Close has to wait for. It reports false once closed.
+func (s *Server) begin() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.base.Err() != nil {
+		return false
+	}
+	s.wg.Add(1)
+	return true
 }
 
 // Handler serves the agent socket, the pairing mailboxes and a health check.
@@ -276,6 +301,11 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 	if !s.admit(w, r) {
 		return
 	}
+	if !s.begin() {
+		http.Error(w, "this rendezvous is going away", http.StatusServiceUnavailable)
+		return
+	}
+	defer s.wg.Done()
 	ws, err := s.accept(w, r)
 	if err != nil {
 		return
@@ -283,6 +313,7 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 	ws.SetReadLimit(wire.MaxFrame + 64<<10)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	defer context.AfterFunc(s.base, cancel)()
 	c := &conn{s: s, ws: ws, ip: s.clientIP(r), out: make(chan outbound, 256), ctx: ctx, routes: map[uint32]route{},
 		bucket: &bucket{rate: float64(s.cfg.RateBytes), burst: float64(s.cfg.BurstBytes),
 			tokens: float64(s.cfg.BurstBytes), last: s.now()}}
@@ -354,22 +385,7 @@ func (c *conn) handshake(ctx context.Context) error {
 		head = nil
 	}
 	s.mu.Lock()
-	lines := s.conns[c.id]
-	if len(lines) > 0 {
-		c.bucket = lines[0].bucket // what an agent may send is counted over all its lines
-	}
-	drop := 0
-	if c.swarm != "" && !c.outside {
-		drop = len(lines)
-	} else if len(lines) >= maxLines {
-		drop = len(lines) - maxLines + 1
-	}
-	s.conns[c.id] = append(slices.Clone(lines[drop:]), c)
-	for _, old := range lines[:drop] {
-		old.swarm = ""
-		// Not under the lock: a socket whose other end is gone takes seconds to close.
-		go func() { _ = old.ws.Close(websocket.StatusGoingAway, wire.Replaced) }()
-	}
+	s.addLocked(c)
 	s.mu.Unlock()
 	if head != nil && !head.CanSign(c.key) && wire.IsDoor(head.Swarm) {
 		return writeJSON(hctx, c.ws, wire.Control{Type: wire.CtlWelcome, ID: c.id, Online: s.online(c), STUN: s.stunPort()})
@@ -381,6 +397,25 @@ func (c *conn) handshake(ctx context.Context) error {
 // computer that uses its key has one of its own, and nobody ever calls it. A member of a
 // swarm has one, which is where the others find it.
 const maxLines = 4
+
+// addLocked adds a connection to its agent's, and hangs up on the oldest it is in place of.
+func (s *Server) addLocked(c *conn) {
+	lines := s.conns[c.id]
+	if len(lines) > 0 {
+		c.bucket = lines[0].bucket // what an agent may send is counted over all its lines
+	}
+	keep := maxLines - 1
+	if c.swarm != "" && !c.outside {
+		keep = 0
+	}
+	drop := max(0, len(lines)-keep)
+	s.conns[c.id] = append(slices.Clone(lines[drop:]), c)
+	for _, old := range lines[:drop] {
+		old.swarm = ""
+		// Not under the lock: a socket whose other end is gone takes seconds to close.
+		go func() { _ = old.ws.Close(websocket.StatusGoingAway, wire.Replaced) }()
+	}
+}
 
 // proveWait is how long an agent has to answer a challenge.
 const proveWait = 30 * time.Second
@@ -663,9 +698,7 @@ const (
 	openCost   = 512
 )
 
-// open routes a new stream to another member of the same roster, and to
-// nobody else: the relay is never an open proxy. An agent at a door reaches only
-// the Factor behind it, and a refusal does not say whether another is there.
+// open routes a new stream to another agent, where this one may reach it.
 func (c *conn) open(sid uint32, target string) {
 	s := c.s
 	refuse := func(why string) {
@@ -680,36 +713,10 @@ func (c *conn) open(sid uint32, target string) {
 		return
 	}
 	s.mu.Lock()
-	var peer *conn
-	if lines := s.conns[target]; len(lines) > 0 {
-		peer = lines[len(lines)-1]
-	}
-	switch {
-	case c.swarm == "":
+	peer, why := c.reachLocked(sid, target)
+	if why != "" {
 		s.mu.Unlock()
-		refuse(wire.Unlisted)
-		return
-	case peer == nil || peer.swarm != c.swarm || target == c.id || c.outside && peer.outside:
-		s.mu.Unlock()
-		refuse(wire.NotOnline)
-		return
-	}
-	mine := 0
-	for _, line := range s.conns[c.id] {
-		for id := range line.routes {
-			if id&inboundBit == 0 {
-				mine++
-			}
-		}
-	}
-	if mine >= maxStreams {
-		s.mu.Unlock()
-		refuse(wire.Crowded)
-		return
-	}
-	if _, busy := c.routes[sid]; busy {
-		s.mu.Unlock()
-		refuse("that stream id is in use")
+		refuse(why)
 		return
 	}
 	peer.nextIn = (peer.nextIn + 1) &^ inboundBit
@@ -722,6 +729,39 @@ func (c *conn) open(sid uint32, target string) {
 	}
 	s.mu.Unlock()
 	peer.send(websocket.MessageBinary, wire.EncodeFrame(wire.FrameOpen, psid, []byte(from)))
+}
+
+// reachLocked is another member of the same roster, and nobody else: the relay is never
+// an open proxy. An agent at a door reaches only the Factor behind it, and a refusal does
+// not say whether another is there.
+func (c *conn) reachLocked(sid uint32, target string) (peer *conn, refusal string) {
+	if lines := c.s.conns[target]; len(lines) > 0 {
+		peer = lines[len(lines)-1]
+	}
+	_, busy := c.routes[sid]
+	switch {
+	case c.swarm == "":
+		return nil, wire.Unlisted
+	case peer == nil || peer.swarm != c.swarm || target == c.id || c.outside && peer.outside:
+		return nil, wire.NotOnline
+	case c.s.openedLocked(c.id) >= maxStreams:
+		return nil, wire.Crowded
+	case busy:
+		return nil, "that stream id is in use"
+	}
+	return peer, ""
+}
+
+// openedLocked is how many streams an agent has opened, over all its connections.
+func (s *Server) openedLocked(id string) (n int) {
+	for _, line := range s.conns[id] {
+		for sid := range line.routes {
+			if sid&inboundBit == 0 {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // oneNetwork reports whether two agents are seen where only machines of one network are:

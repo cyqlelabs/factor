@@ -34,7 +34,10 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	hs := httptest.NewServer(srv.Handler())
-	t.Cleanup(hs.Close)
+	t.Cleanup(func() {
+		hs.Close()
+		srv.Close()
+	})
 	return &rig{t: t, srv: srv, url: "ws" + strings.TrimPrefix(hs.URL, "http")}
 }
 

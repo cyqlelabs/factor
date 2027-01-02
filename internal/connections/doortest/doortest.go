@@ -68,7 +68,10 @@ func New(t *testing.T, name string, page ...http.Handler) *Door {
 		mux.Handle("/", h)
 	}
 	hs := httptest.NewServer(mux)
-	t.Cleanup(hs.Close)
+	t.Cleanup(func() {
+		hs.Close()
+		srv.Close()
+	})
 	return At(t, name, "ws"+strings.TrimPrefix(hs.URL, "http"))
 }
 
