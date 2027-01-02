@@ -120,6 +120,9 @@ func (c *Client) Cancel(ctx context.Context, request string) (Reply, error) {
 		time.Sleep(50 * time.Millisecond)
 		task, err = cl.CancelTask(ctx, &a2a.CancelTaskRequest{ID: taskOf(request)})
 	}
+	if errors.Is(err, a2a.ErrTaskNotCancelable) {
+		return c.Collect(ctx, request) // it has ended already
+	}
 	if err != nil {
 		return Reply{}, err
 	}

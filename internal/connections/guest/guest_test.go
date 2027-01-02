@@ -100,6 +100,9 @@ func TestAConnection(t *testing.T) {
 	if r, err := again.Collect(t.Context(), r.Request); err != nil || r.Text != "done" {
 		t.Errorf("collected %+v, %v", r, err)
 	}
+	if r, err := again.Cancel(t.Context(), r.Request); err != nil || r.Text != "done" {
+		t.Errorf("cancelled after its end: %+v, %v", r, err)
+	}
 
 	d.Close()
 	if _, err := again.Pass(t.Context()); !errors.Is(err, guest.ErrAway) {
