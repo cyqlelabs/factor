@@ -308,6 +308,7 @@ func TestComingBack(t *testing.T) {
 	p.Open("")
 	p.Sees("Send this to Office?")
 
+	p.Run("leave", chromedp.Navigate("about:blank"))
 	d.Remove("Claude")
 	p.Open("")
 	p.Sees("Office no longer lets Claude in")
