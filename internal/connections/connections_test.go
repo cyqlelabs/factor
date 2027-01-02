@@ -542,7 +542,8 @@ func TestTheNote(t *testing.T) {
 		t.Errorf("without a page: %s", note)
 	}
 	public := Service{opts: Options{Name: "Office", Rendezvous: config.DefaultRendezvous}, book: r.svc.book}
-	if note := public.noteFor("47-38291506"); !strings.Contains(note, "Run: factor connect 47-38291506 --as") {
+	if note := public.noteFor("47-38291506"); !strings.Contains(note, "run: factor connect 47-38291506 --as") ||
+		!strings.Contains(note, config.DefaultPage+"/#") {
 		t.Errorf("through the public rendezvous: %s", note)
 	}
 	r.svc.Close()

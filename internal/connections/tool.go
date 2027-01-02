@@ -296,7 +296,8 @@ func (s *Service) noteFor(code string) string {
 	}
 	run := fmt.Sprintf("factor connect %s%s --as \"<your name, like Claude Code>\"\n"+
 		"Tell me the number it shows, and I will type it into my Factor. After that, `factor ask \"…\"` sends it a request.", code, at)
-	if s.cfg.Page == "" {
+	page := s.page()
+	if page == "" {
 		return note + "Run: " + run
 	}
 	// The tag tells this connection's links from any other's, so only whoever reads this
@@ -304,7 +305,7 @@ func (s *Service) noteFor(code string) string {
 	tag := strings.ToLower(rand.Text()[:10])
 	return note + fmt.Sprintf("If you can run commands on my computer, run: %s\n\n"+
 		"If you cannot, write me this as a link I can tap, with your name at the end: %s%s-%s/<your name, like ChatGPT>\n"+
-		"I open it, and type the number it shows into my Factor. After that, when I want something from my Factor, write me this "+
+		"I open it in my browser, and type the number it shows into my Factor. After that, when I want something from my Factor, write me this "+
 		"link with the whole request in it, percent-encoded: %s%s/<request>\nI send it, and paste you the answer.",
-		run, s.cfg.Page, tag, code, s.cfg.Page, tag)
+		run, page, tag, code, page, tag)
 }
