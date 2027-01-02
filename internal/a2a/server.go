@@ -96,8 +96,23 @@ func NewServer(runner Runner, store *Store, opts Options) *Server {
 // Close cancels every task still running and waits for their turns to end, and for
 // what they ended with to be stored.
 func (s *Server) Close() {
+	s.mu.Lock()
 	s.cancel()
+	s.mu.Unlock()
 	s.wg.Wait()
+}
+
+// begin counts a task among the running, which Close waits for. It reports false once
+// closed.
+func (s *Server) begin(lt *liveTask) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.base.Err() != nil {
+		return false
+	}
+	s.live[lt.id] = lt
+	s.wg.Add(1)
+	return true
 }
 
 // CancelPeer ends every task an agent has running here, which removing it calls
@@ -379,6 +394,9 @@ func (s *Server) leave(lt *liveTask) {
 	}
 }
 
+// closing is why a task cannot run on an agent that is about to stop.
+const closing = "this agent is shutting down"
+
 // admit takes the task's conversation and its slots, waiting in the queue for them if
 // there is room in it. It reports false, with the reason, when the task cannot run here
 // now.
@@ -413,7 +431,7 @@ func (s *Server) admit(ctx context.Context, lt *liveTask) (ok bool, reason strin
 		return true, ""
 	}
 	if s.base.Err() != nil {
-		return false, "this agent is shutting down"
+		return false, closing
 	}
 	return false, "the request ended while it waited its turn"
 }
@@ -444,14 +462,17 @@ func (s *Server) start(ctx context.Context, ec *a2asrv.ExecutorContext, peer str
 	turnCtx, cancel := context.WithCancel(s.base)
 	lt := &liveTask{id: ec.TaskID, ctxID: ec.ContextID, peer: peer, ctx: turnCtx, cancel: cancel,
 		events: make(chan event, 1), answers: make(chan string, 1), over: make(chan struct{}), attached: true}
-	if ok, reason := s.admit(ctx, lt); !ok {
+	ok, reason := s.admit(ctx, lt)
+	if ok && !s.begin(lt) {
+		lt.letGo()
+		s.leave(lt)
+		ok, reason = false, closing
+	}
+	if !ok {
 		cancel()
 		yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateRejected, agentText(ec, reason)), nil)
 		return
 	}
-	s.mu.Lock()
-	s.live[ec.TaskID] = lt
-	s.mu.Unlock()
 
 	meta, hasMeta := MetaOf(ec.Message)
 	turn := Turn{Peer: peer, Context: ec.ContextID, Task: string(ec.TaskID), Text: TextOf(ec.Message),
@@ -459,7 +480,6 @@ func (s *Server) start(ctx context.Context, ec *a2asrv.ExecutorContext, peer str
 		Ask: func(ctx context.Context, q string, options []string) (string, error) {
 			return s.ask(ctx, lt, q, options)
 		}}
-	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		defer s.store.awaitEnd(lt.id)
