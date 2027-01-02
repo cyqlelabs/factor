@@ -74,7 +74,9 @@ that Claude, ChatGPT or Gemini open on a phone. Nothing then goes through
    through a service that carries no UDP, such as Cloudflare, add
    `--stun-host stun.example.com`, a name that leads straight to this server. The last
    entry of `X-Forwarded-For` then still has to be the caller's address and not the
-   service's: everybody behind one address counts as being on one network.
+   service's: everybody behind one address counts as being on one network, and a Factor
+   tells an agent on its own network its local addresses. With Cloudflare, use a tunnel
+   straight to `127.0.0.1:8740` and leave out step 4.
 
 4. **Put HTTPS in front.** With [Caddy](https://caddyserver.com/docs/install), this is
    the whole of `/etc/caddy/Caddyfile`, and it gets the certificate by itself:
