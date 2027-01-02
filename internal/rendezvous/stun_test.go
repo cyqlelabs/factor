@@ -11,7 +11,7 @@ import (
 
 // A real STUN client learns its own address, as often as it may ask.
 func TestSTUN(t *testing.T) {
-	srv, err := New(Config{Data: filepath.Join(t.TempDir(), "store"), Create: true, PerIPMinute: 3})
+	srv, err := New(Config{Data: filepath.Join(t.TempDir(), "store"), Create: true, PerIPMinute: 3, STUNHost: "stun.example"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,14 +58,15 @@ func TestSTUN(t *testing.T) {
 	if _, err := ask(stun.MustBuild(stun.TransactionID, stun.BindingRequest).Raw); err == nil {
 		t.Error("answered a fourth time in a minute")
 	}
-	if srv.stunPort() == 0 {
-		t.Error("the agents are not told of it")
+	_, port, _ := net.SplitHostPort(pc.LocalAddr().String())
+	if got := srv.stunAt(); got != "stun.example:"+port {
+		t.Errorf("the agents are told to ask at %q", got)
 	}
 	_ = pc.Close()
 	if err := <-ended; err == nil {
 		t.Error("it ended without saying why")
 	}
-	if srv.stunPort() != 0 {
+	if srv.stunAt() != "" {
 		t.Error("the agents are still told of it")
 	}
 }

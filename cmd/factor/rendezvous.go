@@ -43,6 +43,7 @@ func runRendezvous(ctx context.Context, args []string) error {
 	perIP := fs.Int("per-ip", 30, "connections one address may open a minute")
 	trustProxy := fs.Bool("trust-proxy", false, "read the client address from X-Forwarded-For")
 	stun := fs.String("stun", "", "UDP address to tell agents their own address on, like :3478, for the direct path")
+	stunHost := fs.String("stun-host", "", "name that leads to --stun, where the one agents connect to leads to a proxy, like stun.example.com")
 	pageDir := fs.String("page-dir", "", "folder holding the page for AI apps (make page), to serve at the same address")
 	var pages []string
 	fs.Func("page", "address of a page for AI apps served elsewhere that may connect, like https://go.example.com (may be repeated)", func(v string) error {
@@ -64,7 +65,7 @@ func runRendezvous(ctx context.Context, args []string) error {
 		return err
 	}
 	srv, err := rendezvous.New(rendezvous.Config{Data: *data, Create: *create, RateBytes: *rate, BurstBytes: *burst,
-		DailyBytes: *daily, WorkBits: *work, PerIPMinute: *perIP, TrustProxy: *trustProxy, Pages: pages})
+		DailyBytes: *daily, WorkBits: *work, PerIPMinute: *perIP, TrustProxy: *trustProxy, Pages: pages, STUNHost: *stunHost})
 	if err != nil {
 		return err
 	}

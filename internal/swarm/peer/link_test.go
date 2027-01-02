@@ -175,3 +175,15 @@ func TestLinkDeadlinesAndRefusals(t *testing.T) {
 		t.Errorf("status before running: %q", state)
 	}
 }
+
+func TestWhereToAskForTheAddress(t *testing.T) {
+	l := &Link{url: "wss://relay.example:8443"}
+	for said, want := range map[string]string{
+		":3478": "relay.example:3478", "stun.example:3478": "stun.example:3478", "[2001:db8::1]:3478": "[2001:db8::1]:3478",
+		"": "", "3478": "", ":0": "", ":70000": "", "stun.example:3478?transport=tcp": "",
+	} {
+		if got := l.stunAt(said); got != want {
+			t.Errorf("told %q, it asks at %q, not %q", said, got, want)
+		}
+	}
+}

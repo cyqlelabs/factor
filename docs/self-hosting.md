@@ -70,7 +70,11 @@ that Claude, ChatGPT or Gemini open on a phone. Nothing then goes through
    sudo systemctl enable --now factor-rendezvous
    ```
 
-   Leave `--stun :3478` out if you keep that port closed.
+   Leave `--stun :3478` out if you keep that port closed. If agents reach the relay
+   through a service that carries no UDP, such as Cloudflare, add
+   `--stun-host stun.example.com`, a name that leads straight to this server. The last
+   entry of `X-Forwarded-For` then still has to be the caller's address and not the
+   service's: everybody behind one address counts as being on one network.
 
 4. **Put HTTPS in front.** With [Caddy](https://caddyserver.com/docs/install), this is
    the whole of `/etc/caddy/Caddyfile`, and it gets the certificate by itself:
