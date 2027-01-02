@@ -374,12 +374,7 @@ func (s *Service) settle(ctx context.Context) error {
 		return peer.ErrOffline
 	}
 	mine := wire.EncodeKey(s.id.Public)
-	live := map[string]bool{}
-	for _, a := range st.Agents {
-		if a.live(now) {
-			live[a.Key] = true
-		}
-	}
+	live := st.keys(now)
 	var notices []wire.Notice
 	next := st.Roster.Next(s.id, func(r *wire.Roster) {
 		for _, m := range st.Roster.Members {
