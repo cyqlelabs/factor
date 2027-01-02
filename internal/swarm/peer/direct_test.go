@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cyqlelabs/factor/internal/swarm/wire"
 )
 
 // onNetwork skips a machine with no network at all: a direct path never uses loopback.
@@ -64,8 +66,8 @@ func TestDirectPath(t *testing.T) {
 	}
 	_ = mine.SetDeadline(time.Time{})
 	end()
-	if _, err := mine.Read(got); err == nil {
-		t.Error("the path outlived its other end")
+	if _, err := mine.Read(got); err != io.EOF && (err == nil || err.Error() != wire.Left) {
+		t.Errorf("with nobody at the other end: %v", err)
 	}
 	if mine.Alive() {
 		t.Error("a path with nobody at its other end says it is alive")
