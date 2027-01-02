@@ -92,7 +92,8 @@ func NewServer(runner Runner, store *Store, opts Options) *Server {
 		slots: make(chan struct{}, opts.Concurrent), live: map[a2a.TaskID]*liveTask{}, own: map[string]chan struct{}{}}
 }
 
-// Close cancels every task still running and waits for their turns to end.
+// Close cancels every task still running and waits for their turns to end, and for
+// what they ended with to be stored.
 func (s *Server) Close() {
 	s.cancel()
 	s.wg.Wait()
@@ -412,6 +413,7 @@ func (s *Server) start(ctx context.Context, ec *a2asrv.ExecutorContext, peer str
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		defer s.store.awaitEnd(lt.id)
 		defer lt.letGo()
 		defer cancel()
 		reply, err := s.runner.Run(turnCtx, turn)
