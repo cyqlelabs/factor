@@ -76,10 +76,11 @@ type Server struct {
 	slots   chan struct{}
 	waiting atomic.Int32
 
-	mu   sync.Mutex
-	live map[a2a.TaskID]*liveTask
-	own  map[string]chan struct{} // each agent's one slot, under OneEach
-	wg   sync.WaitGroup
+	mu    sync.Mutex
+	live  map[a2a.TaskID]*liveTask
+	own   map[string]chan struct{} // each agent's one slot, under OneEach
+	talks map[string]*liveTask     // by conversation, the task that has it
+	wg    sync.WaitGroup
 }
 
 // NewServer builds a server whose turns live until Close.
@@ -89,7 +90,7 @@ func NewServer(runner Runner, store *Store, opts Options) *Server {
 	}
 	base, cancel := context.WithCancel(context.Background())
 	return &Server{base: base, cancel: cancel, runner: runner, store: store, opts: opts,
-		slots: make(chan struct{}, opts.Concurrent), live: map[a2a.TaskID]*liveTask{}, own: map[string]chan struct{}{}}
+		slots: make(chan struct{}, opts.Concurrent), live: map[a2a.TaskID]*liveTask{}, own: map[string]chan struct{}{}, talks: map[string]*liveTask{}}
 }
 
 // Close cancels every task still running and waits for their turns to end, and for
@@ -220,6 +221,7 @@ type liveTask struct {
 	answers chan string
 
 	holding []chan struct{} // the slots it runs on, its turn's alone to change
+	over    chan struct{}   // closed once its conversation is free again
 
 	mu        sync.Mutex
 	attached  bool
@@ -322,7 +324,18 @@ func (s *Server) slotsOf(peer string) []chan struct{} {
 	return []chan struct{}{s.own[peer], s.slots}
 }
 
-// hold takes the task's slots, waiting for as long as its turn lasts.
+// take takes a slot if it is free.
+func (lt *liveTask) take(slot chan struct{}) bool {
+	select {
+	case slot <- struct{}{}:
+		lt.holding = append(lt.holding, slot)
+		return true
+	default:
+		return false
+	}
+}
+
+// hold takes slots for the task, waiting for as long as ctx lasts.
 func (lt *liveTask) hold(ctx context.Context, slots []chan struct{}) error {
 	for _, slot := range slots {
 		select {
@@ -342,46 +355,82 @@ func (lt *liveTask) letGo() {
 	lt.holding = nil
 }
 
-// admit takes the task's slots, waiting in the queue for a shared one if there is
-// room in it. It reports false, with the reason, when the task cannot run here now.
+func (lt *liveTask) conversation() string { return lt.peer + "/" + lt.ctxID }
+
+// enter takes the task's conversation, or returns the task that has it. The agent loop
+// takes the turns of one in order, so a task that came in all the same would wait there
+// with the slot that the first needs once its question is answered.
+func (s *Server) enter(lt *liveTask) (before *liveTask) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if before = s.talks[lt.conversation()]; before == nil {
+		s.talks[lt.conversation()] = lt
+	}
+	return before
+}
+
+// leave gives the conversation to the next task, if this one has it.
+func (s *Server) leave(lt *liveTask) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.talks[lt.conversation()] == lt {
+		delete(s.talks, lt.conversation())
+		close(lt.over)
+	}
+}
+
+// admit takes the task's conversation and its slots, waiting in the queue for them if
+// there is room in it. It reports false, with the reason, when the task cannot run here
+// now.
 func (s *Server) admit(ctx context.Context, lt *liveTask) (ok bool, reason string) {
 	defer func() {
 		if !ok {
 			lt.letGo()
+			s.leave(lt)
 		}
 	}()
 	if s.opts.OneEach {
-		own := s.slotsOf(lt.peer)[0]
-		select {
-		case own <- struct{}{}:
-			lt.holding = append(lt.holding, own)
-		default:
+		if !lt.take(s.slotsOf(lt.peer)[0]) {
 			return false, "the last request from this agent is still running; wait for it, or cancel it"
 		}
 		if s.tasksOf(lt.peer) >= maxWaiting {
 			return false, fmt.Sprintf("%d requests from this agent are waiting for an answer; answer or cancel one first", maxWaiting)
 		}
 	}
-	select {
-	case s.slots <- struct{}{}:
-		lt.holding = append(lt.holding, s.slots)
+	before := s.enter(lt)
+	if before != nil && s.opts.OneEach {
+		return false, "the last request in this conversation is waiting for an answer; answer or cancel it first"
+	}
+	if before == nil && lt.take(s.slots) {
 		return true, ""
-	default:
 	}
 	if int(s.waiting.Add(1)) > s.opts.Queue {
 		s.waiting.Add(-1)
 		return false, "this agent is busy with other work; try again in a few minutes"
 	}
 	defer s.waiting.Add(-1)
-	select {
-	case s.slots <- struct{}{}:
-		lt.holding = append(lt.holding, s.slots)
+	if s.queue(ctx, lt, before) == nil {
 		return true, ""
-	case <-ctx.Done():
-		return false, "the request ended while it waited for a slot"
-	case <-s.base.Done():
+	}
+	if s.base.Err() != nil {
 		return false, "this agent is shutting down"
 	}
+	return false, "the request ended while it waited its turn"
+}
+
+// queue waits for the task's conversation, and then for a slot.
+func (s *Server) queue(ctx context.Context, lt, before *liveTask) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(s.base, cancel)()
+	for ; before != nil; before = s.enter(lt) {
+		select {
+		case <-before.over:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return lt.hold(ctx, []chan struct{}{s.slots})
 }
 
 func (s *Server) start(ctx context.Context, ec *a2asrv.ExecutorContext, peer string, yield func(a2a.Event, error) bool) {
@@ -394,7 +443,7 @@ func (s *Server) start(ctx context.Context, ec *a2asrv.ExecutorContext, peer str
 	}
 	turnCtx, cancel := context.WithCancel(s.base)
 	lt := &liveTask{id: ec.TaskID, ctxID: ec.ContextID, peer: peer, ctx: turnCtx, cancel: cancel,
-		events: make(chan event, 1), answers: make(chan string, 1), attached: true}
+		events: make(chan event, 1), answers: make(chan string, 1), over: make(chan struct{}), attached: true}
 	if ok, reason := s.admit(ctx, lt); !ok {
 		cancel()
 		yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateRejected, agentText(ec, reason)), nil)
@@ -414,6 +463,7 @@ func (s *Server) start(ctx context.Context, ec *a2asrv.ExecutorContext, peer str
 	go func() {
 		defer s.wg.Done()
 		defer s.store.awaitEnd(lt.id)
+		defer s.leave(lt)
 		defer lt.letGo()
 		defer cancel()
 		reply, err := s.runner.Run(turnCtx, turn)
