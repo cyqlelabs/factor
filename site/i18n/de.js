@@ -209,6 +209,7 @@ window.FACTOR_DICT = {
   "c.pc.agent": "Dein Agent",
   "c.pc.other": "Andere",
   "c.pc.mcp": "Für jede App, die MCP-Server auf deinem Rechner startet: Der Befehl ist <code>factor</code>, die Argumente sind <code>ask --mcp</code>. Ein Agent mit Terminal kann auch direkt <code>factor connect</code> und <code>factor ask</code> aufrufen.",
+  "c.pc.path": "Findet dein Agent <code>factor</code> nicht, schreib stattdessen <code>~/.local/bin/factor</code>. Auf diesem Rechner brauchst du <code>factor init</code> nicht.",
   "c.pc.after": "Lass dir von Factor einen Code geben und sag deinem Agenten, er soll sich damit verbinden. Er zeigt dir vier Ziffern, die du in Factor tippst.",
   "c.t1": "Verbinde dich mit meinem Factor: <span class=\"mono\">47-3829-1506</span>",
   "c.t2": "Tippe <b>7120</b> in deinen Factor.",

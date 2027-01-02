@@ -220,7 +220,7 @@ first.
 
 | # | Task | Done when | Size | Needs | Status |
 |---|---|---|---|---|---|
-| 1 | **A test page with no Factor behind it.** It shows the request in the link and keeps a real key that the browser refuses to export | A table for iPhone and Android, with ChatGPT, Claude, Gemini, Grok, Perplexity, Copilot, Meta AI, DeepSeek, Qwen and Mistral. For each: does it write the link correctly from the note, tag included; can you tap it; which browser opens, and is it the one a link from Telegram opens; is the key still there after closing the app and after eight days; how long a request survives; and how long the page takes to open on a slow network, at its real size and with the small proof of work the rendezvous asks of a new key | S | — | Not run. The real page takes the test page's place, and the phones wait for it to be online |
+| 1 | **A test page with no Factor behind it.** It shows the request in the link and keeps a real key that the browser refuses to export | A table for iPhone and Android, with ChatGPT, Claude, Gemini, Grok, Perplexity, Copilot, Meta AI, DeepSeek, Qwen and Mistral. For each: does it write the link correctly from the note, tag included; can you tap it; which browser opens, and is it the one a link from Telegram opens; is the key still there after closing the app and after eight days; how long a request survives; and how long the page takes to open on a slow network, at its real size and with the small proof of work the rendezvous asks of a new key | S | — | Not run on phones yet. The real page, now online, takes the test page's place |
 
 The phone half of Phase 3 depends on this table. Two results would change it. If
 an app does not make links tappable, its users paste the request into the page. If
