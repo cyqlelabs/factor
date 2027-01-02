@@ -54,6 +54,9 @@ func failure(err error) js.Value {
 			e.Set("kind", kind)
 		}
 	}
+	if errors.As(err, new(guest.NotNow)) {
+		e.Set("kind", "later")
+	}
 	e.Set("unsure", errors.As(err, new(guest.Unsure)))
 	return e
 }

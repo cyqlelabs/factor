@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -310,6 +311,83 @@ func TestComingBack(t *testing.T) {
 	p.Sees("Office disconnected Claude")
 	p.Open("")
 	p.Sees("Connect an app to your Factor")
+}
+
+// The number is typed in another app, so the page is left and looked at again, for
+// longer and shorter, on a phone that stops what is not in front.
+func TestTheNumberIsTypedElsewhere(t *testing.T) {
+	d := doortest.New(t, "Office", site(t))
+	p := phonetest.New(t, d.Rendezvous)
+	code, asked := d.Code()
+	p.Open("#" + tag + "-" + code + "/Claude")
+	p.Taps("Connect")
+	a := <-asked
+	p.Sees(a.Number)
+	p.Eval(`(() => {
+		window.hide = (is) => { Object.defineProperty(document, "hidden", { value: is, configurable: true }); document.dispatchEvent(new Event("visibilitychange")) };
+		const now = performance.now.bind(performance);
+		hide(true); performance.now = () => now() + 60000; hide(false);
+	})()`)
+	p.Sees(a.Number)
+	p.Eval(`hide(true)`)
+	time.Sleep(3 * time.Second) // past the page's next look
+	a.Let <- true
+	p.Eval(`hide(false)`)
+	p.Sees("Claude is connected to Office")
+}
+
+// A Factor that is asleep when the page comes back, long after, may have let it in.
+func TestAFactorThatDoesNotAnswer(t *testing.T) {
+	d := doortest.New(t, "Office", site(t))
+	p := phonetest.New(t, d.Rendezvous)
+	code, asked := d.Code()
+	p.Open("#" + tag + "-" + code + "/Claude")
+	p.Taps("Connect")
+	a := <-asked
+	p.Sees(a.Number)
+	p.Eval(`all().then(([rec]) => save(Object.assign(rec, { since: Date.now() - 11 * 60000 })))`)
+	p.Open("../somewhere-else")
+	a.Let <- true
+	for end := time.Now().Add(5 * time.Second); d.Status() == "none" && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	d.Close()
+	p.Open("")
+	p.Sees("Office does not answer")
+	p.Taps("Try again")
+	p.Sees("Office does not answer")
+	if n := p.Eval(`all().then((l) => l.length)`); n != 1.0 {
+		t.Errorf("the browser keeps %v connections", n)
+	}
+	p.Taps("Forget this connection")
+	p.Sees("Connect an app to your Factor")
+}
+
+// Send can be tapped while the client still loads, and everything goes over one line.
+func TestSendingBeforeTheClientIsThere(t *testing.T) {
+	h := site(t)
+	gate := make(chan struct{})
+	var slow atomic.Bool
+	d := doortest.New(t, "Office", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if slow.Load() && strings.HasSuffix(r.URL.Path, ".wasm") {
+			<-gate
+		}
+		h.ServeHTTP(w, r)
+	}))
+	p := phonetest.New(t, d.Rendezvous)
+	connects(t, p, d, tag, "Claude")
+	d.Answer(func(context.Context, agent.RemoteTurn) (string, error) { return "here it is", nil })
+	p.First("count the lines", `window.lines = 0; window.WebSocket = class extends WebSocket { constructor(...a) { super(...a); lines++; } };`)
+	slow.Store(true)
+	p.Run("forget the client", network.Enable(), network.SetCacheDisabled(true))
+	p.Open("#" + tag + "/report")
+	p.Taps("Send")
+	p.Sees("Sending to Office…")
+	close(gate)
+	p.Sees("here it is")
+	if n := p.Eval(`lines`); n != 1.0 {
+		t.Errorf("the page opened %v lines", n)
+	}
 }
 
 // What is sent is what was read, by somebody who had the time to.
