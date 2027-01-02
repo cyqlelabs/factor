@@ -318,6 +318,7 @@
       gsap.ticker.lagSmoothing(0);
     }
     anchors(lenis, grid);
+    arrive(grid, ST);
 
     ST.addEventListener("refreshInit", fitHero);
     ST.addEventListener("refresh", function () { cellRefs(grid, pins); });
@@ -390,6 +391,20 @@
         history.replaceState(null, "", id === "#top" ? location.pathname + location.search : id);
       });
     });
+  }
+
+  // The browser goes to an address's target before the pinned scenes have made the page
+  // longer, so a visitor from another page is taken there again once they have. On a
+  // reload it puts them back where they were.
+  function arrive(grid, ST) {
+    var target = document.getElementById(location.hash.slice(1));
+    if (!target || performance.getEntriesByType("navigation")[0].type !== "navigate") return;
+    var go = function () {
+      ST.refresh();
+      scrollTo(0, target.getBoundingClientRect().top + scrollY - (grid.rx + 60 + 8));
+    };
+    if (document.readyState === "complete") setTimeout(go);
+    else addEventListener("load", go);
   }
 
   /* hero: an orchestrated arrival, then layers that part as you leave */

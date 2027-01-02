@@ -209,6 +209,7 @@ window.FACTOR_DICT = {
   "c.pc.agent": "使うエージェント",
   "c.pc.other": "その他",
   "c.pc.mcp": "パソコン上でMCPサーバーを動かせるアプリなら何でも使えます。コマンドは <code>factor</code>、引数は <code>ask --mcp</code> です。ターミナルを使えるエージェントは、<code>factor connect</code> と <code>factor ask</code> を直接実行することもできます。",
+  "c.pc.path": "エージェントが<code>factor</code>を見つけられないときは、代わりに<code>~/.local/bin/factor</code>と書いてください。このパソコンでは<code>factor init</code>は不要です。",
   "c.pc.after": "Factorにコードを発行してもらい、それで接続するようエージェントに伝えます。表示される4桁の数字をFactorに入力してください。",
   "c.t1": "私のFactorにつないで：<span class=\"mono\">47-3829-1506</span>",
   "c.t2": "Factorに <b>7120</b> と入力してください。",

@@ -209,6 +209,7 @@ window.FACTOR_DICT = {
   "c.pc.agent": "你的智能体",
   "c.pc.other": "其他",
   "c.pc.mcp": "适用于任何能在你电脑上运行 MCP 服务器的应用：命令是 <code>factor</code>，参数是 <code>ask --mcp</code>。有终端的智能体也可以直接运行 <code>factor connect</code> 和 <code>factor ask</code>。",
+  "c.pc.path": "如果智能体找不到 <code>factor</code>，请改写成 <code>~/.local/bin/factor</code>。这台电脑不需要运行 <code>factor init</code>。",
   "c.pc.after": "向 Factor 要一个配对码，让你的智能体用它连接。它会显示四位数字，由你输入 Factor。",
   "c.t1": "连上我的 Factor：<span class=\"mono\">47-3829-1506</span>",
   "c.t2": "请在你的 Factor 里输入 <b>7120</b>。",
