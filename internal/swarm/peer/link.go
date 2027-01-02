@@ -197,54 +197,12 @@ func reading(err error) error {
 
 // connect runs one session to its end.
 func (l *Link) connect(ctx context.Context) error {
-	dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	ws, _, err := websocket.Dial(dctx, l.url+"/v1/agent", nil)
+	ws, welcome, err := l.greet(ctx)
 	if err != nil {
-		cancel()
-		return err
-	}
-	ws.SetReadLimit(wire.MaxFrame + 64<<10)
-	var challenge wire.Control
-	if err := readCtl(dctx, ws, &challenge); err != nil || challenge.Type != wire.CtlChallenge {
-		cancel()
-		_ = ws.CloseNow()
-		return fmt.Errorf("the rendezvous sent no challenge: %w", cmp.Or(reading(err), errors.New("it sent something else")))
-	}
-	swarmID := l.swarm()
-	hello := wire.Control{Type: wire.CtlHello, Key: wire.EncodeKey(l.id.Public), Sig: l.id.SignHello(challenge.Nonce), Swarm: swarmID}
-	// A key the rendezvous may not know yet pays the work up front: one that
-	// has just paired reconnects before its roster commit lands, and refused
-	// for the work it would only wait out a backoff.
-	if swarmID == "" || l.rostered == nil || !l.rostered() {
-		work, werr := wire.SolveWork(challenge.Nonce, hello.Key, challenge.Bits)
-		if werr != nil && swarmID == "" {
-			cancel()
+		if ws != nil {
 			_ = ws.CloseNow()
-			return werr
 		}
-		hello.Work = work
-	}
-	if err := writeCtl(dctx, ws, hello); err != nil {
-		cancel()
-		_ = ws.CloseNow()
 		return err
-	}
-	var welcome wire.Control
-	if err := readCtl(dctx, ws, &welcome); err != nil {
-		cancel()
-		_ = ws.CloseNow()
-		return reading(err)
-	}
-	cancel()
-	if welcome.Type != wire.CtlWelcome {
-		_ = ws.CloseNow()
-		// A refusal for removal carries the roster that removed this agent, or a
-		// notice from the door that did.
-		if welcome.Roster != nil && l.onRoster != nil {
-			l.onRoster(welcome.Roster)
-		}
-		l.takeNotices(welcome.Notices)
-		return fmt.Errorf("the rendezvous refused this agent: %w", told(welcome.Error))
 	}
 	sctx, scancel := context.WithCancel(ctx)
 	s := &session{l: l, ws: ws, ctx: sctx, cancel: scancel, out: make(chan []byte, 64),
@@ -270,6 +228,59 @@ func (l *Link) connect(ctx context.Context) error {
 	s.end(err)
 	slog.Info("swarm link down", "rendezvous", l.url, "error", err)
 	return err
+}
+
+// greet dials the rendezvous and proves who this agent is. The socket is the caller's to
+// close, with an error too.
+func (l *Link) greet(ctx context.Context) (ws *websocket.Conn, welcome wire.Control, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if ws, _, err = websocket.Dial(ctx, l.url+"/v1/agent", nil); err != nil {
+		return nil, welcome, err
+	}
+	ws.SetReadLimit(wire.MaxFrame + 64<<10)
+	var challenge wire.Control
+	if err := readCtl(ctx, ws, &challenge); err != nil || challenge.Type != wire.CtlChallenge {
+		return ws, welcome, fmt.Errorf("the rendezvous sent no challenge: %w", cmp.Or(reading(err), errors.New("it sent something else")))
+	}
+	hello, err := l.hello(challenge)
+	if err != nil {
+		return ws, welcome, err
+	}
+	if err := writeCtl(ctx, ws, hello); err != nil {
+		return ws, welcome, err
+	}
+	if err := readCtl(ctx, ws, &welcome); err != nil {
+		return ws, welcome, reading(err)
+	}
+	if welcome.Type == wire.CtlWelcome {
+		return ws, welcome, nil
+	}
+	_ = ws.CloseNow()
+	// A refusal for removal carries the roster that removed this agent, or a
+	// notice from the door that did.
+	if welcome.Roster != nil && l.onRoster != nil {
+		l.onRoster(welcome.Roster)
+	}
+	l.takeNotices(welcome.Notices)
+	return ws, welcome, fmt.Errorf("the rendezvous refused this agent: %w", told(welcome.Error))
+}
+
+// hello answers a challenge.
+func (l *Link) hello(challenge wire.Control) (wire.Control, error) {
+	swarmID := l.swarm()
+	hello := wire.Control{Type: wire.CtlHello, Key: wire.EncodeKey(l.id.Public), Sig: l.id.SignHello(challenge.Nonce), Swarm: swarmID}
+	// A key the rendezvous may not know yet pays the work up front: one that
+	// has just paired reconnects before its roster commit lands, and refused
+	// for the work it would only wait out a backoff.
+	if swarmID == "" || l.rostered == nil || !l.rostered() {
+		work, err := wire.SolveWork(challenge.Nonce, hello.Key, challenge.Bits)
+		if err != nil && swarmID == "" {
+			return hello, err
+		}
+		hello.Work = work
+	}
+	return hello, nil
 }
 
 // watchSleep ends the session when the machine has been asleep: the wall
