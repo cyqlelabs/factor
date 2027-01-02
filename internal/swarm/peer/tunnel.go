@@ -29,7 +29,7 @@ type Tunnel struct {
 	id     *Identity
 	link   *Link
 	member func(string) bool
-	client *http.Client
+	client atomic.Pointer[http.Client]
 	server *http.Server
 	ln     *chanListener
 
@@ -76,16 +76,8 @@ const keepalive = 15 * time.Second
 func NewTunnel(id *Identity, link *Link, member func(string) bool, handler http.Handler) *Tunnel {
 	t := &Tunnel{id: id, link: link, member: member, ln: newChanListener(id.ID),
 		inbound: map[string]map[net.Conn]int{}, unproven: map[net.Conn]string{}}
-	h2 := &http.HTTP2Config{SendPingTimeout: keepalive, PingTimeout: 10 * time.Second}
-	t.client = &http.Client{Transport: &http.Transport{
-		DialTLSContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-			return t.dialTLS(ctx, addr)
-		},
-		ForceAttemptHTTP2: true,
-		HTTP2:             h2,
-		IdleConnTimeout:   10 * time.Minute,
-	}}
-	t.server = &http.Server{Handler: handler, HTTP2: h2, ReadHeaderTimeout: 30 * time.Second,
+	t.client.Store(t.newClient())
+	t.server = &http.Server{Handler: handler, HTTP2: pinged(), ReadHeaderTimeout: 30 * time.Second,
 		ConnState: t.track, ConnContext: nearby, ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelDebug)}
 	if handler == nil {
 		return t
@@ -95,6 +87,21 @@ func NewTunnel(id *Identity, link *Link, member func(string) bool, handler http.
 	}
 	go func() { _ = t.server.Serve(t.ln) }()
 	return t
+}
+
+func pinged() *http.HTTP2Config {
+	return &http.HTTP2Config{SendPingTimeout: keepalive, PingTimeout: 10 * time.Second}
+}
+
+func (t *Tunnel) newClient() *http.Client {
+	return &http.Client{Transport: &http.Transport{
+		DialTLSContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			return t.dialTLS(ctx, addr)
+		},
+		ForceAttemptHTTP2: true,
+		HTTP2:             pinged(),
+		IdleConnTimeout:   10 * time.Minute,
+	}}
 }
 
 // SetDirect installs a way to reach members without the relay.
@@ -109,9 +116,7 @@ func (t *Tunnel) SetLimits(l Limits) { t.limits = l }
 // Close stops serving.
 func (t *Tunnel) Close() {
 	_ = t.server.Close()
-	if tr, ok := t.client.Transport.(*http.Transport); ok {
-		tr.CloseIdleConnections()
-	}
+	t.CloseIdle()
 }
 
 // HTTPClient implements Transport.
@@ -119,7 +124,7 @@ func (t *Tunnel) HTTPClient(peer string) (*http.Client, string, error) {
 	if !t.member(peer) {
 		return nil, "", fmt.Errorf("agent %s is not a member of this swarm", peer)
 	}
-	return t.client, "https://" + peer + HostSuffix + "/", nil
+	return t.client.Load(), "https://" + peer + HostSuffix + "/", nil
 }
 
 func (t *Tunnel) dialTLS(ctx context.Context, addr string) (net.Conn, error) {
@@ -178,11 +183,11 @@ func (t *Tunnel) Serve(ln net.Listener) error {
 
 // CloseIdle drops idle connections, so the next request dials afresh and
 // takes the best path there is by then.
-func (t *Tunnel) CloseIdle() {
-	if tr, ok := t.client.Transport.(*http.Transport); ok {
-		tr.CloseIdleConnections()
-	}
-}
+func (t *Tunnel) CloseIdle() { t.client.Load().CloseIdleConnections() }
+
+// Redial has the next request dial afresh even where a connection is in use, which is left
+// to the requests on it.
+func (t *Tunnel) Redial() { t.client.Swap(t.newClient()).CloseIdleConnections() }
 
 // Accept serves one inbound connection from any path: pinned TLS first, then
 // HTTP/2 until it ends. A key the roster does not list fails the handshake.
@@ -328,9 +333,7 @@ func (t *Tunnel) Drop(peer string) {
 	for c := range conns {
 		_ = c.Close()
 	}
-	if tr, ok := t.client.Transport.(*http.Transport); ok {
-		tr.CloseIdleConnections()
-	}
+	t.CloseIdle()
 }
 
 // chanListener is a net.Listener fed by hand: relayed streams and direct
