@@ -241,6 +241,29 @@ func TestLinkAtADoor(t *testing.T) {
 	}
 }
 
+// A rendezvous that closes hangs up on everybody, has stored what they sent, and lets
+// nobody in again.
+func TestClose(t *testing.T) {
+	r := newRig(t)
+	factor, link, roster := door(t, r)
+	agent, _ := peer.NewIdentity()
+	sent := make(chan error, 1)
+	next := roster.Next(factor, func(x *wire.Roster) { x.Add(wire.EncodeKey(agent.Public), wire.RoleGuest) })
+	go func() { sent <- link.Commit(t.Context(), next) }()
+	r.srv.Close()
+	head := r.srv.store.Head(roster.Swarm)
+	if r.srv.conns[factor.ID] != nil {
+		t.Error("an agent is still connected")
+	}
+	if err := <-sent; err == nil && head.Epoch != next.Epoch {
+		t.Error("it said yes to a roster that it did not have yet")
+	}
+	_, resp, err := websocket.Dial(t.Context(), r.url+"/v1/agent", nil)
+	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("somebody new: %v", err)
+	}
+}
+
 // Every app on a computer that uses its key has a line of its own. A member of a swarm
 // has one, and the others go on while an old one of somebody's is being closed.
 func TestHowManyLinesAnAgentHas(t *testing.T) {

@@ -2,6 +2,7 @@ package connections
 
 import (
 	"context"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -9,11 +10,20 @@ import (
 
 	"github.com/cyqlelabs/factor/internal/activity"
 	"github.com/cyqlelabs/factor/internal/connections/guest"
+	"github.com/cyqlelabs/factor/internal/swarm/peer"
 )
 
 // onNetwork skips a machine with no network at all: a direct path never uses loopback.
 func onNetwork(t *testing.T) {
 	t.Helper()
+	o, err := peer.OfferPath(t.Context(), "")
+	if errors.Is(err, peer.ErrNoPath) {
+		t.Skip("this build keeps to the relay")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Close()
 	all, _ := net.InterfaceAddrs()
 	for _, a := range all {
 		if n, ok := a.(*net.IPNet); ok && n.IP.IsGlobalUnicast() {

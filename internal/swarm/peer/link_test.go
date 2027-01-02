@@ -28,7 +28,10 @@ func newRendezvous(t *testing.T) string {
 		t.Fatal(err)
 	}
 	hs := httptest.NewServer(srv.Handler())
-	t.Cleanup(hs.Close)
+	t.Cleanup(func() {
+		hs.Close()
+		srv.Close()
+	})
 	return "ws" + strings.TrimPrefix(hs.URL, "http")
 }
 

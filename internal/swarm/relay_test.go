@@ -65,7 +65,10 @@ func newSlowRelay(t *testing.T, d time.Duration) *relay {
 		hs.Listener = slowListener{hs.Listener, d}
 	}
 	hs.Start()
-	t.Cleanup(hs.Close)
+	t.Cleanup(func() {
+		hs.Close()
+		srv.Close()
+	})
 	return &relay{t: t, srv: srv, hs: hs, url: "ws" + strings.TrimPrefix(hs.URL, "http"), refreshEvery: refreshEvery}
 }
 
