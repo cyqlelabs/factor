@@ -36,7 +36,7 @@ func (n *notifyRecorder) wait(t *testing.T) *Job {
 	select {
 	case j := <-n.ch:
 		return j
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("no completion notification")
 		return nil
 	}

@@ -165,7 +165,7 @@ func TestAccess(t *testing.T) {
 	refused("never given", map[string]any{"tools": []any{"config_set"}})
 	refused("give it folders", map[string]any{"tools": []any{"read_file"}})
 	refused("no tool called", map[string]any{"tools": []any{"fly"}})
-	refused("no such file", map[string]any{"folders": []any{filepath.Join(reports, "x")}})
+	refused(filepath.Join(reports, "x"), map[string]any{"folders": []any{filepath.Join(reports, "x")}})
 	refused("Factor's own files", map[string]any{"folders": []any{notes}})
 	refused("Factor's own files", map[string]any{"folders": []any{filepath.Dir(notes)}})
 	if res := r.did(ctx, map[string]any{"action": "allow", "agent": "gemini"}); !res.IsError || !strings.Contains(res.ForLLM, "say which agent") {
@@ -220,6 +220,7 @@ func TestAccess(t *testing.T) {
 
 // said is ctx once the user has said something more.
 func said(ctx context.Context, words string) context.Context {
+	time.Sleep(20 * time.Millisecond) // a step of the clock on Windows, and less than it takes a person
 	h := &tools.Heard{}
 	h.Mark(words)
 	return tools.WithHeard(ctx, h)

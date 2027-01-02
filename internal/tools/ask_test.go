@@ -212,7 +212,11 @@ func TestAQuestionWaitsAsLongAsItsAskerSays(t *testing.T) {
 
 type saysYes struct{}
 
-func (saysYes) Ask(context.Context, Question) (Answer, error) { return Answer{Text: "Yes"}, nil }
+// People take longer than a step of the clock, which is long on Windows.
+func (saysYes) Ask(context.Context, Question) (Answer, error) {
+	time.Sleep(20 * time.Millisecond)
+	return Answer{Text: "Yes"}, nil
+}
 
 // A guest's turn asks the guest, whose yes to a deletion is not the user's.
 func TestAGuestAgreesToNothingForTheUser(t *testing.T) {
