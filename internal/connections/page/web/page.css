@@ -14,6 +14,7 @@
   --on-act: #f9fcfe;
   --fill: #10325a;
   --edge: #bcd3e0;
+  --field: #66869a;
   --warn: #7a4a00;
   --warn-ground: #fbeecb;
   --focus: #0369a1;
@@ -28,6 +29,7 @@
     --on-act: #071a2e;
     --fill: #ffdf8c;
     --edge: #24476a;
+    --field: #6a90b0;
     --warn: #f2c75c;
     --warn-ground: #2b2a22;
     --focus: #f2c75c;
@@ -81,12 +83,11 @@ button {
   color: var(--ink);
   font: inherit;
   font-weight: 700;
-  text-align: left;
   cursor: pointer;
 }
 button:disabled { cursor: default; opacity: 0.55; }
-button.quiet { border-color: transparent; color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; padding-inline: 0; }
-button.send { border-color: var(--act); background: var(--act); color: var(--on-act); text-align: center; font-size: 1.25rem; }
+button.quiet { border-color: transparent; color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; padding-inline: 0; border-inline: 0; text-align: left; }
+button.send, button.main { background: var(--act); color: var(--on-act); font-size: 1.25rem; }
 /* Filling up is how it says that it is not listening yet. */
 button.send:disabled { opacity: 1; background: linear-gradient(var(--act), var(--act)) left / 0 100% no-repeat transparent; color: var(--ink-2); }
 button.send.arming:disabled { animation: fill 1s linear forwards; }
@@ -101,7 +102,7 @@ input, textarea {
   width: 100%;
   margin-top: 6px;
   padding: 12px 14px;
-  border: 2px solid var(--edge);
+  border: 2px solid var(--field);
   border-radius: 0;
   background: var(--paper);
   color: var(--ink);
@@ -109,7 +110,7 @@ input, textarea {
   font-weight: 400;
 }
 textarea { margin: 20px 0 8px; resize: vertical; }
-::placeholder { color: var(--ink-2); opacity: 0.7; }
+::placeholder { color: var(--ink-2); opacity: 0.85; }
 .sent { direction: ltr; unicode-bidi: bidi-override; }
 details { margin-top: 28px; color: var(--ink-2); }
 summary { cursor: pointer; margin-bottom: 10px; }

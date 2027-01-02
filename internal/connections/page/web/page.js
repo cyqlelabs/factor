@@ -47,7 +47,7 @@ const problem = (text) => el("p", { className: "problem", role: "alert" }, clean
 // gone back to, changes, is tapped or is typed on, so that a tap or a key meant for
 // something else sends nothing.
 const ARMING = 1000;
-let ready = Infinity;
+let ready = Infinity; // when the buttons last came to listen
 let timer;
 
 function arm() {
@@ -58,14 +58,21 @@ function arm() {
     void b.offsetWidth; // starts the animation over
     b.classList.add("arming");
   }
-  ready = performance.now() + ARMING;
-  timer = setTimeout(() => (fromTop ? enable() : heading.observe(main.firstElementChild)), ARMING);
+  ready = Infinity;
+  timer = setTimeout(() => {
+    timer = undefined;
+    fromTop ? enable() : heading.observe(main.firstElementChild);
+  }, ARMING);
 }
 for (const event of ["focus", "pageshow", "resize"]) addEventListener(event, arm);
-for (const event of ["pointerdown", "keydown"]) addEventListener(event, () => performance.now() < ready && arm(), true);
+// A busy phone hands over its taps late, so what counts is when one was made.
+for (const event of ["pointerdown", "keydown"]) addEventListener(event, (e) => e.timeStamp < ready && arm(), true);
 
 const sending = () => main.querySelectorAll("button.send");
-const enable = () => sending().forEach((b) => (b.disabled = b.dataset.blocked === "yes"));
+const enable = () => {
+  ready = performance.now();
+  sending().forEach((b) => (b.disabled = b.dataset.blocked === "yes"));
+};
 
 // Nor does it before the top of the view has been in sight: a link can have the browser
 // open it further down, past what it asks for.
@@ -78,13 +85,13 @@ const heading = new IntersectionObserver((entries) => {
   }
   fromTop = true;
   heading.disconnect();
-  if (performance.now() >= ready) enable();
+  if (!timer) enable();
 });
 
 function button(label, act, className = "") {
   const b = el("button", { type: "button", className }, label);
   b.addEventListener("click", async (e) => {
-    if (className.includes("send") && (!e.isTrusted || document.hidden || !fromTop || performance.now() < ready)) return;
+    if (className.includes("send") && (!e.isTrusted || document.hidden || performance.now() < ready)) return;
     b.disabled = true;
     try {
       await act(b);
@@ -99,12 +106,12 @@ function button(label, act, className = "") {
 
 const sendButton = (label, act) => button(label, act, "send");
 
-function copyButton(label, text) {
+function copyButton(label, text, className) {
   return button(label, async (b) => {
     await navigator.clipboard.writeText(text);
     b.textContent = "Copied";
     setTimeout(() => (b.textContent = label), 2000);
-  });
+  }, className);
 }
 
 const day = (ms) => new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
@@ -243,7 +250,7 @@ async function home(note) {
       el("div", { className: "row" },
         rec.number ? button("Show the number", () => awaitNumber(rec)) : button("Write a request", () => compose(rec)),
         rec.request ? button("Last request", () => follow(rec)) : null,
-        rec.number ? null : copyButton("Copy the note for its app", howTo(rec.tag, rec.factor.name)),
+        rec.number ? null : copyButton("Copy the note for its app", howTo(rec.tag, rec.factor.name), "quiet"),
         button("Disconnect", (b) => disconnect(rec, b), "quiet")))),
     el("section", {},
       list.length ? el("h2", {}, "Connect another app") : null,
@@ -301,7 +308,8 @@ const number = (rec) => el("p", { className: "number" }, rec.number);
 
 function awaiting(rec) {
   const view = show("Type this number into your Factor", number(rec),
-    p("Type this one and no other, in the chat where you got the code. Then come back to this page."));
+    p("Type this one and no other, in the chat where you got the code. Then come back to this page."),
+    p("Waiting for your Factor…", "small"));
   waiting = rec;
   return view;
 }
@@ -346,7 +354,7 @@ function isItYours(rec) {
       await Promise.all([save(rec, { number: undefined }), trust(rec)]);
       connected(rec);
     }),
-    button("No", async () => {
+    button("No, it did not", async () => {
       await lineTo(rec).then((line) => line.leave()).catch(() => {});
       await drop(rec);
       show("The app is not connected", p("Ask your own Factor for a new code, and use no code or link that came from anywhere else."), button("Start again", home));
@@ -356,14 +364,14 @@ function isItYours(rec) {
 async function connected(rec) {
   show(`${rec.name} is connected to ${rec.factor.name}`, await another(rec), may(rec),
     p(`Go back to ${rec.name}, paste it this note, and ask for something from your Factor.`),
-    copyButton(`Copy the note for ${rec.name}`, howTo(rec.tag, rec.factor.name)),
+    copyButton(`Copy the note for ${rec.name}`, howTo(rec.tag, rec.factor.name), "main"),
     button("Write a request here", () => compose(rec), "quiet"));
 }
 
 function compose(rec, text = "") {
   const box = el("textarea", { value: text, rows: 6, dir: "auto", translate: false });
   box.setAttribute("aria-label", "Your request");
-  show(`Ask ${rec.factor.name}`, box, button("Read it over", () => ask(rec, clean(box.value))));
+  show(`Ask ${rec.factor.name}`, box, button("Read it over", () => ask(rec, clean(box.value)), "main"));
   box.focus();
 }
 
@@ -421,7 +429,9 @@ async function submit(rec, text) {
   const last = rec.request;
   const { unsure } = rec;
   const request = { text, chat: last && Date.now() - last.at < HOUR ? last.chat : "", at: Date.now() };
-  const keep = (r) => save(rec, { request: Object.assign(request, told(r)), unsure: undefined }).then(dropDraft);
+  // By the time it is answered, another request may be waiting to be sent.
+  const keep = (r) => save(rec, { request: Object.assign(request, told(r)), unsure: undefined })
+    .then(() => draft()?.text === text && dropDraft());
   let view = show(`Sending to ${rec.factor.name}…`, quote(text));
   try {
     const line = await lineTo(rec);
@@ -519,7 +529,7 @@ function settled(rec) {
   }
   const title = { answered: `${rec.factor.name} answered`, cancelled: "You stopped this request" }[state] ?? `${rec.factor.name} could not do it`;
   show(title, reply ? quote(reply) : null, left(hidden, "the answer"),
-    state === "cancelled" ? null : copyButton(`Copy for ${rec.name}`, `${reply}\n\n${howTo(rec.tag, rec.factor.name)}`),
+    state === "cancelled" ? null : copyButton(`Copy for ${rec.name}`, `${reply}\n\n${howTo(rec.tag, rec.factor.name)}`, "main"),
     next, el("details", {}, el("summary", {}, "What was asked"), quote(text)));
 }
 
