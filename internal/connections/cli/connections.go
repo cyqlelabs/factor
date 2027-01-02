@@ -226,7 +226,7 @@ func (b *Connections) pass(ctx context.Context, c *Connection) (guest.Pass, erro
 	case time.Since(c.Since) > peer.CodeTTL:
 		// The connection stays: only the Factor knows whether it let this agent in.
 		return p, fmt.Errorf("that Factor does not answer. Its computer may be off or asleep, or its user did not type %s "+
-			"within ten minutes, and then it takes a new code", c.Number)
+			"within ten minutes: then remove this connection, and ask them for a new code", c.Number)
 	default:
 		return p, fmt.Errorf("the Factor has not let this agent in yet: its user has to type %s into it, in the chat it asked them in", c.Number)
 	}
