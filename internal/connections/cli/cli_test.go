@@ -262,7 +262,7 @@ func TestACodeThatLeadsNowhere(t *testing.T) {
 	if err := all[0].save(); err != nil {
 		t.Fatal(err)
 	}
-	if out, _ := c.ok("connections"); !strings.Contains(out, "takes a new code") {
+	if out, _ := c.ok("connections"); !strings.Contains(out, "ask them for a new code") {
 		t.Errorf("after ten minutes: %q", out)
 	}
 	offline := *all[0]
@@ -281,8 +281,8 @@ func TestACodeThatLeadsNowhere(t *testing.T) {
 	}
 }
 
-// A second code for the same Factor takes the place of one that led nowhere, unless the
-// agent says which of the two it means.
+// A second code for the same Factor takes the place of one that led nowhere. Only
+// removing one of the two takes its name.
 func TestASecondCode(t *testing.T) {
 	d := doortest.New(t, "Office")
 	c := newComputer(t, d.Rendezvous)
