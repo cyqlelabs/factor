@@ -214,10 +214,12 @@ func (b *Connections) pass(ctx context.Context, c *Connection) (guest.Pass, erro
 		return p, c.save()
 	case errors.Is(err, guest.ErrGone):
 		b.forget(c)
-	case err != nil && c.Number != "" && time.Since(c.Since) > peer.CodeTTL:
-		b.forget(c)
-		return p, errors.New("the Factor never let this agent in; it takes a new code to try again")
-	case err != nil && c.Number != "":
+	case err == nil || c.Number == "" || errors.Is(err, peer.ErrUnreachable):
+	case time.Since(c.Since) > peer.CodeTTL:
+		// The connection stays: only the Factor knows whether it let this agent in.
+		return p, fmt.Errorf("that Factor does not answer. Its computer may be off or asleep, or its user did not type %s "+
+			"within ten minutes, and then it takes a new code", c.Number)
+	default:
 		return p, fmt.Errorf("the Factor has not let this agent in yet: its user has to type %s into it, in the chat it asked them in", c.Number)
 	}
 	return p, err
@@ -255,7 +257,7 @@ func (b *Connections) leave(ctx context.Context, to string) (*Connection, error)
 	if err != nil {
 		return c, err
 	}
-	if err := line.Leave(ctx); err != nil && !errors.Is(err, guest.ErrGone) {
+	if err := line.Leave(ctx); err != nil && !errors.Is(err, guest.ErrGone) && c.Number == "" {
 		return c, fmt.Errorf("%w. It still lets this agent in: try again later, or have its user say \"Disconnect %s\" to it", err, c.Label)
 	}
 	b.forget(c)

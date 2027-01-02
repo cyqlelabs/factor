@@ -58,7 +58,12 @@ func (c *Client) Answer(ctx context.Context, question, text string) (Reply, erro
 	if n, err := strconv.Atoi(number); err == nil {
 		msg.SetMeta(extension, map[string]any{"question": n})
 	}
-	return c.send(ctx, msg, nil)
+	r, err := c.send(ctx, msg, nil)
+	if number != "" && errors.Is(err, a2a.ErrUnsupportedOperation) {
+		// The Factor has an answer to that question, and is working on or done.
+		return c.Collect(ctx, question)
+	}
+	return r, err
 }
 
 func (c *Client) send(ctx context.Context, msg *a2a.Message, started func(Reply)) (Reply, error) {
@@ -127,7 +132,7 @@ func (c *Client) wait(ctx context.Context, cl *a2aclient.Client, r Reply) (Reply
 			r.take(task)
 		case ctx.Err() != nil:
 			return r, ctx.Err()
-		case errors.Is(err, ErrGone), errors.Is(err, a2a.ErrTaskNotFound):
+		case errors.Is(err, ErrGone), errors.Is(err, a2a.ErrTaskNotFound), errors.As(err, new(NotNow)):
 			return r, err
 		case c.removed():
 			return r, ErrGone

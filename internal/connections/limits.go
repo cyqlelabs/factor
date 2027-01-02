@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cyqlelabs/factor/internal/ledger"
 	"github.com/cyqlelabs/factor/internal/skills"
 )
 
@@ -60,7 +61,12 @@ type unseen struct {
 	mu      sync.Mutex
 	waiting map[string]*time.Timer // by agent and request
 	told    map[string]time.Time   // by agent, when its user last heard of one
+	// kept is the answers among them, for a restart while one waits.
+	kept *ledger.Ledger[finished]
 }
+
+// finished is a request that ended, and the agent it is from.
+type finished struct{ Agent, Name, Request string }
 
 // quiet is how long an agent's user is left alone after hearing that something
 // waits for them: what they come for then is all there.
@@ -80,15 +86,19 @@ func (u *unseen) expect(id, request string, grace time.Duration, now func() time
 	}
 	u.waiting[key] = time.AfterFunc(grace, func() {
 		u.mu.Lock()
-		_, still := u.waiting[key]
+		if u.waiting[key] == nil {
+			u.mu.Unlock()
+			return
+		}
 		delete(u.waiting, key)
+		u.kept.Close(key)
 		last, heard := u.told[id]
-		still = still && (!heard || now().Sub(last) >= quiet)
-		if still {
+		again := heard && now().Sub(last) < quiet
+		if !again {
 			u.told[id] = now()
 		}
 		u.mu.Unlock()
-		if still {
+		if !again {
 			tell()
 		}
 	})
@@ -101,14 +111,27 @@ func (u *unseen) seen(id, request string) {
 	if t := u.waiting[id+"/"+request]; t != nil {
 		t.Stop()
 		delete(u.waiting, id+"/"+request)
+		u.kept.Close(id + "/" + request)
 	}
+}
+
+// stop leaves what still waits to the process after this one.
+func (u *unseen) stop() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, t := range u.waiting {
+		t.Stop()
+	}
+	clear(u.waiting)
 }
 
 // waitsFor has the user told, in the last chat they used, that an agent's request
 // needs them, unless the agent turns out to be there.
 func (s *Service) waitsFor(id, name, request string, question bool) {
 	what := "finished, and the agent was not there to take the answer"
-	if question {
+	if !question {
+		s.unseen.kept.Put(id+"/"+request, finished{Agent: id, Name: name, Request: request})
+	} else {
 		what = fmt.Sprintf("has a question for the user and waits %d minutes for the answer", int(answerWait.Minutes()))
 	}
 	s.unseen.expect(id, request, s.grace, s.now, func() {

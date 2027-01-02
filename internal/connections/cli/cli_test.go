@@ -252,7 +252,8 @@ func TestACodeThatLeadsNowhere(t *testing.T) {
 		t.Errorf("asked nothing: %v", err)
 	}
 
-	// One that was entered and never approved is given up once its time has passed.
+	// One whose time has passed may have been let in all the same, and is only given up
+	// where its agent says so.
 	code, asked := d.Code()
 	c.ok("connect", code)
 	(<-asked).Let <- false
@@ -261,11 +262,45 @@ func TestACodeThatLeadsNowhere(t *testing.T) {
 	if err := all[0].save(); err != nil {
 		t.Fatal(err)
 	}
-	if out, _ := c.ok("connections"); !strings.Contains(out, "never let this agent in") {
+	if out, _ := c.ok("connections"); !strings.Contains(out, "takes a new code") {
 		t.Errorf("after ten minutes: %q", out)
 	}
+	offline := *all[0]
+	offline.Rendezvous = "ws://127.0.0.1:1"
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	if _, err := Open(c.Connections.dir).pass(ctx, &offline); !errors.Is(err, peer.ErrUnreachable) {
+		t.Errorf("with no network: %v", err)
+	}
+	if all, _ := c.Connections.list(); len(all) != 1 {
+		t.Error("it was given up")
+	}
+	c.ok("connections", "--remove", "Office")
 	if all, _ := c.Connections.list(); len(all) != 0 {
 		t.Error("it is still listed")
+	}
+}
+
+// Every app on a computer that uses a connection has a line of its own, and none of them
+// takes it from another.
+func TestTwoAppsOnOneConnection(t *testing.T) {
+	d := doortest.New(t, "Office")
+	c := newComputer(t, d.Rendezvous)
+	c.connect(d, "Claude")
+	apps := []*Connections{Open(c.Connections.dir), Open(c.Connections.dir)}
+	start := time.Now()
+	for i := range 8 {
+		err := apps[i%2].with(t.Context(), "", func(line *guest.Client) error { _, err := line.Pass(t.Context()); return err })
+		if err != nil {
+			t.Errorf("request %d: %v", i, err)
+		}
+	}
+	// A line that was taken away comes back after a second at the earliest.
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("they kept each other waiting, for %v", took)
+	}
+	for _, app := range apps {
+		app.Close()
 	}
 }
 

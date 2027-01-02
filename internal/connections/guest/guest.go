@@ -185,14 +185,16 @@ func (c *Client) Close() {
 // see whether it was let in.
 func (k *Knock) Done() { k.pairing.Done() }
 
-// ErrAway is a Factor that is not connected, or one that has not let this agent in:
-// the rendezvous does not tell a stranger which.
+// ErrAway is a Factor that is not connected.
 var ErrAway = errors.New("that Factor is not connected right now; its computer may be off or asleep")
 
 // Unsure is an error that came after a request was on its way: the Factor may have it.
 type Unsure struct{ error }
 
 func (u Unsure) Unwrap() error { return u.error }
+
+// NotNow is a Factor turning a request away for the time being, in its own words.
+type NotNow struct{ error }
 
 // ErrGone is a Factor that no longer lets this agent in.
 var ErrGone = errors.New("the Factor disconnected this agent; it takes a new code to come back")
@@ -393,10 +395,14 @@ func (p plain) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<10))
-	if resp.StatusCode == http.StatusForbidden {
+	said := errors.New(strings.TrimSpace(string(body)))
+	switch resp.StatusCode {
+	case http.StatusForbidden:
 		return nil, ErrGone
+	case http.StatusTooManyRequests:
+		return nil, NotNow{said}
 	}
-	return nil, errors.New(strings.TrimSpace(string(body)))
+	return nil, said
 }
 
 // answer is what the Factor sends back, which may break off.

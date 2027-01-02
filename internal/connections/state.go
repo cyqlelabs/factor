@@ -1,6 +1,7 @@
 package connections
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,8 +37,8 @@ func (s state) clone() state {
 
 // name is what to call an agent that says it is called raw: one line with no
 // digits in it, which the user could take for the number to type, and not what
-// another agent goes by.
-func (s state) name(raw string) string {
+// another agent goes by, nor one of those the user is being asked about.
+func (s state) name(raw string, asked map[string]bool) string {
 	name := swarm.CleanName(strings.Map(func(r rune) rune {
 		if unicode.IsNumber(r) {
 			return -1
@@ -48,6 +49,9 @@ func (s state) name(raw string) string {
 		name = "An agent"
 	}
 	taken := func(name string) bool {
+		if asked[strings.ToLower(name)] {
+			return true
+		}
 		for _, a := range s.Agents {
 			if strings.EqualFold(a.Name, name) {
 				return true
@@ -93,6 +97,7 @@ type book struct {
 	path string
 	mu   sync.Mutex
 	st   state
+	data []byte // what is in the file
 }
 
 func openBook(dir string) (*book, error) {
@@ -107,6 +112,7 @@ func openBook(dir string) (*book, error) {
 	if err := json.Unmarshal(data, &b.st); err != nil {
 		return nil, fmt.Errorf("%s: %w", b.path, err)
 	}
+	b.data = data
 	return b, nil
 }
 
@@ -129,6 +135,9 @@ func (b *book) update(edit func(*state) error) error {
 	if err != nil {
 		return err
 	}
+	if bytes.Equal(data, b.data) {
+		return nil
+	}
 	tmp := b.path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
@@ -136,6 +145,6 @@ func (b *book) update(edit func(*state) error) error {
 	if err := robustio.Rename(tmp, b.path); err != nil {
 		return err
 	}
-	b.st = next
+	b.st, b.data = next, data
 	return nil
 }
