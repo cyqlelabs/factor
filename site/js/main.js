@@ -396,10 +396,11 @@
   // The browser scrolls to an address's target, or back to where a reader was, before
   // the pinned scenes have made the page longer. So it is done again once they have.
   function arrive(grid, ST) {
+    var here = function () { return "factor-y " + location.pathname + location.hash; };
     var y = null;
     try {
-      if (performance.getEntriesByType("navigation")[0].type !== "navigate") y = sessionStorage.getItem("factor-y");
-      addEventListener("pagehide", function () { sessionStorage.setItem("factor-y", scrollY); });
+      if (performance.getEntriesByType("navigation")[0].type !== "navigate") y = sessionStorage.getItem(here());
+      addEventListener("pagehide", function () { sessionStorage.setItem(here(), scrollY); });
     } catch (e) {}
     var target = document.getElementById(location.hash.slice(1));
     if (y === null && !target) return;
