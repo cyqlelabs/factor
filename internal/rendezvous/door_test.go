@@ -27,7 +27,8 @@ type bare struct {
 	dead chan struct{}
 }
 
-func (r *rig) bare(t *testing.T, id *peer.Identity, swarm string) *bare {
+// before runs ahead of the hello that the rendezvous takes in the agent for.
+func (r *rig) bare(t *testing.T, id *peer.Identity, swarm string, before ...func()) *bare {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)
@@ -42,6 +43,9 @@ func (r *rig) bare(t *testing.T, id *peer.Identity, swarm string) *bare {
 	}
 	key := wire.EncodeKey(id.Public)
 	work, _ := wire.SolveWork(ch.Nonce, key, ch.Bits)
+	for _, f := range before {
+		f()
+	}
 	_ = writeJSON(ctx, ws, wire.Control{Type: wire.CtlHello, Key: key, Sig: id.SignHello(ch.Nonce), Work: work, Swarm: swarm})
 	b := &bare{t: t, id: id, ws: ws, dead: make(chan struct{})}
 	go func() {
@@ -261,6 +265,47 @@ func TestClose(t *testing.T) {
 	_, resp, err := websocket.Dial(t.Context(), r.url+"/v1/agent", nil)
 	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
 		t.Errorf("somebody new: %v", err)
+	}
+}
+
+// A roster that changes while an agent is on its way in counts for that agent as well.
+func TestAChangeAsAnAgentComesIn(t *testing.T) {
+	r := newRig(t)
+	factor, _, roster := door(t, r)
+	agent, _ := peer.NewIdentity()
+	key := wire.EncodeKey(agent.Public)
+	comesIn := func(edit func(*wire.Roster), notices ...wire.Notice) *bare {
+		t.Helper()
+		b := r.bare(t, agent, roster.Swarm, r.srv.mu.Lock)
+		time.Sleep(100 * time.Millisecond) // it has been looked up, and waits to be added
+		roster = roster.Next(factor, edit)
+		err := r.srv.store.Commit(roster, notices...)
+		r.srv.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	comesIn(func(x *wire.Roster) { x.Add(key, wire.RoleGuest) }).hears(wire.CtlPresence)
+	out := comesIn(func(x *wire.Roster) { x.Remove(key) }, wire.NewNotice(factor, roster.Swarm, key))
+	select {
+	case <-out.dead:
+	case <-time.After(5 * time.Second):
+		t.Error("an agent removed as it came in is still connected")
+	}
+}
+
+// An agent whose welcome does not get through is not taken for connected.
+func TestCloseAsAnAgentComesIn(t *testing.T) {
+	r := newRig(t)
+	agent, _ := peer.NewIdentity()
+	r.bare(t, agent, "", r.srv.mu.Lock)
+	time.Sleep(100 * time.Millisecond)
+	r.srv.stop()
+	r.srv.mu.Unlock()
+	r.srv.Close()
+	if n := len(r.srv.conns); n > 0 {
+		t.Errorf("%d agents are still connected", n)
 	}
 }
 
