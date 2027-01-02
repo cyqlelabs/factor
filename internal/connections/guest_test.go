@@ -103,10 +103,12 @@ func TestNewsNobodyWasThereFor(t *testing.T) {
 	}
 	leave := func(request string) string {
 		ctx, cancel := context.WithCancel(t.Context())
-		id := make(chan string, 1)
-		go func() { _, _ = c.Ask(ctx, request, "", func(r guest.Reply) { id <- r.Request }) }()
-		defer cancel()
-		return <-id
+		id := ""
+		_, _ = c.Ask(ctx, request, "", func(r guest.Reply) {
+			id = r.Request
+			cancel() // so it never says that it has the news
+		})
+		return id
 	}
 	slow := leave("slow")
 	close(release)
