@@ -141,8 +141,10 @@ func TestRemovedWhileWaiting(t *testing.T) {
 	d.Answer(func(ctx context.Context, _ agent.RemoteTurn) (string, error) { <-ctx.Done(); return "", ctx.Err() })
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	if _, err := c.Ask(ctx, "slow", "", func(guest.Reply) { go d.Remove("Claude") }); !errors.Is(err, guest.ErrGone) {
-		t.Errorf("removed while it waited: %v", err)
+	r, err := c.Ask(ctx, "slow", "", func(guest.Reply) { go d.Remove("Claude") })
+	// The end of its request may get there before the end of its access.
+	if !errors.Is(err, guest.ErrGone) && (r.State != guest.Failed || !strings.Contains(r.Text, "was removed")) {
+		t.Errorf("removed while it waited: %+v, %v", r, err)
 	}
 }
 

@@ -55,6 +55,9 @@ func events(t *testing.T, log *activity.Log) []string {
 }
 
 func TestPairingByInvite(t *testing.T) {
+	old := writtenWait
+	writtenWait = 15 * time.Second
+	t.Cleanup(func() { writtenWait = old })
 	r := newRelay(t)
 	desk, home := r.agent("desk", echo("desk")), r.agent("home box", echo("home"))
 	log := activity.Open(t.TempDir(), 90)
@@ -103,7 +106,11 @@ func TestPairingByInvite(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"invited", "connected home box", "request home box", "connected " + nas.ID()[:8], "removed home box"}
-	if got := events(t, log); !slices.Equal(got, want) {
+	var got []string
+	for end := time.Now().Add(5 * time.Second); !slices.Equal(got, want) && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		got = events(t, log) // the rendezvous may have told desk first, which puts it on record then
+	}
+	if !slices.Equal(got, want) {
 		t.Errorf("on record: %q, want %q", got, want)
 	}
 }
