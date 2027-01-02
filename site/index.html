@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title data-i18n="meta.title">Factor — the AI agent that lives on your machine and answers the phone</title>
-<meta name="description" data-i18n-attr="content:meta.desc" content="Factor is a personal AI agent in one file under 25 MB. Talk to it in the terminal, on Telegram, over the phone or out loud. It works your browser and desktop, remembers what matters, pairs your machines into one crew, and reports nothing home. MIT.">
+<meta name="description" data-i18n-attr="content:meta.desc" content="Factor is a personal AI agent in one file under 30 MB. Talk to it in the terminal, on Telegram, over the phone or out loud. It works your browser and desktop, remembers what matters, pairs your machines into one crew, and reports nothing home. MIT.">
 <meta name="theme-color" content="#EDF5FA">
 <link rel="canonical" href="https://fctr.app/">
 <link rel="alternate" hreflang="en" href="https://fctr.app/">
@@ -28,7 +28,7 @@
 <meta property="og:locale:alternate" content="ja_JP">
 <meta property="og:locale:alternate" content="zh_CN">
 <meta property="og:title" data-i18n-attr="content:og.title" content="Factor — lives on your machine, answers the phone">
-<meta property="og:description" data-i18n-attr="content:og.desc" content="A personal AI agent in one file under 25 MB: terminal, Telegram, phone and voice, with real memory, hands on your desktop, and machines that work as one. MIT.">
+<meta property="og:description" data-i18n-attr="content:og.desc" content="A personal AI agent in one file under 30 MB: terminal, Telegram, phone and voice, with real memory, hands on your desktop, and machines that work as one. MIT.">
 <meta property="og:image" content="https://fctr.app/assets/og-en.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
@@ -37,43 +37,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/atkinson.woff2" as="font" type="font/woff2" crossorigin>
-<script>
-  // Language is the page's when its path names one (/es/), so a shared link
-  // opens in the language it was shared in. On / it is the visitor's: ?lang=
-  // first, then a choice they made here, then the browser's own list. English
-  // ships inline; any other dictionary loads before the page shows, and a
-  // dictionary that never arrives shows English.
-  (function () {
-    var d = document.documentElement, have = ["en", "es", "pt", "fr", "de", "ja", "zh"], tags = { pt: "pt-BR", zh: "zh-Hans" };
-    function pick() {
-      var p = location.pathname.split("/")[1];
-      if (p && have.indexOf(p) >= 0) return p;
-      var q = new URLSearchParams(location.search).get("lang");
-      if (q && have.indexOf(q) >= 0) return q;
-      try { var s = localStorage.getItem("factor-lang"); if (s && have.indexOf(s) >= 0) return s; } catch (e) {}
-      var list = navigator.languages || [navigator.language || "en"];
-      for (var i = 0; i < list.length; i++) {
-        var base = String(list[i] || "").toLowerCase().split("-")[0];
-        if (have.indexOf(base) >= 0) return base;
-      }
-      return "en";
-    }
-    var lang = pick();
-    d.lang = tags[lang] || lang;
-    d.setAttribute("data-lang", lang);
-    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) d.classList.add("pending");
-    setTimeout(function () { d.classList.remove("pending", "i18n-wait"); }, 3000);
-    window.__i18n = new Promise(function (done) {
-      if (lang === "en") return done(null);
-      d.classList.add("i18n-wait");
-      var s = document.createElement("script");
-      s.src = "/i18n/" + lang + ".js";
-      s.onload = function () { done(window.FACTOR_DICT || null); };
-      s.onerror = function () { done(null); };
-      document.head.appendChild(s);
-    });
-  })();
-</script>
+<script src="/js/lang.js"></script>
 <link rel="stylesheet" href="/css/site.css">
 <script defer src="/vendor/gsap.min.js"></script>
 <script defer src="/vendor/ScrollTrigger.min.js"></script>
@@ -119,6 +83,7 @@
   <nav class="nav-links" data-i18n-attr="aria-label:nav.label" aria-label="Primary">
     <a href="#reach" data-i18n="nav.how">How it works</a>
     <a href="#swarm" data-i18n="nav.swarm">Swarm</a>
+    <a href="/connect/" data-i18n="nav.connect">Connect</a>
     <a href="#honest" data-i18n="nav.why">Why trust it</a>
     <a href="https://github.com/cyqlelabs/factor#readme" data-i18n="nav.docs">Docs</a>
   </nav>
@@ -146,14 +111,14 @@
   <div class="hero-letters" aria-hidden="true"><span>A</span><span>1</span></div>
   <div class="wrap hero-grid">
     <div class="hero-copy">
-      <a class="hero-new mono" href="#swarm"><b data-i18n="hero.newtag">New</b><span data-i18n="hero.new">Your machines now work as one</span></a>
+      <a class="hero-new mono" href="/connect/"><b data-i18n="hero.newtag">New</b><span data-i18n="hero.new">Claude and ChatGPT can now ask your Factor</span></a>
       <p class="eyebrow mono" data-i18n="hero.eyebrow">Personal AI agent · open source · MIT</p>
       <h1 class="display hero-title">
         <span class="line"><span data-i18n="hero.t1">Lives on your machine.</span></span>
         <span class="line"><span data-i18n="hero.t2">Answers the phone.</span></span>
       </h1>
       <div class="hero-rest">
-      <p class="lead hero-lead" data-i18n="hero.sub">Factor is an AI agent in a single file under 25 MB. Talk to it in the terminal, on Telegram, over the phone, or out loud across the room. It works your browser and desktop, remembers what matters, and gets back to you when the work is done.</p>
+      <p class="lead hero-lead" data-i18n="hero.sub">Factor is an AI agent in a single file under 30 MB. Talk to it in the terminal, on Telegram, over the phone, or out loud across the room. It works your browser and desktop, remembers what matters, and gets back to you when the work is done.</p>
       <div class="cta hero-cta">
         <a class="btn btn-primary" data-dl href="https://github.com/cyqlelabs/factor/releases/latest">
           <svg aria-hidden="true"><use href="#i-down"/></svg>
@@ -392,6 +357,7 @@
       <li data-i18n-html="swarm.f4"><b>Speaks A2A.</b> Built on the open Agent2Agent protocol, so Factor also works with other A2A agents you name.</li>
     </ul>
     <p class="fine" data-i18n-html="swarm.fine">Pairing goes through Factor's public relay, or through your own: it's the same binary, run as <code>factor rendezvous</code>.</p>
+    <p class="fine" data-i18n-html="swarm.connect">Claude Code, Codex, ChatGPT and other agents can ask your Factor too. <a href="/connect/">Connect yours</a>.</p>
   </div>
 </section>
 
@@ -461,7 +427,7 @@
     <p class="eyebrow mono"><span class="cellref" data-cellref></span><span data-i18n="honest.eyebrow">The fine print, up front</span></p>
     <h2 class="display h2" data-i18n="honest.title">Small, local, and straight with you.</h2>
     <div class="ledger">
-      <div class="row"><p class="fig display" data-speed="0.9">&lt;20MB</p><div><h3 data-i18n="honest.r1.h">One file</h3><p data-i18n="honest.r1.p">A single static Go binary without CGO. The wizard fetches whatever else a feature needs. It runs happily on an old Puppy Linux box.</p></div></div>
+      <div class="row"><p class="fig display" data-speed="0.9">&lt;30MB</p><div><h3 data-i18n="honest.r1.h">One file</h3><p data-i18n="honest.r1.p">A single static Go binary without CGO. The wizard fetches whatever else a feature needs. It runs happily on an old Puppy Linux box.</p></div></div>
       <div class="row"><p class="fig display" data-speed="0.94">7</p><div><h3 data-i18n="honest.r2.h">Builds</h3><p data-i18n="honest.r2.p">Linux on x86-64, 386, ARM64 and ARMv7. macOS on Intel and Apple silicon. Windows, with an installer that needs no administrator.</p></div></div>
       <div class="row"><p class="fig display" data-speed="0.88">0</p><div><h3 data-i18n="honest.r3.h">Telemetry</h3><p data-i18n="honest.r3.p">Factor reports nothing home, and it switches off the telemetry of every engine, library and browser it runs.</p></div></div>
       <div class="row"><p class="fig display" data-speed="0.92">$</p><div><h3 data-i18n="honest.r4.h">Every call priced</h3><p data-i18n-html="honest.r4.p">Each model call is billed to its session, with caps you set. Run <code>factor -p 127.0.0.1:8080</code> and read every prompt it sends through your own proxy.</p></div></div>
@@ -485,14 +451,14 @@
         <button role="tab" id="tab-go" aria-controls="pane-go" aria-selected="false" tabindex="-1">Go</button>
       </div>
       <div class="pane" role="tabpanel" id="pane-linux" aria-labelledby="tab-linux">
-        <div class="code"><pre class="mono"><code>curl -fLo factor \
+        <div class="code"><pre class="mono" tabindex="0"><code>curl -fLo factor \
   https://github.com/cyqlelabs/factor/releases/latest/download/factor-linux-amd64
 chmod +x factor && mkdir -p ~/.local/bin && mv factor ~/.local/bin/
 ~/.local/bin/factor init</code></pre><button class="copy" type="button" data-i18n-attr="aria-label:copy.label" aria-label="Copy commands"><svg aria-hidden="true"><use href="#i-copy"/></svg></button></div>
         <p class="alt mono"><span data-i18n="install.other">Other CPUs:</span> <a href="https://github.com/cyqlelabs/factor/releases/latest/download/factor-linux-arm64">arm64</a> · <a href="https://github.com/cyqlelabs/factor/releases/latest/download/factor-linux-armv7">armv7</a> · <a href="https://github.com/cyqlelabs/factor/releases/latest/download/factor-linux-386">386</a></p>
       </div>
       <div class="pane" role="tabpanel" id="pane-mac" aria-labelledby="tab-mac" hidden>
-        <div class="code"><pre class="mono"><code>curl -fLo factor \
+        <div class="code"><pre class="mono" tabindex="0"><code>curl -fLo factor \
   https://github.com/cyqlelabs/factor/releases/latest/download/factor-darwin-arm64
 chmod +x factor && mkdir -p ~/.local/bin && mv factor ~/.local/bin/
 ~/.local/bin/factor init</code></pre><button class="copy" type="button" data-i18n-attr="aria-label:copy.label" aria-label="Copy commands"><svg aria-hidden="true"><use href="#i-copy"/></svg></button></div>
@@ -503,7 +469,7 @@ chmod +x factor && mkdir -p ~/.local/bin && mv factor ~/.local/bin/
         <p class="alt" data-i18n-html="install.win">It installs for your account alone, so it asks for no administrator, puts <code>factor</code> on your PATH, and offers to start the setup wizard when it finishes.</p>
       </div>
       <div class="pane" role="tabpanel" id="pane-go" aria-labelledby="tab-go" hidden>
-        <div class="code"><pre class="mono"><code>go install github.com/cyqlelabs/factor/cmd/factor@latest
+        <div class="code"><pre class="mono" tabindex="0"><code>go install github.com/cyqlelabs/factor/cmd/factor@latest
 factor init</code></pre><button class="copy" type="button" data-i18n-attr="aria-label:copy.label" aria-label="Copy commands"><svg aria-hidden="true"><use href="#i-copy"/></svg></button></div>
       </div>
     </div>
@@ -522,7 +488,7 @@ factor init</code></pre><button class="copy" type="button" data-i18n-attr="aria-
   </div>
   <div class="wrap final">
     <svg class="final-mark" viewBox="0 0 512 512" aria-hidden="true"><use href="#mark"/></svg>
-    <p class="final-line display" data-i18n="final.line">Somebody's home.</p>
+    <h2 class="final-line display" data-i18n="final.line">Somebody's home.</h2>
     <div class="cta">
       <a class="btn btn-primary" data-dl href="https://github.com/cyqlelabs/factor/releases/latest"><svg aria-hidden="true"><use href="#i-down"/></svg><span data-dl-label data-i18n="dl.generic">Download Factor</span></a>
       <a class="btn btn-ghost btn-ghost-dark" href="https://github.com/cyqlelabs/factor"><svg aria-hidden="true"><use href="#i-star"/></svg><span data-i18n="cta.star">Star on GitHub</span></a>

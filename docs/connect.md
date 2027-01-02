@@ -285,8 +285,8 @@ disconnected. The same with ChatGPT and Gemini, on free accounts.
 
 | # | Task | Done when | Size | Needs | Status |
 |---|---|---|---|---|---|
-| 23 | **Run it all yourself,** and export the record | `factor rendezvous` also serves the page, and one guide takes a company from nothing to both on its own address. `factor activity --json` prints the record for a log collector | M | 22 | Built. The guide was followed in containers, with Caddy and a private certificate authority; not yet on a real server under systemd |
-| 24 | **A page to send people to,** `fctr.app/connect`, in all six languages | It shows the phone and computer steps, with one line to paste for each command-line agent | M | 22 | Not built |
+| 23 | **Run it all yourself,** and export the record | `factor rendezvous` also serves the page, and one guide takes a company from nothing to both on its own address. `factor activity --json` prints the record for a log collector | M | 22 | Built. The guide was followed in containers, with Caddy, a private certificate authority and systemd; not yet on a real server |
+| 24 | **A page to send people to,** `fctr.app/connect`, in all six languages | It shows the phone and computer steps, with one line to paste for each command-line agent | M | 22 | Built |
 
 ## Measured
 
