@@ -50,6 +50,9 @@ type Config struct {
 	// https://go.fctr.app. A browser says which page is asking, and every other
 	// one is refused.
 	Pages []string
+	// STUNHost is the name ServeSTUN is reached at, where the one agents connect to
+	// leads to a proxy that carries no UDP.
+	STUNHost string
 	// ProveEvery is how often an agent at a door proves its key again.
 	ProveEvery time.Duration
 }
@@ -394,7 +397,7 @@ func (c *conn) handshake(ctx context.Context) error {
 		// It changed on the way here, which whoever was connected has been told.
 		defer s.announce(now)
 	}
-	welcome := wire.Control{Type: wire.CtlWelcome, ID: c.id, STUN: s.stunPort()}
+	welcome := wire.Control{Type: wire.CtlWelcome, ID: c.id, STUN: s.stunAt()}
 	switch {
 	case !head.HasKey(c.key):
 	case wire.IsDoor(head.Swarm) && !head.CanSign(c.key):

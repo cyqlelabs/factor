@@ -195,6 +195,16 @@ func reading(err error) error {
 	return err
 }
 
+// stunAt completes what the rendezvous says of its STUN with its own name.
+func (l *Link) stunAt(said string) string {
+	u, err := url.Parse(l.url)
+	host, port, bad := net.SplitHostPort(said)
+	if n, odd := strconv.ParseUint(port, 10, 16); err != nil || bad != nil || odd != nil || n == 0 {
+		return ""
+	}
+	return net.JoinHostPort(cmp.Or(host, u.Hostname()), port)
+}
+
 // connect runs one session to its end.
 func (l *Link) connect(ctx context.Context) error {
 	ws, welcome, err := l.greet(ctx)
@@ -208,10 +218,7 @@ func (l *Link) connect(ctx context.Context) error {
 	s := &session{l: l, ws: ws, ctx: sctx, cancel: scancel, out: make(chan []byte, 64),
 		outText: make(chan []byte, 16), streams: map[uint32]*stream{}, waiters: map[string]chan wire.Control{}}
 	l.mu.Lock()
-	l.stun = ""
-	if u, err := url.Parse(l.url); err == nil && welcome.STUN > 0 && welcome.STUN < 1<<16 {
-		l.stun = net.JoinHostPort(u.Hostname(), strconv.Itoa(welcome.STUN))
-	}
+	l.stun = l.stunAt(welcome.STUN)
 	l.mu.Unlock()
 	l.setState(s, "online")
 	slog.Info("swarm link up", "rendezvous", l.url)

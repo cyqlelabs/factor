@@ -34,9 +34,10 @@ type Control struct {
 	// Notices say who a commit removes from a door, or tell one agent that it
 	// was it.
 	Notices []Notice `json:"notices,omitempty"`
-	// STUN is the UDP port where the rendezvous tells whoever asks which address it
-	// sees them at, if it does.
-	STUN  int    `json:"stun,omitempty"`
+	// STUN is where the rendezvous tells whoever asks over UDP which address it sees
+	// them at, if it does: a port like :3478, after a name where the one they connected
+	// to does not lead there.
+	STUN  string `json:"stun,omitempty"`
 	Error string `json:"error,omitempty"`
 }
 

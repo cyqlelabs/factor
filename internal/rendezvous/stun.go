@@ -3,6 +3,7 @@ package rendezvous
 import (
 	"encoding/binary"
 	"net"
+	"strconv"
 	"time"
 )
 
@@ -19,8 +20,14 @@ const (
 	stunMaxBytes = 548
 )
 
-// stunPort is what the agents are told, or 0 where nobody answers.
-func (s *Server) stunPort() int { return int(s.stun.Load()) }
+// stunAt is what the agents are told, or "" where nobody answers.
+func (s *Server) stunAt() string {
+	port := s.stun.Load()
+	if port == 0 {
+		return ""
+	}
+	return net.JoinHostPort(s.cfg.STUNHost, strconv.Itoa(int(port)))
+}
 
 // ServeSTUN answers on pc until it is closed. Each address is answered as often in a
 // minute as it may connect: a request can name somebody else as its sender, who then
