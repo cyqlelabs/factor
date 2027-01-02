@@ -249,7 +249,7 @@ and one that takes down a safety rail is held until you agree to it
     "redact": true,                          // take private details out of everything they are sent
     "log_days": 90,                          // how long the record of what they did is kept
     "direct": true,                          // false = always through the relay, so none learns this machine's IP address
-    "page": ""                               // the page a phone's links open, like https://factor.example.com
+    "page": "https://go.fctr.app"            // the page a phone's links open; a company puts its own here
   },
   "upgrade": { "check": true, "check_interval_hours": 24 },  // report new releases; never install one unasked
   "proxy": { "address": "", "ca": "" },      // "" = direct; host:port or a URL routes every call, sidecars included
@@ -617,10 +617,10 @@ The agent's computer needs the `factor` command too, which starts no agent there
 or Cursor.
 
 **On a phone,** the AI app writes your request as a link. You tap it, read it and press
-Send, and a page in your browser delivers it. There is no public page yet, so this
-takes one of your own: see [docs/self-hosting.md](docs/self-hosting.md), which also
-covers running all of it at a company's address. The design, and what each limit does
-and does not stop, are in [docs/connect.md](docs/connect.md).
+Send, and a page in your browser, at `go.fctr.app`, delivers it. A company can run the
+page and the relay at an address of its own: see
+[docs/self-hosting.md](docs/self-hosting.md). The design, and what each limit does and
+does not stop, are in [docs/connect.md](docs/connect.md).
 
 ## Extending Factor
 
