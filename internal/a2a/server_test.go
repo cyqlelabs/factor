@@ -421,6 +421,32 @@ func TestRestartFailsWhatWasRunning(t *testing.T) {
 	}
 }
 
+// An answer that is ready just as this agent shuts down is there after the restart.
+func TestAnAnswerReadyAsItCloses(t *testing.T) {
+	ready := make(chan a2a.TaskID, 1)
+	r := newRig(t, func(_ context.Context, turn Turn) (string, error) {
+		ready <- a2a.TaskID(turn.Task)
+		return "done", nil
+	}, Options{})
+	cl := r.client("desk")
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		_, _ = cl.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: text("quick")})
+	}()
+	id := <-ready
+	r.srv.Close()
+	r.store.Close()
+	<-sent
+	rec, err := r.store.readLocked(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.Task.Status.State; got != a2a.TaskStateCompleted {
+		t.Errorf("it is kept as %s", got)
+	}
+}
+
 func TestStoreKeepsAWeekAndRefusesOddIDs(t *testing.T) {
 	dir := t.TempDir()
 	s, err := OpenStore(dir, time.Hour)

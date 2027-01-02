@@ -261,6 +261,19 @@ func (s *Store) Create(ctx context.Context, task *a2a.Task) (taskstore.TaskVersi
 	return taskstore.TaskVersion(rec.Version), nil
 }
 
+// awaitEnd waits, for a moment at most, until the task is stored as over: the SDK writes
+// what it ended with on a goroutine of its own.
+func (s *Store) awaitEnd(id a2a.TaskID) {
+	for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		s.mu.Lock()
+		rec, err := s.readLocked(id)
+		s.mu.Unlock()
+		if err == nil && Terminal(rec.Task.Status.State) {
+			return
+		}
+	}
+}
+
 // Update implements taskstore.Store with optimistic concurrency.
 func (s *Store) Update(ctx context.Context, req *taskstore.UpdateRequest) (taskstore.TaskVersion, error) {
 	s.mu.Lock()
