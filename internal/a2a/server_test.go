@@ -524,6 +524,58 @@ func TestRESTBinding(t *testing.T) {
 	}
 }
 
+// One conversation is one session of the agent loop, whose turns take it in order. A
+// second request in it, sent while the first waits for an answer, must not hold the slot
+// the first needs to go on.
+func TestTwoRequestsInOneConversation(t *testing.T) {
+	session := make(chan struct{}, 1)
+	r := newRig(t, func(ctx context.Context, turn Turn) (string, error) {
+		if turn.Text == "elsewhere" {
+			return "done", nil
+		}
+		select {
+		case session <- struct{}{}:
+			defer func() { <-session }()
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		if turn.Text == "ask" {
+			return turn.Ask(ctx, "which?", nil)
+		}
+		return "done", nil
+	}, Options{Concurrent: 1, Queue: 1})
+	cl := r.client("desk")
+	in := func(chat, says string) *a2a.Message {
+		msg := text(says)
+		msg.ContextID = chat
+		return msg
+	}
+	first := send(t, cl, in("chat", "ask"))
+	second := make(chan *a2a.Task, 1)
+	go func() {
+		res, _ := cl.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: in("chat", "then this")})
+		task, _ := res.(*a2a.Task)
+		second <- task
+	}()
+	for end := time.Now().Add(5 * time.Second); r.srv.waiting.Load() == 0 && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if task := send(t, cl, in("another", "elsewhere")); ResultText(task) != "done" {
+		t.Errorf("a request in another conversation: %s %q", task.Status.State, TextOf(task.Status.Message))
+	}
+	if task := send(t, cl, a2a.NewMessageForTask(a2a.MessageRoleUser, first, a2a.NewTextPart("this one"))); ResultText(task) != "this one" {
+		t.Errorf("the first, once answered: %s %q", task.Status.State, TextOf(task.Status.Message))
+	}
+	select {
+	case task := <-second:
+		if task == nil || ResultText(task) != "done" {
+			t.Errorf("the second came to %+v", task)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the second never ended")
+	}
+}
+
 // Under OneEach an agent has one request running and a few that wait for an
 // answer, and none of it is another agent's problem.
 func TestOneRequestEach(t *testing.T) {
@@ -568,6 +620,12 @@ func TestOneRequestEach(t *testing.T) {
 	}
 	says(send(t, claude, text("ask")), a2a.TaskStateRejected, "waiting for an answer")
 	says(send(t, codex, text("x")), a2a.TaskStateCompleted, "done")
+	if _, err := claude.CancelTask(t.Context(), &a2a.CancelTaskRequest{ID: asked[1].ID}); err != nil {
+		t.Fatal(err)
+	}
+	more := text("x")
+	more.ContextID = asked[0].ContextID
+	says(send(t, claude, more), a2a.TaskStateRejected, "in this conversation")
 	says(send(t, claude, a2a.NewMessageForTask(a2a.MessageRoleUser, asked[0], a2a.NewTextPart("b"))), a2a.TaskStateCompleted, "b")
 	says(send(t, claude, text("x")), a2a.TaskStateCompleted, "done")
 }
