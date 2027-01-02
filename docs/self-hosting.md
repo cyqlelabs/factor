@@ -81,9 +81,10 @@ that Claude, ChatGPT or Gemini open on a phone. Nothing then goes through
    }
    ```
 
-   Another proxy works if it passes WebSockets on, adds the caller's address as the
-   last entry of `X-Forwarded-For`, and leaves the page's headers and compressed files
-   as they are. Each connection carries a ping every 15 seconds, so an idle limit
+   Another proxy works if it passes WebSockets and the `Host` header on, adds the
+   caller's address as the last entry of `X-Forwarded-For`, and leaves the page's
+   headers and compressed files as they are. nginx replaces `Host` unless it is told
+   `proxy_set_header Host $host;`, and the page then cannot connect. Each connection carries a ping every 15 seconds, so an idle limit
    above that is enough.
 
 5. **Check it.**

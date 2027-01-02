@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/cyqlelabs/factor/internal/activity"
@@ -80,12 +81,12 @@ func (s *Service) makeCode(ctx context.Context, inv Invitation) (*peer.Pairing, 
 // receive sees an agent in, or turns it away. Nothing lists it before the user
 // has typed its number, and a code that did not lead there is spent.
 func (s *Service) receive(p *peer.Pairing, inv Invitation) (string, error) {
-	st := s.book.read()
-	theirs, number, err := p.Meet(s.bg, s.id, peer.Envelope{Name: s.opts.Name, Swarm: st.Roster.Swarm})
+	theirs, number, err := p.Meet(s.bg, s.id, peer.Envelope{Name: s.opts.Name, Swarm: s.book.read().Roster.Swarm})
 	if err != nil {
 		return "", p.Fail(err)
 	}
-	name := st.name(theirs.Name)
+	name, done := s.call(theirs.Name)
+	defer done()
 	err = s.approve(theirs.Key, name, number, inv)
 	refusal := ""
 	if err != nil {
@@ -97,6 +98,20 @@ func (s *Service) receive(p *peer.Pairing, inv Invitation) (string, error) {
 	_ = p.Answer(ctx, refusal)
 	p.Done()
 	return name, err
+}
+
+// call picks what a newcomer is called, and keeps the name for it until done.
+func (s *Service) call(raw string) (name string, done func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	name = s.book.read().name(raw, s.asked)
+	key := strings.ToLower(name)
+	s.asked[key] = true
+	return name, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.asked, key)
+	}
 }
 
 func (s *Service) approve(key, name, number string, inv Invitation) error {

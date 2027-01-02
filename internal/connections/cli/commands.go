@@ -134,8 +134,10 @@ func (c *Commands) connect(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintln(c.Err, typeIt(conn))
 	line, err := knock.Wait(ctx)
-	if err != nil {
+	if errors.Is(err, peer.ErrRefused) {
 		c.Connections.forget(conn)
+	}
+	if err != nil {
 		return err
 	}
 	line.Close()
@@ -216,10 +218,14 @@ func (c *Commands) ask(ctx context.Context, args []string) error {
 	})
 }
 
-// settled takes a wait that ran out for what it is: the request goes on.
+// settled takes a wait that ran out, or was turned away, for what it is: the request
+// goes on.
 func settled(ctx context.Context, r guest.Reply, err error) (guest.Reply, error) {
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && r.Request != "" {
 		return r, nil
+	}
+	if errors.As(err, new(guest.NotNow)) && r.Request != "" {
+		return r, fmt.Errorf("%w. The Factor has the request, as %s: ask for its answer then, and do not send it again", err, r.Request)
 	}
 	return r, err
 }

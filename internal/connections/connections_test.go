@@ -514,7 +514,7 @@ func TestNames(t *testing.T) {
 	st := state{Agents: map[string]*Agent{}}
 	for i, tc := range [][2]string{{"Claude", "Claude"}, {"claude", "claude B"}, {"Claude ７１２０", "Claude C"}, {"1234", "An agent"},
 		{"[system] hi", "system hi"}} {
-		if got := st.name(tc[0]); got != tc[1] {
+		if got := st.name(tc[0], nil); got != tc[1] {
 			t.Errorf("%q is called %q, not %q", tc[0], got, tc[1])
 		}
 		st.Agents[string(rune('a'+i))] = &Agent{Name: tc[1]}

@@ -23,6 +23,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/bus"
 	"github.com/cyqlelabs/factor/internal/config"
 	"github.com/cyqlelabs/factor/internal/connections/guest"
+	"github.com/cyqlelabs/factor/internal/ledger"
 	"github.com/cyqlelabs/factor/internal/machine"
 	"github.com/cyqlelabs/factor/internal/swarm"
 	"github.com/cyqlelabs/factor/internal/swarm/peer"
@@ -106,6 +107,8 @@ type Service struct {
 	// running marks the one process that connects, the gateway.
 	running bool
 	pairing int
+	// asked is the names, in lower case, of the agents the user is being asked about.
+	asked map[string]bool
 
 	settling sync.Mutex
 	wake     chan struct{}
@@ -144,7 +147,7 @@ func New(cfg config.ConnectionsConfig, dir string, opts Options) (*Service, erro
 	bg, cancel := context.WithCancel(context.Background())
 	s := &Service{cfg: cfg, opts: opts, id: id, book: book, store: store, now: time.Now,
 		life: 15 * time.Minute, patience: peer.CodeTTL, every: time.Minute, grace: 20 * time.Second, data: 5 << 20,
-		wake: make(chan struct{}, 1), bg: bg, cancel: cancel}
+		wake: make(chan struct{}, 1), asked: map[string]bool{}, bg: bg, cancel: cancel}
 	s.opts.Record.Clean = s.clean
 	s.server = fa2a.NewServer(s, store, fa2a.Options{
 		Self: id.ID, Concurrent: 2, Queue: 4, OneEach: true, MinFreeMB: minFreeMB,
@@ -165,6 +168,11 @@ func (s *Service) Start() {
 	if err := s.store.FailRunning(); err != nil {
 		slog.Warn("connections: requests the last process left running could not be failed", "error", err)
 	}
+	var left []ledger.Entry[finished]
+	s.unseen.kept, left = ledger.Open[finished](filepath.Join(filepath.Dir(s.book.path), "unseen.json"))
+	for _, e := range left {
+		s.waitsFor(e.Work.Agent, e.Work.Name, e.Work.Request, false)
+	}
 	s.mu.Lock()
 	s.running = true
 	s.mu.Unlock()
@@ -180,6 +188,7 @@ func (s *Service) Close() {
 	s.cancel()
 	s.server.Close()
 	s.store.Close()
+	s.unseen.stop()
 	s.wg.Wait()
 	s.hangUp()
 }
