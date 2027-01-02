@@ -650,7 +650,7 @@ func TestNames(t *testing.T) {
 		strings.Repeat("a", 39) + " bc": strings.Repeat("a", 39),
 		"\u200b\n":                      "",
 	} {
-		if got := CleanName(given); got != want {
+		if got := peer.CleanName(given); got != want {
 			t.Errorf("CleanName(%q) = %q, want %q", given, got, want)
 		}
 	}

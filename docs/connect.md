@@ -65,7 +65,7 @@ Three decisions shape the rest:
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/cyqlelabs/factor/main/docs/assets/connect-pairing.png" width="784"
-       alt="Sequence: you ask Factor to let Claude connect and get a note to paste, with the code 47-3829-1506; you paste it into Claude, which answers with a link named Connect to Office; you tap the link and press Connect; the Factor page and your Factor run SPAKE2 through the rendezvous and both work out the number 7120; the page shows 7120; Factor says Claude wants to connect and asks for the number on your screen; you type 7120; Factor admits it as a guest and the page is connected.">
+       alt="Sequence: you ask Factor to let Claude connect and get a note to paste, with the code 47-3829-1506; you paste it into Claude, which answers with a link named Connect to Office; you tap the link and press Connect; the Factor page and your Factor run SPAKE2 through the rendezvous and both work out the number 7120; the page shows 7120; Factor says Claude wants to connect and asks for the number on your screen; you type 7120; Factor admits it as a guest and tells you that Claude is connected; the page asks whether your Factor took 7120, and you press Yes.">
 </p>
 
 **The note teaches the app.** It holds the code and a tag for this connection,
@@ -89,6 +89,11 @@ reveals it only once the other has answered, and the number comes from both valu
 both keys and the secret they agreed. Somebody in the middle who knows the code
 gets one blind guess in 10,000. Without this step they could try keys until the two
 numbers matched.
+
+**The page asks you back.** A link can lead to somebody else's Factor, which would
+let the page in at once. So the page asks whether your own Factor took the number,
+and until you press Yes it shows nothing that the Factor it reached calls itself or
+says.
 
 **The name proves nothing.** It is only what the agent calls itself, and Factor
 shows it without digits, so a name cannot hint at a number.
@@ -154,7 +159,7 @@ carries a warning too, since Factor cannot tell what it reaches.
 | `connections.redact` | `true` | Replaces private details in everything sent to an outside agent |
 | `connections.log_days` | `90` | How long the activity record is kept |
 | `connections.direct` | `true` | `false` keeps all traffic on the relay, so no agent learns your Factor's IP address |
-| `connections.page` | none | The page that links open, like `https://go.fctr.app`. Without one, only agents with a terminal connect. A company puts its own here |
+| `connections.page` | `https://go.fctr.app` | The page that links open. A company puts its own here. With a relay of your own and no page, only agents with a terminal connect |
 
 The gateway already holds back an edit that loosens a guardrail until you agree
 to it. These settings join that list.
@@ -164,8 +169,8 @@ to it. These settings join that list.
 | Who | What they can read |
 |---|---|
 | The AI provider | What its agent asks, and the answers it is given. On a phone you read each answer before you paste it |
-| The rendezvous | Which keys talk, when, how much, and from which IP addresses. Never the content |
-| Whoever serves the page | No traffic. But they supply the code that runs in your browser, so a changed page could read it |
+| The rendezvous | Which keys talk, when, how much, and from which IP addresses. Never the content. Cloudflare carries `go.fctr.app`, so it learns the same about the page |
+| Whoever serves the page, Cloudflare included | Never the content either. But they supply the code that runs in your browser, so a changed page could read it |
 | A connected agent | Your Factor's IP address, unless `connections.direct` is off. Nothing about the other agents, except that an older rendezvous shows it their random keys |
 
 The third row is the one to weigh. Two builds of the same version give identical
@@ -179,6 +184,7 @@ does. A company serves its own, from the same program as its own rendezvous:
 | Risk | What stops it | Strength |
 |---|---|---|
 | A stranger uses the code first, or sits in the middle with it | The number you type, which they can only guess, once | Enforced |
+| A link leads to somebody else's Factor | The page asks whether yours took the number. Each Factor after the first is marked as another one | Up to you |
 | A link opens a look-alike page | The address bar. The page is always at `go.fctr.app`, or your company's own address | Up to you |
 | A website, email or another app holds a link to your Factor | The secret tag, and nothing is sent until you press Send | Enforced, if you read what the page shows |
 | The agent reaches your other machines | They are in a different swarm | Enforced, unless you grant a tool that carries a warning |
@@ -189,7 +195,7 @@ does. A company serves its own, from the same program as its own rendezvous:
 | Agents on one computer use each other's access | Nothing. They run as the same user and can read the same files, so give them the same access | Not prevented |
 | One agent uses up your Factor | Each has its own request slot, data allowance and spending cap | Enforced |
 | The page is replaced by a hostile one | The browser does not let it copy the key, and every connection has to prove the key again within 15 minutes. Until you disconnect every agent used in that browser, it can send requests within their access | Limited, not prevented |
-| A lost phone or laptop | "Disconnect Claude" | Enforced from then on |
+| A lost phone or laptop | "Disconnect Claude" | Enforced from then on. The last request and its answer can be read on it until the page is next opened with a network |
 | Private details in an answer | Emails, phone numbers, cards, bank accounts, ID numbers and secrets become placeholders | Best effort: names and addresses have no shape to match |
 | A web page tricks an agent into asking for something harmful | The access of the connection the page names | Limited by what you granted |
 
@@ -261,15 +267,15 @@ review of the door comes before Phase 3.
 | 16 | **The commands:** `factor connect CODE`, `factor ask`, `factor connections`, and a skill file that teaches agents to use them | Claude Code, Codex, Gemini CLI and Qwen Code each connect, ask, answer a question, collect a slow answer and disconnect. Where a sandbox blocks the network, as Codex's does by default, the skill tells the agent to ask you to allow the command. None of it starts a Factor agent on that computer | M | 12, 13, 15 | Built. Claude Code and Codex did it live; Gemini CLI and Qwen Code still have to |
 | 17 | **A local MCP server,** `factor ask --mcp`: the same actions for agents whose sandbox blocks the network, and for desktop apps with no terminal. It runs on your computer, so no provider has to approve it | Codex sends a request with its default sandbox on. Claude Desktop and Cursor each connect, ask and disconnect | S | 16 | Built. Codex did it live, with its default sandbox on; Claude Desktop and Cursor still have to |
 | 18 | **The page,** over the relay | A link connects, sends and copies an answer in Chrome, Safari and Firefox. Beside Send, it names the Factor, the agent and its access. An unknown tag is refused, and a second Factor is marked as another one, whatever it is called. A browser that cannot keep the key from being exported is refused. It opens without a download the second time | M | 1, 7, 12, 13, 15 | Built. Chrome, Firefox 162 and WebKit 27, Safari's engine, did it; an iPhone still has to |
-| 19 | **Harden the page** | What is sent is exactly what was on the screen, hidden characters included. Send does nothing for a second after the page appears, regains focus, is tapped or its request changes, nor before the start of the request has been on screen. An answer goes to the question it was given to, even when it is sent twice. Requests and answers are drawn as text, never as HTML. The request leaves the address bar on loading. It refuses to run in a frame, and loads nothing from any other site | M | 18 | Built |
+| 19 | **Harden the page** | What is sent is exactly what was on the screen: hidden characters are taken out, and text that runs in two directions is marked. Send does nothing for a second after the page appears, regains focus, is tapped or typed on, or its request changes, nor before the start of the request has been on screen. An answer goes to the question it was given to, even when it is sent twice. Requests and answers are drawn as text, never as HTML. The request leaves the address bar on loading. It refuses to run in a frame, and loads nothing from any other site | M | 18 | Built |
 | 20 | **The direct path:** WebRTC in `internal/swarm/peer`, with addresses traded inside the tunnel, and a STUN answer from the rendezvous so each end can learn its own | Behind two separate NATs, the second request goes direct. With UDP blocked, nothing fails and nothing waits. With `connections.direct` off, no address is offered. Factor offers a LAN address only to an agent on the same LAN, and never sends to loopback, or to a private address otherwise. Each agent gets one direct connection. STUN is limited per address | M | 16, 18 | Built. Two NATs, blocked UDP, Chrome, Firefox and WebKit tried in containers; real networks still have to be |
 | 21 | **A whole conversation in `test/e2e`:** the real gateway and rendezvous, the command, and the page in headless Chrome, with a scripted model | Connect, approve, ask, be asked back, redact, expire and remove all pass in CI, direct and relayed | M | 17, 19, 20 | Built |
 | 22 | **Put it online:** the page at `go.fctr.app`, and the live rendezvous with tasks 7 and 20 | The page has an address of its own, so nothing else on fctr.app can reach its keys. Its host sends the headers that stop framing and foreign scripts, which GitHub Pages cannot; a test reads them from the live address. Two machines building one version get the same bytes, and a daily job compares the live page with them. The rendezvous also answers on port 443, for networks that allow nothing else. Existing swarms stay connected through the update | M | 21 | The code is built: a release carries the page, and the daily check is ready. Nothing is online yet |
 
 Task 1 puts a test page online, and task 22 changes the live server, so each
 waits for its own go-ahead. Task 22 also waits for a security review of the page.
-It needs a DNS record, one UDP port open for STUN, and a rule in the proxy that
-holds port 443 today.
+It needs a DNS record, one UDP port open for STUN, and a Cloudflare tunnel, since
+another program holds port 443 on that server.
 
 **Checkpoint, live:** the flight. Claude on a phone off the home network connects
 with a code from Telegram, asks a question, hands over a slow job and is

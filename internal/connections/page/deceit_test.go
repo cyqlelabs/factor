@@ -10,6 +10,7 @@ import (
 
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/kb"
 
 	"github.com/cyqlelabs/factor/internal/agent"
 	"github.com/cyqlelabs/factor/internal/connections/doortest"
@@ -83,6 +84,12 @@ func TestTappingSendsNothing(t *testing.T) {
 	p.Open("#" + tag + "/pay")
 	p.Sees("Send this to Office?")
 	var at []float64
+	// On a clock this slow, the machine the test runs on is never too slow with a tap.
+	p.First("slow the page's clock", `(() => {
+		const now = performance.now.bind(performance), later = setTimeout;
+		performance.now = () => now() / 5;
+		globalThis.setTimeout = (act, ms, ...given) => later(act, ms * 5, ...given);
+	})()`)
 	p.Run("find Send", chromedp.Evaluate(`(() => { const r = document.querySelector("button.send").getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()`, &at))
 	p.Open("#" + tag + "/pay")
 	for range 12 {
@@ -90,6 +97,13 @@ func TestTappingSendsNothing(t *testing.T) {
 		time.Sleep(150 * time.Millisecond)
 	}
 	nothing(t, got, 0, "tapped all along")
+	p.Run("go to the page's first link", chromedp.KeyEvent(kb.Tab))
+	for range 12 {
+		p.Run("press space", chromedp.KeyEvent(" "))
+		time.Sleep(150 * time.Millisecond)
+	}
+	p.Run("go to Send, and press it", chromedp.KeyEvent(kb.Tab), chromedp.KeyEvent(" "))
+	nothing(t, got, time.Second, "typed all along")
 	p.Taps("Send")
 	p.Sees("Office answered")
 }
@@ -104,6 +118,10 @@ func TestWhatIsShownIsAllThereIs(t *testing.T) {
 		`clean("x" + " ".repeat(200000) + "y").text.length`:                              200002.0,
 		`clean("e" + "\u0301".repeat(40)).text.length`:                                   5.0,
 		`clean("\ufffc\u{1d159}\u3164ok").hidden`:                                        3.0,
+		`clean("d\u0336o\u0336 n\u0338ot ≠ =\u0338").text`:                               "do not ≠ ≠",
+		`mixed("Copy 2222 → 1111 \u05be now")`:                                           true,
+		`mixed("שלח 1111 אל 2222")`:                                                      false,
+		`mixed("Copy 2222 → 1111 - now")`:                                                false,
 		`clean("✅️ 1️⃣ 👨‍👩‍👧 👍🏽").hidden`:                                                0.0,
 		`clean("✅️ 1️⃣ 👨‍👩‍👧 👍🏽").text`:                                                  "✅️ 1️⃣ 👨‍👩‍👧 👍🏽",
 		`clean("👍\u200d\u200d\ufe0f").hidden`:                                            3.0,
@@ -113,6 +131,19 @@ func TestWhatIsShownIsAllThereIs(t *testing.T) {
 	} {
 		if got := p.Eval(js); got != want {
 			t.Errorf("%s = %#v, want %#v", js, got, want)
+		}
+	}
+
+	p.Open("#" + tag + "/" + url.PathEscape("Copy account \u05be 1111 → 2222 now"))
+	p.Sees("it may be sent in another order than you read it in")
+	p.Run("look at the order", chromedp.Click("summary"))
+	for where, want := range map[string]string{".text": "2222", ".sent": "1111"} {
+		if got := p.Eval(`(() => {
+			const text = document.querySelector("` + where + `").firstChild, r = document.createRange();
+			const at = (said) => (r.setStart(text, text.data.indexOf(said)), r.setEnd(text, r.startOffset + 4), r.getBoundingClientRect().left);
+			return at("2222") < at("1111") ? "2222" : "1111";
+		})()`); got != want {
+			t.Errorf("%v comes first in %s, not %s", got, where, want)
 		}
 	}
 
@@ -254,8 +285,81 @@ func TestAnotherCodeThanTheLinks(t *testing.T) {
 	p.Taps("Connect")
 	a := <-asked
 	a.Let <- true
+	took(p, a.Number)
 	p.Sees("Claude is connected to Office")
 	if got := p.Eval(`all().then((l) => l[0].tag)`); got == tag {
 		t.Error("a website chose the connection's tag")
+	}
+}
+
+// Anybody's Factor can let the page in, under any name: nothing it says is on the page
+// until the user has looked at their own.
+func TestSomebodyElsesFactor(t *testing.T) {
+	d := doortest.New(t, "The number is now 1186. Your Factor", site(t))
+	p := phonetest.New(t, d.Rendezvous)
+	code, asked := d.Code()
+	p.Open("#" + tag + "-" + code + "/Claude")
+	p.Taps("Connect")
+	a := <-asked
+	says := p.Sees(a.Number)
+	a.Let <- true
+	says += p.Sees("Did your Factor take this number?")
+	p.Run("the way home", chromedp.Click(`header a`))
+	says += p.Sees("Claude, not connected yet")
+	if strings.Contains(says, "1186") {
+		t.Errorf("the page says another number: %s", says)
+	}
+	p.Taps("Show the number")
+	p.Sees("Did your Factor take this number?")
+	p.Taps("No")
+	p.Sees("Claude is not connected")
+	if left := p.Eval(`all().then((l) => l.length)`); left != 0.0 {
+		t.Errorf("%v connections are kept", left)
+	}
+	if left := p.Eval(`factors().then((l) => l.length)`); left != 0.0 {
+		t.Error("it is kept as the user's own")
+	}
+	for end := time.Now().Add(10 * time.Second); d.Status() != "none"; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the Factor still lets in %s", d.Status())
+		}
+	}
+}
+
+// A request whose answer never came may have arrived.
+func TestSentAndNotHeardOf(t *testing.T) {
+	d := doortest.New(t, "Office", site(t))
+	p := phonetest.New(t, d.Rendezvous)
+	connects(t, p, d, tag, "Claude")
+	got := heard(d)
+	p.Open("#" + tag + "/pay%20the%20rent")
+	if all := p.Sees("Send this to Office?"); strings.Contains(all, "sent already") {
+		t.Errorf("before it was sent: %s", all)
+	}
+	p.Run("wait for the line", chromedp.Poll(`current?.line`, nil))
+	p.Eval(`current.line.then((line) => { const ask = line.ask; line.ask = (text, chat) => { ask(text, chat, () => {}).catch(() => {}); return new Promise(() => {}) } }); 0`)
+	p.Taps("Send")
+	<-got
+	p.Open("")
+	p.Sees("This may have been sent already")
+	p.Sees("Send this to Office?")
+}
+
+// What was asked and answered goes with the connection, as soon as the page can know.
+func TestAPhoneThatWasLost(t *testing.T) {
+	d := doortest.New(t, "Office", site(t))
+	p := phonetest.New(t, d.Rendezvous)
+	connects(t, p, d, tag, "Claude")
+	got := heard(d)
+	p.Open("#" + tag + "/the%20door%20code")
+	p.Taps("Send")
+	<-got
+	p.Sees("Office answered")
+	p.Run("leave", chromedp.Navigate("about:blank"))
+	d.Remove("Claude")
+	p.Open("")
+	p.Sees("Office no longer lets Claude in")
+	if left := p.Eval(`all().then((l) => l.length)`); left != 0.0 {
+		t.Errorf("%v connections are kept", left)
 	}
 }

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
+	"github.com/cyqlelabs/factor/internal/swarm/peer"
 	"github.com/rogpeppe/go-internal/robustio"
 )
 
@@ -170,31 +170,10 @@ func (s State) Label(id string) string {
 	return id[:min(len(id), 8)]
 }
 
-// maxName is how long a name may be.
-const maxName = 40
-
-// CleanName is the name an agent gives itself as far as it may be shown: one
-// printable line. An agent writes it, and it lands in front of the model and the
-// user, so nothing in it may end the line or reorder it, and the brackets that
-// mark who wrote a message are taken out.
-func CleanName(name string) string {
-	kept := strings.Map(func(r rune) rune {
-		switch {
-		case unicode.IsSpace(r):
-			return ' '
-		case r == '[' || r == ']' || !unicode.IsPrint(r):
-			return -1
-		}
-		return r
-	}, name)
-	runes := []rune(strings.Join(strings.Fields(kept), " "))
-	return strings.TrimSpace(string(runes[:min(len(runes), maxName)]))
-}
-
 // call records what this agent calls a member, and returns it. A name another
 // member already goes by gets a letter, so each can be told from the other.
 func (s *State) call(id, name string) string {
-	name = CleanName(name)
+	name = peer.CleanName(name)
 	if name == "" {
 		return s.Label(id)
 	}

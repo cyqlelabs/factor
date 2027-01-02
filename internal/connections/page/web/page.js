@@ -39,12 +39,13 @@ function show(title, ...inside) {
 }
 
 const p = (text, className = "") => el("p", { className }, text);
-const quote = (text) => el("div", { className: "text", dir: "auto" }, text);
-const problem = (text) => el("p", { className: "problem", role: "alert" }, text);
+// What is sent is what quote shows, so the browser is told not to translate it.
+const quote = (text) => el("div", { className: "text", dir: "auto", translate: false }, text);
+const problem = (text) => el("p", { className: "problem", role: "alert" }, clean(text).text);
 
 // A button that sends something does nothing for a second after the page appears, is
-// gone back to, changes or is tapped, so that a tap meant for something else sends
-// nothing.
+// gone back to, changes, is tapped or is typed on, so that a tap or a key meant for
+// something else sends nothing.
 const ARMING = 1000;
 let ready = Infinity;
 let timer;
@@ -61,7 +62,7 @@ function arm() {
   timer = setTimeout(() => (fromTop ? enable() : heading.observe(main.firstElementChild)), ARMING);
 }
 for (const event of ["focus", "pageshow", "resize"]) addEventListener(event, arm);
-addEventListener("pointerdown", () => performance.now() < ready && arm(), true);
+for (const event of ["pointerdown", "keydown"]) addEventListener(event, () => performance.now() < ready && arm(), true);
 
 const sending = () => main.querySelectorAll("button.send");
 const enable = () => sending().forEach((b) => (b.disabled = b.dataset.blocked === "yes"));
@@ -108,14 +109,22 @@ function copyButton(label, text) {
 
 const day = (ms) => new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
 
-// another tells a Factor from the ones that were here before it, for as long as both
-// are. Names prove nothing, and can be made to look alike in many ways.
+// called is a Factor's name once the user has said that it is theirs. Until then the
+// name could say anything, another number to type included.
+const called = (rec) => (rec.number ? "Your Factor" : rec.factor.name);
+
+// another tells a Factor from the ones that were here before it, gone or not. Names prove
+// nothing, and can be made to look alike in many ways.
 async function another(rec) {
-  const named = (r) => r.factor.name.normalize("NFKC").toLowerCase();
-  const others = (await all()).filter((r) => r.factor.key !== rec.factor.key && r.since < rec.since);
-  const twin = others.find((r) => named(r) === named(rec));
+  const known = await factors();
+  const since = known.find((f) => f.key === rec.factor.key)?.since;
+  const before = known.filter((f) => f.since < since).sort((a, b) => a.since - b.since);
+  const same = (name) => name.normalize("NFKC").toLowerCase();
+  const twin = before.find((f) => same(f.name) === same(rec.factor.name));
   if (twin) return problem(`This is not the ${rec.factor.name} you connected on ${day(twin.since)}. It is another Factor with the same name.`);
-  return others.length ? p(`This is not ${others[0].factor.name}, which you connected on ${day(others[0].since)}, but another Factor.`) : null;
+  const here = new Set((await all()).map((r) => r.factor.key));
+  const other = before.find((f) => here.has(f.key));
+  return other ? p(`This is not ${other.name}, which you connected on ${day(other.since)}, but another Factor.`) : null;
 }
 
 const may = (rec) => p(`It ${rec.access}, until ${day(rec.until)}.`);
@@ -126,10 +135,10 @@ const left = (hidden, what) =>
 // who says whose access a request uses.
 async function who(rec) {
   return [
-    el("p", { className: "who" }, "To ", el("strong", {}, rec.factor.name), ", as ", el("strong", {}, rec.name),
-      rec.access ? `, who ${rec.access}.` : "."),
-    p(`Connected on ${day(rec.since)}` + (rec.until ? `, until ${day(rec.until)}.` : "."), "small"),
     await another(rec),
+    el("p", { className: "who" }, "To ", el("strong", { translate: false }, rec.factor.name), ", as ",
+      el("strong", { translate: false }, rec.name), rec.access ? `, who ${rec.access}.` : "."),
+    p(`Connected on ${day(rec.since)}` + (rec.until ? `, until ${day(rec.until)}.` : "."), "small"),
   ];
 }
 
@@ -165,10 +174,10 @@ function lineTo(rec) {
 }
 
 // learn asks the Factor what this connection may do, which is also how it finds out
-// that it has been let in.
+// that it has been let in, or that it is let in no longer.
 async function learn(rec) {
   const pass = await (await lineTo(rec)).pass();
-  Object.assign(rec, { access: clean(pass.access).text, until: pass.until, number: undefined });
+  Object.assign(rec, { access: label(pass.access, 400), until: pass.until });
   await save(rec);
 }
 
@@ -197,7 +206,7 @@ async function gone(rec) {
 // over says so without saying who ended it: another tab may have, and this one hears it
 // from that tab or from the Factor, whichever is first.
 function over(rec) {
-  show(`${rec.factor.name} no longer lets ${rec.name} in`,
+  show(`${called(rec)} no longer lets ${rec.name} in`,
     p("To connect again, ask your Factor for a new code."), button("See your connections", home));
 }
 
@@ -223,11 +232,11 @@ async function resume(rec) {
 
 async function home(note) {
   const list = await all();
-  const others = await Promise.all(list.map(another));
-  show(list.length ? "Your connections" : "Connect an app to your Factor",
+  const others = await Promise.all(list.map((rec) => (rec.number ? null : another(rec))));
+  const view = show(list.length ? "Your connections" : "Connect an app to your Factor",
     typeof note === "string" ? problem(note) : null,
     ...list.map((rec, i) => el("section", {},
-      el("h2", {}, `${rec.factor.name}, as ${rec.name}`),
+      el("h2", {}, rec.number ? `${rec.name}, not connected yet` : `${rec.factor.name}, as ${rec.name}`),
       others[i],
       rec.number ? p("Waiting for you to type its number.") : may(rec),
       el("div", { className: "row" },
@@ -239,6 +248,16 @@ async function home(note) {
       list.length ? el("h2", {}, "Connect another app") : null,
       p("Say “let an app connect” to your Factor, and type the code it gives you."),
       connectForm({ tag: newTag(), code: "", name: "" })));
+  look(list.filter((rec) => !rec.number), view);
+}
+
+// look finds out which connections have ended, so that what was asked and answered over
+// them does not stay here.
+async function look(list, view) {
+  for (const rec of list) {
+    await learn(rec).catch((err) => err.kind === "gone" && view === turn && gone(rec));
+    if (view !== turn) return;
+  }
 }
 
 function connectForm(link) {
@@ -261,7 +280,7 @@ async function connect(tag, code, name) {
   await add(rec);
   hangUp();
   const mine = (current = { rec, knock });
-  const view = numberView(rec);
+  const view = awaiting(rec);
   try {
     const line = await knock.wait();
     if (mine.knock !== knock) return line.close();
@@ -270,16 +289,18 @@ async function connect(tag, code, name) {
     if (mine.knock !== knock || view !== turn) return;
     if (err.kind !== "refused") return awaitNumber(rec);
     await forget(rec);
-    show(`${rec.factor.name} did not let ${name} in`, p(err.message), p("To try again, ask your Factor for a new code."), button("Start again", home));
+    show(`Your Factor did not let ${name} in`, p("The number it was given was another one, or nobody typed it in time."),
+      p("To try again, ask your Factor for a new code."), button("Start again", home));
     return;
   }
   return letIn(rec, view);
 }
 
-function numberView(rec) {
-  const view = show("Type this number into your Factor",
-    el("p", { className: "number" }, rec.number),
-    p(`${rec.factor.name} asks for it in the chat where you got the code. Then come back to this page.`));
+const number = (rec) => el("p", { className: "number" }, rec.number);
+
+function awaiting(rec) {
+  const view = show("Type this number into your Factor", number(rec),
+    p("Type this one and no other, in the chat where you got the code. Then come back to this page."));
   waiting = rec;
   return view;
 }
@@ -287,7 +308,7 @@ function numberView(rec) {
 // awaitNumber waits for a number shown before this page was left or closed.
 function awaitNumber(rec) {
   hangUp();
-  return letIn(rec, numberView(rec));
+  return letIn(rec, awaiting(rec));
 }
 
 // letIn asks the Factor until it answers, which it does once it has let this agent in.
@@ -297,13 +318,13 @@ async function letIn(rec, view) {
       await inFront();
       if (view !== turn) return;
       await learn(rec);
-      return view === turn && connected(rec);
+      return view === turn && isItYours(rec);
     } catch (err) {
       if (view !== turn) return;
       if (err.kind === "gone") return gone(rec);
       // Only the Factor knows whether it let this one in, so the key stays.
       if (Date.now() - rec.since > 10 * 60 * 1000) {
-        return show(`${rec.factor.name} does not answer`,
+        return show("Your Factor does not answer",
           p("Its computer may be off or asleep. Or nobody typed the number in the ten minutes a code lasts: then ask your Factor for a new one."),
           button("Try again", () => awaitNumber(rec)),
           button("Forget this connection", () => drop(rec).then(home), "quiet"));
@@ -313,30 +334,59 @@ async function letIn(rec, view) {
   }
 }
 
+// isItYours asks for the one thing that only the user can tell. Any Factor can let this
+// browser in, and the link may have led to somebody else's: then the user's own has not
+// taken the number.
+function isItYours(rec) {
+  show("Did your Factor take this number?", number(rec),
+    p(`Look at the chat where you typed it. If it took this number, your Factor says there that ${rec.name} is connected.`),
+    p("If it did not, or never asked for a number, the link led to somebody else's Factor."),
+    sendButton("Yes, it took it", async () => {
+      rec.number = undefined;
+      await Promise.all([save(rec), trust(rec)]);
+      connected(rec);
+    }),
+    button("No", async () => {
+      await lineTo(rec).then((line) => line.leave()).catch(() => {});
+      await drop(rec);
+      show(`${rec.name} is not connected`, p("Ask your own Factor for a new code, and use no code or link that came from anywhere else."), button("Start again", home));
+    }));
+}
+
 async function connected(rec) {
-  show(`${rec.name} is connected to ${rec.factor.name}`, may(rec), await another(rec),
+  show(`${rec.name} is connected to ${rec.factor.name}`, await another(rec), may(rec),
     p(`Go back to ${rec.name}, paste it this note, and ask for something from your Factor.`),
     copyButton(`Copy the note for ${rec.name}`, howTo(rec.tag, rec.factor.name)),
     button("Write a request here", () => compose(rec), "quiet"));
 }
 
 function compose(rec, text = "") {
-  const box = el("textarea", { value: text, rows: 6, dir: "auto" });
+  const box = el("textarea", { value: text, rows: 6, dir: "auto", translate: false });
   box.setAttribute("aria-label", "Your request");
   show(`Ask ${rec.factor.name}`, box, button("Read it over", () => ask(rec, clean(box.value))));
   box.focus();
 }
 
-// ask shows a request as it will be sent, and sends what it shows.
-async function ask(rec, { text, hidden }) {
+// order shows a text in the order it is sent in, where that need not be the one seen.
+const order = (text) => mixed(text)
+  ? el("div", {}, problem("This is written from left to right in one place and from right to left in another, so it may be sent in another order than you read it in."),
+    el("details", {}, el("summary", {}, "Show the order it is sent in"), el("div", { className: "text sent", translate: false }, text)))
+  : null;
+
+// ask shows a request as it will be sent, and sends what it shows. One that was sent, and
+// may have arrived, says so.
+async function ask(rec, { text, hidden, sent }) {
   if (!text) return compose(rec);
-  sessionStorage.setItem("draft", JSON.stringify({ tag: rec.tag, text, hidden }));
+  const keep = (sent) => sessionStorage.setItem("draft", JSON.stringify({ tag: rec.tag, text, hidden, sent }));
+  keep(sent);
   const shown = quote(text);
   const busy = ["working", "asking"].includes(rec.request?.state);
-  const send = sendButton("Send", () => submit(rec, shown.textContent));
+  const send = sendButton("Send", () => submit(rec, shown.textContent, () => keep(true)));
   if (busy) send.dataset.blocked = "yes";
   const view = show(`Send this to ${rec.factor.name}?`, shown,
     left(hidden, "the link"),
+    order(text),
+    sent ? problem("This may have been sent already. Sending it again could do it twice.") : null,
     ...(await who(rec)),
     busy ? problem("Your last request is not finished. This one can go after it.") : null,
     send,
@@ -345,7 +395,7 @@ async function ask(rec, { text, hidden }) {
   const before = rec.access;
   try {
     await learn(rec);
-    if (view === turn && rec.access !== before) ask(rec, { text, hidden });
+    if (view === turn && rec.access !== before) ask(rec, { text, hidden, sent });
   } catch (err) {
     if (err.kind === "gone" && view === turn) gone(rec);
   }
@@ -359,18 +409,18 @@ function told(r) {
   return { id: r.id, chat: r.chat, state: r.state, reply: text, hidden, options: r.options.map((o) => clean(o).text), question: r.question };
 }
 
-async function submit(rec, text) {
+async function submit(rec, text, leaving) {
   const last = rec.request;
   const request = { text, chat: last && Date.now() - last.at < HOUR ? last.chat : "", at: Date.now() };
   const keep = (r) => {
     rec.request = Object.assign(request, told(r));
-    dropDraft();
-    return save(rec);
+    return save(rec).then(dropDraft);
   };
   let view = show(`Sending to ${rec.factor.name}…`, quote(text));
   try {
     const line = await lineTo(rec);
     if (view !== turn) return; // taken back while the page was still loading
+    leaving();
     await keep(await line.ask(text, request.chat, (r) => {
       if (view === turn) view = (keep(r), working(Object.assign(rec, { request })));
     }));
@@ -380,7 +430,7 @@ async function submit(rec, text) {
     if (request.id) return follow(rec);
     const again = err.unsure ? "Sending it again could do it twice." : "It was not sent.";
     show(err.unsure ? "That may not have gone through" : "That did not go through",
-      problem(`${err.message}. ${again}`), quote(text), button("Back to the request", () => ask(rec, clean(text))));
+      problem(`${err.message}. ${again}`), quote(text), button("Back to the request", () => ask(rec, { ...clean(text), sent: err.unsure })));
     return;
   }
   if (view === turn) settled(rec);
@@ -421,7 +471,7 @@ async function follow(rec, trouble) {
       if (err.kind === "gone") return gone(rec);
       if (!["away", "offline", "later", "stopped"].includes(err.kind)) {
         rec.request.state = "failed";
-        rec.request.reply = err.message;
+        rec.request.reply = clean(err.message).text;
         await save(rec);
         return settled(rec);
       }
@@ -439,7 +489,7 @@ function settled(rec) {
     : button("Ask something else", () => compose(rec), "quiet");
   if (state === "working") return follow(rec);
   if (state === "asking") {
-    const box = el("textarea", { rows: 3, dir: "auto" });
+    const box = el("textarea", { rows: 3, dir: "auto", translate: false });
     box.setAttribute("aria-label", "Your answer");
     const say = async (answer) => {
       if (!answer) return;

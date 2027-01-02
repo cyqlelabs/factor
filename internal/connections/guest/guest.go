@@ -74,7 +74,7 @@ func Enter(ctx context.Context, rendezvous, code string, id *peer.Identity, as s
 		return nil, err
 	}
 	return &Knock{Number: number, id: id, pairing: p,
-		Factor: Factor{Key: theirs.Key, Name: theirs.Name, Swarm: theirs.Swarm, Rendezvous: rendezvous}}, nil
+		Factor: Factor{Key: theirs.Key, Name: peer.CleanName(theirs.Name), Swarm: theirs.Swarm, Rendezvous: rendezvous}}, nil
 }
 
 // patience is how long a Factor can take to let an agent in: its user has ten

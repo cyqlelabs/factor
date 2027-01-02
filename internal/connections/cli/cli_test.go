@@ -87,7 +87,7 @@ func TestACommandLineAgent(t *testing.T) {
 	code, asked := d.Code()
 	number, hint := c.ok("connect", "--as", "Claude Code", code)
 	a := <-asked
-	if number != a.Number || a.Name != "Claude Code" || !strings.Contains(hint, "Office") || !strings.Contains(hint, "Only they can") {
+	if number != a.Number || a.Name != "Claude Code" || strings.Contains(hint, "Office") || !strings.Contains(hint, "Only they can") {
 		t.Errorf("printed %q and %q; the user is asked for %+v", number, hint, a)
 	}
 	if _, _, err := c.run("ask", "hi"); err == nil || !strings.Contains(err.Error(), "has to type "+number) {
