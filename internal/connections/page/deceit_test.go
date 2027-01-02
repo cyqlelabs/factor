@@ -92,6 +92,8 @@ func TestTappingSendsNothing(t *testing.T) {
 	})()`)
 	p.Run("find Send", chromedp.Evaluate(`(() => { const r = document.querySelector("button.send").getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()`, &at))
 	p.Open("#" + tag + "/pay")
+	// Busy for longer than Send stays quiet, and handed the taps of all that time at its end.
+	p.Eval(`setTimeout(() => { for (const end = Date.now() + 6000; Date.now() < end;); }, 50); 0`)
 	for range 12 {
 		p.Run("tap", chromedp.MouseClickXY(at[0], at[1]))
 		time.Sleep(150 * time.Millisecond)
@@ -221,6 +223,23 @@ func TestARequestNotYetSent(t *testing.T) {
 	p.Taps("Send")
 	p.Sees("Office answered")
 	<-got
+
+	release := make(chan struct{})
+	d.Answer(func(context.Context, agent.RemoteTurn) (string, error) { <-release; return "done", nil })
+	p.Eval(`location.hash = "#` + tag + `/long"; 0`)
+	p.Taps("Send")
+	p.Sees("Office is working on it")
+	p.Eval(`location.hash = "#` + tag + `/next"; 0`)
+	p.Sees("Your last request is not finished")
+	close(release)
+	for p.Eval(`all().then((list) => list[0].request.state)`) != "answered" {
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond) // for the page to put the answered one away
+	if kept := p.Eval(`draft()?.text`); kept != "next" {
+		t.Errorf("once the last request was answered, the one on screen was %v", kept)
+	}
+	got = heard(d)
 
 	p.Eval(`location.hash = "#` + tag + `/second"; 0`)
 	p.Sees("Send this to Office?")
