@@ -58,7 +58,7 @@ function arm() {
     b.classList.add("arming");
   }
   ready = performance.now() + ARMING;
-  timer = setTimeout(() => (fromTop ? enable() : heading.observe(main.firstChild)), ARMING);
+  timer = setTimeout(() => (fromTop ? enable() : heading.observe(main.firstElementChild)), ARMING);
 }
 for (const event of ["focus", "pageshow", "resize"]) addEventListener(event, arm);
 addEventListener("pointerdown", () => performance.now() < ready && arm(), true);
@@ -183,8 +183,8 @@ const inFront = async () => {
 async function drop(rec) {
   hangUp();
   current = undefined;
-  if (draft()?.tag === rec.tag) dropDraft();
   await forget(rec);
+  if (draft()?.tag === rec.tag) dropDraft();
   tabs.postMessage({ tag: rec.tag });
 }
 

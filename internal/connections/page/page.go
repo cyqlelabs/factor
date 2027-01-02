@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -29,13 +30,10 @@ var types = map[string]string{
 }
 
 // Handler serves the page built into dir, with the headers that keep other sites out
-// of it. What the page itself may load, its own policy says.
+// of it. What the page itself may load, its own policy says. It keeps nothing of dir
+// open, so a newer page can take its place.
 func Handler(dir string) (http.Handler, error) {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := root.Stat("index.html"); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "index.html")); err != nil {
 		return nil, errors.New(dir + " holds no page: build one with make page")
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +56,7 @@ func Handler(dir string) (http.Handler, error) {
 			http.NotFound(w, r)
 			return
 		}
-		f, err := open(root, name, strings.Contains(r.Header.Get("Accept-Encoding"), "gzip"))
+		f, err := open(dir, name, strings.Contains(r.Header.Get("Accept-Encoding"), "gzip"))
 		if err != nil {
 			http.NotFound(w, r)
 			return
@@ -88,11 +86,11 @@ func Handler(dir string) (http.Handler, error) {
 }
 
 // open opens a file of the page, or the compressed copy beside it.
-func open(root *os.Root, name string, zipped bool) (*os.File, error) {
+func open(dir, name string, zipped bool) (*os.File, error) {
 	if zipped {
-		if f, err := root.Open(name + ".gz"); err == nil {
+		if f, err := os.OpenInRoot(dir, name+".gz"); err == nil {
 			return f, nil
 		}
 	}
-	return root.Open(name)
+	return os.OpenInRoot(dir, name)
 }
