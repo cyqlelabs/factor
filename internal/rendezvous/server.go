@@ -317,12 +317,12 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 	c := &conn{s: s, ws: ws, ip: s.clientIP(r), out: make(chan outbound, 256), ctx: ctx, routes: map[uint32]route{},
 		bucket: &bucket{rate: float64(s.cfg.RateBytes), burst: float64(s.cfg.BurstBytes),
 			tokens: float64(s.cfg.BurstBytes), last: s.now()}}
+	defer s.drop(c)
 	if err := c.handshake(ctx); err != nil {
 		_ = ws.Close(websocket.StatusPolicyViolation, err.Error())
 		return
 	}
 	go c.writeLoop(ctx, cancel)
-	defer s.drop(c)
 	go c.keepalive(ctx, cancel)
 	go c.proveAgain(ctx, cancel)
 	// A key no roster lists is here to pair, which takes a code's lifetime;
@@ -339,32 +339,37 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 	c.readLoop(ctx)
 }
 
-// handshake authenticates the agent: it signs a fresh nonce with its key, and
-// a key no roster lists also pays the proof of work.
-func (c *conn) handshake(ctx context.Context) error {
-	s := c.s
-	nonce := newNonce()
-	hctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	if err := writeJSON(hctx, c.ws, wire.Control{Type: wire.CtlChallenge, Nonce: nonce, Bits: s.cfg.WorkBits}); err != nil {
-		return err
+// challenge has the agent sign a fresh nonce, which says who it is.
+func (c *conn) challenge(ctx context.Context) (hello wire.Control, nonce string, err error) {
+	nonce = newNonce()
+	if err := writeJSON(ctx, c.ws, wire.Control{Type: wire.CtlChallenge, Nonce: nonce, Bits: c.s.cfg.WorkBits}); err != nil {
+		return hello, "", err
 	}
-	var hello wire.Control
-	if err := readJSON(hctx, c.ws, &hello); err != nil {
-		return err
+	if err := readJSON(ctx, c.ws, &hello); err != nil {
+		return hello, "", err
 	}
 	if hello.Type != wire.CtlHello {
-		return errors.New("expected hello")
+		return hello, "", errors.New("expected hello")
 	}
 	pub, err := wire.VerifyHello(hello.Key, nonce, hello.Sig)
 	if err != nil {
-		return err
+		return hello, "", err
 	}
 	c.id, c.key, c.wants = wire.IDOf(pub), hello.Key, hello.Swarm
-	var head *wire.Roster
-	if hello.Swarm != "" {
-		head = s.store.Head(hello.Swarm)
+	return hello, nonce, nil
+}
+
+// handshake lets in an agent that proves who it is, and that pays the proof of work if
+// no roster lists its key.
+func (c *conn) handshake(ctx context.Context) error {
+	s := c.s
+	hctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	hello, nonce, err := c.challenge(hctx)
+	if err != nil {
+		return err
 	}
+	head := s.store.Head(hello.Swarm)
 	switch {
 	case head.HasKey(c.key):
 		c.joinLocked(head)
@@ -381,16 +386,23 @@ func (c *conn) handshake(ctx context.Context) error {
 		return errors.New(wire.Removed)
 	case !wire.CheckWork(nonce, c.key, hello.Work, s.cfg.WorkBits):
 		return errors.New("a new key owes the proof of work")
-	default:
-		head = nil
 	}
 	s.mu.Lock()
 	s.addLocked(c)
 	s.mu.Unlock()
-	if head != nil && !head.CanSign(c.key) && wire.IsDoor(head.Swarm) {
-		return writeJSON(hctx, c.ws, wire.Control{Type: wire.CtlWelcome, ID: c.id, Online: s.online(c), STUN: s.stunPort()})
+	if now := s.store.Head(hello.Swarm); now != head {
+		// It changed on the way here, which whoever was connected has been told.
+		defer s.announce(now)
 	}
-	return writeJSON(hctx, c.ws, wire.Control{Type: wire.CtlWelcome, ID: c.id, Roster: head, STUN: s.stunPort()})
+	welcome := wire.Control{Type: wire.CtlWelcome, ID: c.id, STUN: s.stunPort()}
+	switch {
+	case !head.HasKey(c.key):
+	case wire.IsDoor(head.Swarm) && !head.CanSign(c.key):
+		welcome.Online = s.online(c)
+	default:
+		welcome.Roster = head
+	}
+	return writeJSON(hctx, c.ws, welcome)
 }
 
 // maxLines is how many connections an agent at a door may hold at once: every app on a
@@ -684,7 +696,8 @@ func (c *conn) onFrame(kind byte, sid uint32, payload []byte) {
 	s.mu.Unlock()
 	if !ok {
 		if kind != wire.FrameClose {
-			c.send(websocket.MessageBinary, wire.EncodeFrame(wire.FrameClose, sid, []byte("no such stream")))
+			// Its other end is gone, and the word of that may still be on its way.
+			c.send(websocket.MessageBinary, wire.EncodeFrame(wire.FrameClose, sid, []byte(wire.Left)))
 		}
 		return
 	}
