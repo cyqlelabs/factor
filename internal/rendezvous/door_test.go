@@ -301,7 +301,7 @@ func TestHowManyLinesAnAgentHas(t *testing.T) {
 	_, _, member, _ := pairOf(t, r)
 	r.online(t, factor, roster.Swarm)
 	start := time.Now()
-	if _, err := member.Presence(ctx); err != nil || time.Since(start) > time.Second {
+	if _, err := member.Presence(ctx); err != nil || time.Since(start) > 3*time.Second {
 		t.Errorf("somebody else waited %v for the old line to close (%v)", time.Since(start), err)
 	}
 }

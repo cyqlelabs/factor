@@ -27,7 +27,9 @@ import (
 // be. Each has a key of its own, in the same folder.
 type Connection struct {
 	guest.Factor
-	// Label is what it goes by here: the agent's name and the Factor's.
+	// As is the name the agent entered its code under. Label is what the connection goes
+	// by here: that name and the Factor's.
+	As    string    `json:"as"`
 	Label string    `json:"label"`
 	Since time.Time `json:"since"`
 	// Number is what the user has to type into the Factor, until the agent is in.
@@ -97,12 +99,18 @@ func (c *Connection) save() error {
 	return robustio.Rename(file+".tmp", file)
 }
 
+// standing leaves out every connection never seen let in whose agent has since entered
+// another code for the same Factor.
+func standing(all []*Connection) []*Connection {
+	return slices.DeleteFunc(slices.Clone(all), func(c *Connection) bool {
+		return c.Number != "" && slices.ContainsFunc(all, func(other *Connection) bool {
+			return other.Key == c.Key && other.As == c.As && other.Since.After(c.Since)
+		})
+	})
+}
+
 // pick is the connection that goes by to, or whose name holds it, or the only one.
-func (b *Connections) pick(to string) (*Connection, error) {
-	all, err := b.list()
-	if err != nil {
-		return nil, err
-	}
+func pick(all []*Connection, to string) (*Connection, error) {
 	if len(all) == 0 {
 		return nil, errors.New("this computer is connected to no Factor: ask your user for a code from theirs, and connect with it")
 	}
@@ -156,7 +164,7 @@ func (b *Connections) enter(ctx context.Context, rendezvous, code, as string) (*
 		if err != nil {
 			return nil, nil, err
 		}
-		c := &Connection{Factor: k.Factor, Label: as + " at " + k.Factor.Name, Since: time.Now(), Number: k.Number, dir: dir}
+		c := &Connection{Factor: k.Factor, As: as, Label: as + " at " + k.Factor.Name, Since: time.Now(), Number: k.Number, dir: dir}
 		base := c.Label
 		for n := 2; slices.ContainsFunc(all, func(other *Connection) bool { return strings.EqualFold(other.Label, c.Label) }); n++ {
 			c.Label = fmt.Sprintf("%s (%d)", base, n)
@@ -227,7 +235,11 @@ func (b *Connections) pass(ctx context.Context, c *Connection) (guest.Pass, erro
 
 // with runs do on the line to the Factor that goes by to.
 func (b *Connections) with(ctx context.Context, to string, do func(*guest.Client) error) error {
-	c, err := b.pick(to)
+	all, err := b.list()
+	if err != nil {
+		return err
+	}
+	c, err := pick(standing(all), to)
 	if err != nil {
 		return err
 	}
@@ -249,7 +261,11 @@ func (b *Connections) with(ctx context.Context, to string, do func(*guest.Client
 
 // leave gives a connection up, at the Factor and here.
 func (b *Connections) leave(ctx context.Context, to string) (*Connection, error) {
-	c, err := b.pick(to)
+	all, err := b.list()
+	if err != nil {
+		return nil, err
+	}
+	c, err := pick(all, to)
 	if err != nil {
 		return nil, err
 	}
