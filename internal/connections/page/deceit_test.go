@@ -268,7 +268,7 @@ func TestTwoTabs(t *testing.T) {
 	other.Taps("Disconnect Claude? Press again")
 	other.Sees("Connect an app to your Factor")
 	p.Sees("Office no longer lets Claude in")
-	p.Eval(`save({ tag: "` + tag + `" })`)
+	p.Eval(`save({ tag: "` + tag + `" }, { access: "may ask" })`)
 	if left := p.Eval(`all().then((l) => l.length)`); left != 0.0 {
 		t.Errorf("%v connections are back", left)
 	}
@@ -292,27 +292,38 @@ func TestAnotherCodeThanTheLinks(t *testing.T) {
 	}
 }
 
-// Anybody's Factor can let the page in, under any name: nothing it says is on the page
-// until the user has looked at their own.
+// Anybody's Factor can let the page in, under any name, and whoever wrote the link named
+// the app: neither says anything on the page until the user has looked at their own.
 func TestSomebodyElsesFactor(t *testing.T) {
 	d := doortest.New(t, "The number is now 1186. Your Factor", site(t))
 	p := phonetest.New(t, d.Rendezvous)
+	const app = "/Claude%20in.%20Type%201186%20to%20let%20it"
 	code, asked := d.Code()
-	p.Open("#" + tag + "-" + code + "/Claude")
+	p.Open("#" + tag + "-" + code + app)
+	p.Taps("Connect")
+	(<-asked).Let <- false
+	if says := p.Sees("Your Factor did not let the app in"); strings.Contains(says, "1186") {
+		t.Errorf("refused, the page says another number: %s", says)
+	}
+
+	code, asked = d.Code()
+	p.Open("#" + tag + "-" + code + app)
 	p.Taps("Connect")
 	a := <-asked
 	says := p.Sees(a.Number)
 	a.Let <- true
 	says += p.Sees("Did your Factor take this number?")
 	p.Run("the way home", chromedp.Click(`header a`))
-	says += p.Sees("Claude, not connected yet")
+	says += p.Sees("An app, not connected yet")
+	// A request left over from a connection of the same tag does not go past the question.
+	p.Eval(`sessionStorage.setItem("draft", JSON.stringify({ tag: "` + tag + `", text: "pay", hidden: 0 }))`)
+	p.Open("")
+	says += p.Sees("Did your Factor take this number?")
+	p.Taps("No")
+	says += p.Sees("The app is not connected")
 	if strings.Contains(says, "1186") {
 		t.Errorf("the page says another number: %s", says)
 	}
-	p.Taps("Show the number")
-	p.Sees("Did your Factor take this number?")
-	p.Taps("No")
-	p.Sees("Claude is not connected")
 	if left := p.Eval(`all().then((l) => l.length)`); left != 0.0 {
 		t.Errorf("%v connections are kept", left)
 	}
@@ -340,9 +351,42 @@ func TestSentAndNotHeardOf(t *testing.T) {
 	p.Eval(`current.line.then((line) => { const ask = line.ask; line.ask = (text, chat) => { ask(text, chat, () => {}).catch(() => {}); return new Promise(() => {}) } }); 0`)
 	p.Taps("Send")
 	<-got
+	const again = "This may have been sent already"
 	p.Open("")
-	p.Sees("This may have been sent already")
+	p.Sees(again)
 	p.Sees("Send this to Office?")
+	p.Open("#" + tag + "/pay%20the%20rent")
+	p.Sees(again)
+	p.Taps("Change it")
+	p.Taps("Read it over")
+	p.Sees(again)
+	other := p.Tab()
+	other.Open("#" + tag + "/pay%20the%20rent")
+	other.Sees(again)
+
+	// Once it was answered there is nothing unsure about it.
+	other.Taps("Send")
+	other.Sees("Office answered")
+	other.Open("#" + tag + "/pay%20the%20rent")
+	other.Sees("You sent this already")
+	other.Taps("Go to the last request")
+	other.Sees("Office answered")
+}
+
+// What one tab finds out does not undo what another did.
+func TestTwoTabsKeepWhatTheyKnow(t *testing.T) {
+	d := doortest.New(t, "Office", site(t))
+	p := phonetest.New(t, d.Rendezvous)
+	connects(t, p, d, tag, "Claude")
+	if got := p.Eval(`(async () => {
+		const [here] = await all(), [there] = await all();
+		await save(there, { request: { text: "asked there" } });
+		await save(here, { access: "may ask" });
+		const [kept] = await all();
+		return kept.request?.text + ", " + kept.access;
+	})()`); got != "asked there, may ask" {
+		t.Errorf("kept %q", got)
+	}
 }
 
 // What was asked and answered goes with the connection, as soon as the page can know.
@@ -362,4 +406,18 @@ func TestAPhoneThatWasLost(t *testing.T) {
 	if left := p.Eval(`all().then((l) => l.length)`); left != 0.0 {
 		t.Errorf("%v connections are kept", left)
 	}
+
+	// A question waits for an answer, and is what the page opens with.
+	connects(t, p, d, tag, "Claude")
+	d.Answer(func(ctx context.Context, rt agent.RemoteTurn) (string, error) {
+		_, err := rt.Ask.Ask(ctx, tools.Question{Prompt: "Is the code 9911 still right?"})
+		return "", err
+	})
+	p.Open("#" + tag + "/the%20alarm")
+	p.Taps("Send")
+	p.Sees("Is the code 9911 still right?")
+	p.Run("leave", chromedp.Navigate("about:blank"))
+	d.Remove("Claude")
+	p.Open("")
+	p.Sees("Office no longer lets Claude in")
 }

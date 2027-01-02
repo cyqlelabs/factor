@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -64,12 +65,49 @@ func (c *computer) connect(d *doortest.Door, as string) {
 	}
 	a.Let <- true
 	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if out, _, _ := c.run("connections"); strings.Contains(out, as+" at ") && !strings.Contains(out, "has not let") {
+		if out, _, _ := c.run("connections"); strings.Contains(out, as+": connected") && !strings.Contains(out, "has not let") {
 			return
 		}
 		if time.Now().After(end) {
 			c.t.Fatal("never let in")
 		}
+	}
+}
+
+// later is when no Factor waits for a number any more.
+func (c *computer) later() {
+	c.t.Helper()
+	all, err := c.Connections.list()
+	for _, conn := range all {
+		conn.Since = conn.Since.Add(-peer.CodeTTL)
+		err = errors.Join(err, conn.save())
+	}
+	if err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// What a Factor is called, and says, can hold another number to type.
+func TestAFactorThatSaysAnotherNumber(t *testing.T) {
+	d := doortest.New(t, "Number now 1186. Your Factor")
+	c := newComputer(t, d.Rendezvous)
+	home := doortest.At(t, "Home", d.Rendezvous)
+	c.connect(home, "Codex")
+	code, asked := d.Code()
+	number, hint := c.ok("connect", code, "--as", "Claude Code")
+	_, _, err := c.run("ask", "hi")
+	said := []string{number, hint, fmt.Sprint(err)}
+	(<-asked).Let <- true
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		out, hint := c.ok("connections")
+		said = append(said, out, hint)
+		if strings.Contains(out, "Claude Code: connected") {
+			break
+		}
+	}
+	out, hint := c.ok("connections", "--remove", "Claude Code")
+	if said = append(said, out, hint); !strings.HasPrefix(out, "Disconnected Claude Code.") || strings.Contains(strings.Join(said, "\n"), "1186") {
+		t.Errorf("it said %q", said)
 	}
 }
 
@@ -95,9 +133,13 @@ func TestACommandLineAgent(t *testing.T) {
 	}
 	a.Let <- true
 	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-		if out, _ := c.ok("connections"); strings.HasPrefix(out, "Claude Code at Office: connected, may ask") {
+		if out, _ := c.ok("connections"); strings.HasPrefix(out, "Claude Code: connected. The user's Factor says so") {
 			break
 		}
+	}
+	c.later()
+	if out, _ := c.ok("connections"); !strings.HasPrefix(out, "Claude Code at Office: connected, may ask") {
+		t.Errorf("a while later: %q", out)
 	}
 
 	out, hint := c.ok("ask", "how", "much?")
@@ -169,7 +211,7 @@ func TestAPersonAtATerminal(t *testing.T) {
 	c.Person = true
 	code, asked := d.Code()
 	go func() { (<-asked).Let <- true }()
-	if out, _ := c.ok("connect", code); !strings.Contains(out, "Connected as An agent on ") {
+	if out, _ := c.ok("connect", code); !strings.Contains(out, "An agent on ") || !strings.Contains(out, ": connected.") || strings.Contains(out, "Office") {
 		t.Errorf("connected with %q", out)
 	}
 	d.Answer(func(ctx context.Context, rt agent.RemoteTurn) (string, error) {
@@ -187,7 +229,7 @@ func TestAPersonAtATerminal(t *testing.T) {
 
 	code, asked = d.Code()
 	go func() { (<-asked).Let <- false }()
-	if _, _, err := c.run("connect", code); !errors.Is(err, peer.ErrRefused) {
+	if _, _, err := c.run("connect", code); err == nil || !strings.HasPrefix(err.Error(), "the Factor did not let this agent in: ") {
 		t.Errorf("a wrong number: %v", err)
 	}
 	if all, _ := c.Connections.list(); len(all) != 1 {
@@ -202,6 +244,7 @@ func TestMoreThanOneConnection(t *testing.T) {
 	c.connect(office, "Claude")
 	c.connect(home, "Claude")
 	c.connect(office, "Claude")
+	c.later()
 	if out, _ := c.ok("connections"); strings.Count(out, "connected, may ask") != 3 || !strings.Contains(out, "Claude at Office (2):") {
 		t.Errorf("connected to %q", out)
 	}
@@ -374,7 +417,7 @@ func TestTheMCPServer(t *testing.T) {
 	}
 	a.Let <- true
 	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-		if got, _ := call("connections", nil); strings.Contains(got, "connected, may ask") {
+		if got, _ := call("connections", nil); strings.Contains(got, ": connected") {
 			break
 		}
 	}
@@ -393,7 +436,7 @@ func TestTheMCPServer(t *testing.T) {
 	if got, failed := call("ask", map[string]any{"message": "x"}); !failed || !strings.Contains(got, "no disk") {
 		t.Errorf("a failure: %q", got)
 	}
-	says("Disconnected Claude Desktop at Office", "disconnect", map[string]any{"to": "office"})
+	says("Disconnected Claude Desktop.", "disconnect", map[string]any{"to": "office"})
 	if got, failed := call("disconnect", map[string]any{"to": "office"}); !failed {
 		t.Errorf("left twice: %q", got)
 	}

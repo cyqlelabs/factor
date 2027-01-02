@@ -99,6 +99,23 @@ func (c *Connection) save() error {
 	return robustio.Rename(file+".tmp", file)
 }
 
+// fresh reports whether the user's Factor may still be waiting for the number. Until it
+// is not, nothing that the Factor at the other end chose is shown: it may be somebody
+// else's, and what it says could be taken for another number to type.
+func (c *Connection) fresh() bool { return c.Number != "" || time.Since(c.Since) < peer.CodeTTL }
+
+// name is what the connection goes by here.
+func (c *Connection) name() string {
+	if c.fresh() {
+		return c.As
+	}
+	return c.Label
+}
+
+// letIn is all that is said of a connection just made.
+const letIn = "connected. The user's Factor says so in the chat where they typed the number. " +
+	"If it does not, the code came from somebody else's Factor: disconnect"
+
 // standing leaves out every connection never seen let in whose agent has since entered
 // another code for the same Factor.
 func standing(all []*Connection) []*Connection {
@@ -125,7 +142,11 @@ func pick(all []*Connection, to string) (*Connection, error) {
 		if strings.Contains(label, to) {
 			hits = append(hits, c)
 		}
-		labels = append(labels, c.Label)
+		if c.Number != "" {
+			labels = append(labels, c.As+" (not let in yet)")
+		} else {
+			labels = append(labels, c.Label)
+		}
 	}
 	if len(hits) != 1 {
 		return nil, fmt.Errorf("say which connection: %s", strings.Join(labels, ", "))
@@ -274,7 +295,7 @@ func (b *Connections) leave(ctx context.Context, to string) (*Connection, error)
 		return c, err
 	}
 	if err := line.Leave(ctx); err != nil && !errors.Is(err, guest.ErrGone) && c.Number == "" {
-		return c, fmt.Errorf("%w. It still lets this agent in: try again later, or have its user say \"Disconnect %s\" to it", err, c.Label)
+		return c, fmt.Errorf("%w. It still lets this agent in: try again later, or have its user say \"Disconnect %s\" to it", err, c.As)
 	}
 	b.forget(c)
 	return c, nil
@@ -294,14 +315,14 @@ func (b *Connections) status(ctx context.Context) ([]string, error) {
 		wg.Go(func() {
 			p, err := b.pass(ctx, c)
 			if err != nil {
-				name := c.Label
-				if c.Number != "" {
-					name = c.As // what a Factor is called could be taken for another number to type
-				}
-				out[i] = fmt.Sprintf("%s: %v", name, err)
+				out[i] = fmt.Sprintf("%s: %v", c.name(), err)
 				return
 			}
-			out[i] = fmt.Sprintf("%s: connected, %s, until %s", c.Label, p.Access, p.Until.Format("2006-01-02"))
+			if c.fresh() {
+				out[i] = fmt.Sprintf("%s: %s", c.name(), letIn)
+				return
+			}
+			out[i] = fmt.Sprintf("%s: connected, %s, until %s", c.name(), p.Access, p.Until.Format("2006-01-02"))
 		})
 	}
 	wg.Wait()

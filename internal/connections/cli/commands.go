@@ -136,6 +136,7 @@ func (c *Commands) connect(ctx context.Context, args []string) error {
 	line, err := knock.Wait(ctx)
 	if errors.Is(err, peer.ErrRefused) {
 		c.Connections.forget(conn)
+		return errors.New("the Factor did not let this agent in: the number it was given was another one, or nobody typed it in time. Ask it for a new code")
 	}
 	if err != nil {
 		return err
@@ -145,7 +146,7 @@ func (c *Commands) connect(ctx context.Context, args []string) error {
 	if err := conn.save(); err != nil {
 		return err
 	}
-	fmt.Fprintf(c.Out, "Connected as %s.\n", conn.Label)
+	fmt.Fprintf(c.Out, "%s: %s.\n", conn.name(), letIn)
 	return nil
 }
 
@@ -282,7 +283,7 @@ func (c *Commands) connections(ctx context.Context, args []string) error {
 	if *remove != "" {
 		conn, err := c.Connections.leave(ctx, *remove)
 		if err == nil {
-			fmt.Fprintf(c.Out, "Disconnected %s. It takes a new code to come back.\n", conn.Label)
+			fmt.Fprintf(c.Out, "Disconnected %s. It takes a new code to come back.\n", conn.name())
 		}
 		return err
 	}

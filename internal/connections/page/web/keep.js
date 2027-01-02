@@ -24,12 +24,19 @@ async function records(mode, run, store = "connections") {
 
 const all = async () => (await records("readonly", (s) => s.getAll())).sort((a, b) => a.since - b.since);
 const add = (rec) => records("readwrite", (s) => s.put(rec));
-// save keeps where a connection got to, unless another tab has given it up since.
-const save = (rec) => records("readwrite", (s) => {
-  const here = s.count(rec.tag);
-  here.onsuccess = () => here.result && s.put(rec);
-  return here;
-});
+// save keeps what this tab found out about a connection. What another tab did with it
+// stays, and a connection that one has given up does not come back.
+const save = (rec, news) => {
+  Object.assign(rec, news);
+  return records("readwrite", (s) => {
+    const here = s.get(rec.tag);
+    here.onsuccess = () => {
+      const kept = here.result;
+      if (kept && kept.since === rec.since) s.put(Object.assign(kept, news));
+    };
+    return here;
+  });
+};
 const forget = (rec) => records("readwrite", (s) => s.delete(rec.tag));
 
 const factors = () => records("readonly", (s) => s.getAll(), "factors");

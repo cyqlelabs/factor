@@ -32,7 +32,8 @@ factor connect 47-3829-1506 --as "Claude Code"
 what they pasted names a `--rendezvous`, keep it: that is where their Factor is. The
 command prints a four-digit number. Show it to them and say: "Type this into your
 Factor." Nobody else can, so wait for them to say they have. Then run
-`factor connections`, which says whether you are in and what you may do.
+`factor connections`, which says whether you are in. From ten minutes on it also says
+what you may do.
 
 ## Ask
 

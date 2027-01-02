@@ -110,7 +110,7 @@ func (c *Commands) server() *mcp.Server {
 			if err != nil {
 				return "", err
 			}
-			return "Disconnected " + conn.Label + ".", nil
+			return "Disconnected " + conn.name() + ".", nil
 		})
 	return s
 }

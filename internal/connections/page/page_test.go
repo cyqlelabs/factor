@@ -361,7 +361,7 @@ func TestAFactorThatDoesNotAnswer(t *testing.T) {
 	p.Taps("Connect")
 	a := <-asked
 	p.Sees(a.Number)
-	p.Eval(`all().then(([rec]) => save(Object.assign(rec, { since: Date.now() - 11 * 60000 })))`)
+	p.Eval(`all().then(([rec]) => add(Object.assign(rec, { since: Date.now() - 11 * 60000 })))`)
 	p.Open("../somewhere-else")
 	a.Let <- true
 	for end := time.Now().Add(5 * time.Second); d.Status() == "none" && time.Now().Before(end); {
@@ -472,7 +472,7 @@ func TestTwoFactorsOfOneName(t *testing.T) {
 	p.Open("#abcdefghij/hi")
 	p.Sees("It is another Factor with the same name")
 	connects(t, p, doortest.At(t, "0ffice", d.Rendezvous), "bcdefghijk", "Gemini")
-	p.Sees("This is not Office, which you connected on")
+	p.Sees("This is not Office or office, which you connected before, but another Factor.")
 	p.Open("#" + tag + "/hi")
 	if all := p.Sees("Send this to Office?"); strings.Contains(all, "another Factor") {
 		t.Errorf("the first one is called into question: %s", all)
