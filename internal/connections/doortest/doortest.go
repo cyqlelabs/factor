@@ -4,6 +4,8 @@ package doortest
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -19,6 +21,7 @@ import (
 	"github.com/cyqlelabs/factor/internal/connections"
 	"github.com/cyqlelabs/factor/internal/rendezvous"
 	"github.com/cyqlelabs/factor/internal/swarm"
+	"github.com/cyqlelabs/factor/internal/swarm/peer"
 	"github.com/cyqlelabs/factor/internal/tools"
 )
 
@@ -135,4 +138,24 @@ func (d *Door) Remove(name string) {
 	if res := d.Tool().Execute(ctx, map[string]any{"action": "remove", "agent": name}); res.IsError {
 		d.t.Fatal(res.ForLLM)
 	}
+}
+
+// OnNetwork skips a machine with no network at all: a direct path never uses loopback.
+func OnNetwork(t *testing.T) {
+	t.Helper()
+	o, err := peer.OfferPath(t.Context(), "")
+	if errors.Is(err, peer.ErrNoPath) {
+		t.Skip("this build keeps to the relay")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Close()
+	all, _ := net.InterfaceAddrs()
+	for _, a := range all {
+		if n, ok := a.(*net.IPNet); ok && n.IP.IsGlobalUnicast() {
+			return
+		}
+	}
+	t.Skip("this machine is on no network")
 }

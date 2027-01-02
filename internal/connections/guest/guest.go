@@ -293,7 +293,7 @@ func (c *Client) reach(ctx context.Context) (*http.Client, string, error) {
 		}
 	}
 	c.mu.Lock()
-	if time.Since(c.fresh) > freshFor || c.waitingLocked() {
+	if time.Since(c.fresh) > freshFor {
 		c.tunnel.CloseIdle()
 		c.fresh = time.Now()
 	}
@@ -315,13 +315,11 @@ func (c *Client) Direct() bool {
 	return c.path != nil && c.path.Alive()
 }
 
-func (c *Client) waitingLocked() bool { return c.path != nil && !c.used && c.path.Alive() }
-
 // takePath gives the tunnel the direct path, which carries one connection.
 func (c *Client) takePath(context.Context, string) (net.Conn, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.waitingLocked() {
+	if c.path == nil || c.used || !c.path.Alive() {
 		return nil, peer.ErrNoPath
 	}
 	c.used = true
@@ -344,12 +342,16 @@ func (c *Client) lookForPath() {
 			return
 		}
 		c.mu.Lock()
-		defer c.mu.Unlock()
+		c.path, c.used, c.fresh = path, false, time.Now()
+		c.tunnel.Redial()
+		c.mu.Unlock()
 		if c.ctx.Err() != nil {
 			_ = path.Close()
 			return
 		}
-		c.path, c.used = path, false
+		// The Factor gives up on a path that nobody proves a key on, so it is not left
+		// for the next request.
+		_, _ = c.Pass(c.ctx)
 	}()
 }
 

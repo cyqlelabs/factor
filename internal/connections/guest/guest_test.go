@@ -164,3 +164,34 @@ func TestAWrongNumber(t *testing.T) {
 		t.Error("a code nobody made opened the door")
 	}
 }
+
+// A direct path is put to use as it opens, and not by whatever is asked next: the Factor
+// keeps one that nobody uses for half a minute. Nor does it wait for the request that the
+// relay is carrying.
+func TestAPathIsUsedAtOnce(t *testing.T) {
+	doortest.OnNetwork(t)
+	d := doortest.New(t, "Office")
+	_, k := enter(t, d, true)
+	held, release := context.WithCancel(t.Context())
+	defer release()
+	d.Answer(func(context.Context, agent.RemoteTurn) (string, error) { <-held.Done(); return "done", nil })
+	c, err := k.Wait(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	answer := make(chan guest.Reply, 1)
+	go func() {
+		r, _ := c.Ask(t.Context(), "slow", "", nil)
+		answer <- r
+	}()
+	for deadline := time.Now().Add(15 * time.Second); !c.Proven(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the path is left alone; open: %v", c.Direct())
+		}
+	}
+	release()
+	if r := <-answer; r.Text != "done" {
+		t.Errorf("the request on the relay came to %+v", r)
+	}
+}
