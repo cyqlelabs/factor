@@ -637,6 +637,8 @@ func TestTasksKeptPerAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	clock := time.Now()
+	s.now = func() time.Time { clock = clock.Add(time.Millisecond); return clock }
 	as := func(who string) context.Context {
 		ctx, cc := a2asrv.NewCallContext(t.Context(), nil)
 		cc.User = a2asrv.NewAuthenticatedUser(who, nil)
