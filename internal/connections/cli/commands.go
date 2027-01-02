@@ -201,12 +201,8 @@ func (c *Commands) ask(ctx context.Context, args []string) error {
 				fmt.Fprintf(c.Err, "Sent, as request %s.\n", r.Request)
 			})
 		}
-		for in := bufio.NewScanner(c.In); err == nil && r.State == guest.Asking && c.Person; {
-			fmt.Fprintf(c.Out, "%s\n> ", questionText(r))
-			if !in.Scan() {
-				break
-			}
-			r, err = line.Answer(ctx, r.Question, in.Text())
+		if err == nil && c.Person {
+			r, err = c.converse(ctx, line, r)
 		}
 		if r, err = settled(ctx, r, err); err != nil {
 			return err
@@ -216,6 +212,21 @@ func (c *Commands) ask(ctx context.Context, args []string) error {
 		}
 		return c.print(r, *to)
 	})
+}
+
+// converse puts a request's questions to whoever types, until it has none left.
+func (c *Commands) converse(ctx context.Context, line *guest.Client, r guest.Reply) (guest.Reply, error) {
+	for in := bufio.NewScanner(c.In); r.State == guest.Asking; {
+		fmt.Fprintf(c.Out, "%s\n> ", questionText(r))
+		if !in.Scan() {
+			break
+		}
+		var err error
+		if r, err = line.Answer(ctx, r.Question, in.Text()); err != nil {
+			return r, err
+		}
+	}
+	return r, nil
 }
 
 // settled takes a wait that ran out, or was turned away, for what it is: the request

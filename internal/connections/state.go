@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/cyqlelabs/factor/internal/swarm"
@@ -33,6 +34,17 @@ func (s state) clone() state {
 		c.Agents[id] = &dup
 	}
 	return c
+}
+
+// keys are those of the agents that may come.
+func (s state) keys(now time.Time) map[string]bool {
+	live := map[string]bool{}
+	for _, a := range s.Agents {
+		if a.live(now) {
+			live[a.Key] = true
+		}
+	}
+	return live
 }
 
 // name is what to call an agent that says it is called raw: one line with no

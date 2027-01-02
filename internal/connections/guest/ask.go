@@ -114,6 +114,12 @@ func (c *Client) Cancel(ctx context.Context, request string) (Reply, error) {
 		return Reply{}, err
 	}
 	task, err := cl.CancelTask(ctx, &a2a.CancelTaskRequest{ID: taskOf(request)})
+	// The SDK at the other end takes no cancel in the moment a request comes to its
+	// question.
+	for tries := 0; tries < 10 && ctx.Err() == nil && errors.Is(err, a2a.ErrTaskNotCancelable); tries++ {
+		time.Sleep(50 * time.Millisecond)
+		task, err = cl.CancelTask(ctx, &a2a.CancelTaskRequest{ID: taskOf(request)})
+	}
 	if err != nil {
 		return Reply{}, err
 	}
