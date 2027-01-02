@@ -185,9 +185,17 @@ func (t *Tunnel) Serve(ln net.Listener) error {
 // takes the best path there is by then.
 func (t *Tunnel) CloseIdle() { t.client.Load().CloseIdleConnections() }
 
-// Redial has the next request dial afresh even where a connection is in use, which is left
-// to the requests on it.
-func (t *Tunnel) Redial() { t.client.Swap(t.newClient()).CloseIdleConnections() }
+// Renew moves the requests from here on to a new connection, once try went through on it.
+// The one in use until then is left to the requests on it.
+func (t *Tunnel) Renew(try func(*http.Client) error) error {
+	hc := t.newClient()
+	if err := try(hc); err != nil {
+		hc.CloseIdleConnections()
+		return err
+	}
+	t.client.Swap(hc).CloseIdleConnections()
+	return nil
+}
 
 // Accept serves one inbound connection from any path: pinned TLS first, then
 // HTTP/2 until it ends. A key the roster does not list fails the handshake.

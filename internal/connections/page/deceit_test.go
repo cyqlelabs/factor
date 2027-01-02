@@ -5,12 +5,12 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
-	"github.com/chromedp/chromedp/kb"
 
 	"github.com/cyqlelabs/factor/internal/agent"
 	"github.com/cyqlelabs/factor/internal/connections/doortest"
@@ -75,7 +75,8 @@ func TestALinkOpensAtItsTop(t *testing.T) {
 	p.Sees("Office answered")
 }
 
-// Somebody tapping away at a game that turns into this page is not sending anything.
+// Somebody tapping or typing away at something that turns into this page is not sending
+// anything.
 func TestTappingSendsNothing(t *testing.T) {
 	d := doortest.New(t, "Office", site(t))
 	p := phonetest.New(t, d.Rendezvous)
@@ -87,25 +88,40 @@ func TestTappingSendsNothing(t *testing.T) {
 	// On a clock this slow, the machine the test runs on is never too slow with a tap.
 	p.First("slow the page's clock", `(() => {
 		const now = performance.now.bind(performance), later = setTimeout;
+		const made = Object.getOwnPropertyDescriptor(Event.prototype, "timeStamp").get;
 		performance.now = () => now() / 5;
+		Object.defineProperty(Event.prototype, "timeStamp", { get() { return made.call(this) / 5; } });
 		globalThis.setTimeout = (act, ms, ...given) => later(act, ms * 5, ...given);
 	})()`)
 	p.Run("find Send", chromedp.Evaluate(`(() => { const r = document.querySelector("button.send").getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()`, &at))
 	p.Open("#" + tag + "/pay")
 	// Busy for longer than Send stays quiet, and handed the taps of all that time at its end.
-	p.Eval(`setTimeout(() => { for (const end = Date.now() + 6000; Date.now() < end;); }, 50); 0`)
-	for range 12 {
-		p.Run("tap", chromedp.MouseClickXY(at[0], at[1]))
+	p.Eval(`setTimeout(() => { for (const end = Date.now() + 6000; Date.now() < end;); globalThis.free = true; }, 50); 0`)
+	free := make(chan struct{})
+	go func() {
+		defer close(free)
+		_ = chromedp.Run(p.Ctx, chromedp.Poll(`globalThis.free`, nil, chromedp.WithPollingInterval(20*time.Millisecond)))
+	}()
+	var taps sync.WaitGroup
+	for after := 0; after < 8; {
+		// The browser answers for a tap once the page has seen it, which nobody waits for.
+		taps.Go(func() { _ = chromedp.Run(p.Ctx, chromedp.MouseClickXY(at[0], at[1])) })
+		time.Sleep(150 * time.Millisecond)
+		select {
+		case <-free:
+			after++
+		default:
+		}
+	}
+	taps.Wait()
+	nothing(t, got, time.Second, "tapped all along")
+	for range 40 {
+		p.Run("type", chromedp.KeyEvent("x"))
 		time.Sleep(150 * time.Millisecond)
 	}
-	nothing(t, got, 0, "tapped all along")
-	p.Run("go to the page's first link", chromedp.KeyEvent(kb.Tab))
-	for range 12 {
-		p.Run("press space", chromedp.KeyEvent(" "))
-		time.Sleep(150 * time.Millisecond)
+	if off := p.Eval(`document.querySelector("button.send").disabled`); off != true {
+		t.Error("Send is on behind the keys of somebody typing")
 	}
-	p.Run("go to Send, and press it", chromedp.KeyEvent(kb.Tab), chromedp.KeyEvent(" "))
-	nothing(t, got, time.Second, "typed all along")
 	p.Taps("Send")
 	p.Sees("Office answered")
 }

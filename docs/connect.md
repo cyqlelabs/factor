@@ -304,8 +304,8 @@ them, so it proves that the pieces fit, not that they cross real networks; task
 | The same with 200 KB in the request | 26–30 ms |
 | TLS with a key the browser refuses to export | Works in Chrome, Firefox 162 and WebKit 27, Safari's engine |
 | A request to the rendezvous from inside Codex's default sandbox | Blocked. It works with network access allowed |
-| Size of the page, as built | 14.6 MB, 3.7 MB compressed |
-| Factor for x86-64 Linux, as built | 27.5 MB, from 20.5 MB. WebRTC is 4.6 MB of that, and `make build-tiny` leaves it out |
+| Size of the page, as built | 14.7 MB, 3.7 MB compressed |
+| Factor for x86-64 Linux, as built | 27.6 MB, from 20.5 MB. WebRTC is 4.6 MB of that, and `make build-tiny` leaves it out |
 | The link, written from a 166-character request with accents and symbols | Exact from Claude Haiku and Claude Sonnet. Other models are untested |
 
 For comparison, two paired Factors take 84 ms through the relay and 3.1 ms on one

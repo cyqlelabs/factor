@@ -131,11 +131,11 @@ type Client struct {
 
 	mu    sync.Mutex
 	fresh time.Time // since when the connections in use may date
-	// path is the direct path, if one opened, used once it carries the connection.
-	// looked is when this agent last tried for one.
-	path   *peer.Path
-	used   bool
-	looked time.Time
+	// path is the direct path, if one opened, used once it carries the connection and
+	// proven once a request went that way. looked is when this agent last tried for one.
+	path         *peer.Path
+	used, proven bool
+	looked       time.Time
 }
 
 // Open reaches a Factor this agent was let into before. It returns at once, and
@@ -312,7 +312,7 @@ const lookAgain = 5 * time.Minute
 func (c *Client) Direct() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.path != nil && c.path.Alive()
+	return c.proven && c.path.Alive()
 }
 
 // takePath gives the tunnel the direct path, which carries one connection.
@@ -342,17 +342,37 @@ func (c *Client) lookForPath() {
 			return
 		}
 		c.mu.Lock()
-		c.path, c.used, c.fresh = path, false, time.Now()
-		c.tunnel.Redial()
+		c.path, c.used, c.proven = path, false, false
 		c.mu.Unlock()
-		if c.ctx.Err() != nil {
+		// The Factor gives up on a path that nobody proves a key on, so it is not left
+		// for the next request.
+		if err := c.tunnel.Renew(c.prove); err != nil {
 			_ = path.Close()
 			return
 		}
-		// The Factor gives up on a path that nobody proves a key on, so it is not left
-		// for the next request.
-		_, _ = c.Pass(c.ctx)
+		c.mu.Lock()
+		c.proven, c.fresh = c.used, time.Now()
+		c.mu.Unlock()
 	}()
+}
+
+// prove sends the first request on a new connection.
+func (c *Client) prove(hc *http.Client) error {
+	ctx, cancel := context.WithTimeout(c.ctx, 20*time.Second)
+	defer cancel()
+	_, base, err := c.tunnel.HTTPClient(c.peer)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+PassPath, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
 }
 
 func (c *Client) openPath() (*peer.Path, error) {

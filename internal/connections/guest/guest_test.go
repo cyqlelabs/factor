@@ -185,9 +185,9 @@ func TestAPathIsUsedAtOnce(t *testing.T) {
 		r, _ := c.Ask(t.Context(), "slow", "", nil)
 		answer <- r
 	}()
-	for deadline := time.Now().Add(15 * time.Second); !c.Proven(); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(15 * time.Second); !c.Direct(); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("the path is left alone; open: %v", c.Direct())
+			t.Fatal("no direct path is in use")
 		}
 	}
 	release()
