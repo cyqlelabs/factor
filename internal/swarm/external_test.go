@@ -39,6 +39,7 @@ func outsideAgent(t *testing.T) string {
 }
 
 func TestAgentsOutsideTheSwarm(t *testing.T) {
+	waitsForAnswers(t)
 	url := outsideAgent(t)
 	cfg := config.SwarmConfig{Enabled: true, Name: "desk", RemoteTasks: 1, Agents: map[string]config.ExternalAgent{
 		"helper":   {URL: url, Token: "s3cret"},

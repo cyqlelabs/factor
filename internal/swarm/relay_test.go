@@ -211,9 +211,7 @@ func TestRemovedWhileAway(t *testing.T) {
 // trip apiece, which made it five.
 func TestWarmRelayedCallIsOneRoundTrip(t *testing.T) {
 	const rtt = 40 * time.Millisecond
-	old := writtenWait
-	writtenWait = 15 * time.Second
-	t.Cleanup(func() { writtenWait = old })
+	waitsForAnswers(t)
 	r := newSlowRelay(t, rtt/2)
 	desk := r.agent("desk", func(agent.RemoteTurn) string { return "" })
 	home := r.agent("home", func(rt agent.RemoteTurn) string { return "home saw: " + rt.Content })

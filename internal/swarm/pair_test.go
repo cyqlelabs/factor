@@ -55,9 +55,7 @@ func events(t *testing.T, log *activity.Log) []string {
 }
 
 func TestPairingByInvite(t *testing.T) {
-	old := writtenWait
-	writtenWait = 15 * time.Second
-	t.Cleanup(func() { writtenWait = old })
+	waitsForAnswers(t)
 	r := newRelay(t)
 	desk, home := r.agent("desk", echo("desk")), r.agent("home box", echo("home"))
 	log := activity.Open(t.TempDir(), 90)
